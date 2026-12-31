@@ -3,6 +3,8 @@ package dev.armyja.cindylite.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -19,26 +21,30 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Help
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.LiteModel
-import dev.armyja.cindylite.Tab
+import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.Attention
 import dev.armyja.cindylite.tasks.Task
 import java.time.Instant
@@ -61,8 +67,10 @@ private val yearFormat = DateTimeFormatter.ofPattern("yyyy/M/d")
 private fun String.projectName() = trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
     .ifBlank { if (isBlank()) "独立对话" else this }
 
-private data class Entry(val task: Task?, val alert: Attention?) {
+private data class Entry(val computer: Computer, val task: Task?, val alert: Attention?) {
     val id = task?.id ?: requireNotNull(alert).taskId
+    // Device IDs may themselves contain slashes. Prefix the length to keep keys unambiguous.
+    val key = "task/${computer.id.length}/${computer.id}/$id"
     val group = when {
         alert?.kind == "error" || alert?.kind == "needs-interaction" -> Group.ACTION
         task?.needsInput == true && alert?.kind != "completed" -> Group.ACTION
@@ -86,7 +94,8 @@ private data class Entry(val task: Task?, val alert: Attention?) {
                 Period.WEEK -> if (day !in today.minusDays(6)..today) return false
             }
         }
-        return query.isEmpty() || title.contains(query, true) || path.contains(query, true) ||
+        return query.isEmpty() || computer.name.contains(query, true) ||
+            title.contains(query, true) || path.contains(query, true) ||
             preview.contains(query, true) || task?.agent?.contains(query, true) == true ||
             task?.model?.contains(query, true) == true
     }
@@ -95,24 +104,28 @@ private data class Entry(val task: Task?, val alert: Attention?) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TaskBoard(vm: LiteModel, scroll: LazyListState, inbox: Boolean) {
-    val computer = vm.computer ?: return
+    val all = vm.allDevices
+    val scope = if (all) "all" else vm.computer?.let { "device/${it.id}" } ?: "none"
+    val boards = vm.boards
     val colors = MaterialTheme.colorScheme
     val today = LocalDate.now()
-    val entries = remember(vm.tasks, vm.attention, inbox, today) {
-        val alerts = vm.attention.distinctBy { it.taskId }.associateBy { it.taskId }.toMutableMap()
-        buildList {
-            vm.tasks.forEach { add(Entry(it, alerts.remove(it.id))) }
-            alerts.values.forEach { add(Entry(null, it)) }
-        }.filter { !inbox || it.group == Group.ACTION }
+    val entries = remember(boards, inbox, today) {
+        buildList<Entry> {
+            for (board in boards) {
+                val alerts = board.attention.associateByTo(linkedMapOf<String, Attention>()) { it.taskId }
+                board.tasks.forEach { add(Entry(board.computer, it, alerts.remove(it.id))) }
+                alerts.values.forEach { add(Entry(board.computer, null, it)) }
+            }
+        }.distinctBy { it.key }.filter { !inbox || it.group == Group.ACTION }
             .sortedByDescending { it.task?.updatedAt ?: Long.MAX_VALUE }
     }
     val projects = remember(entries) { entries.filter { it.task != null }.map { it.path }.distinct().sorted() }
-    var searching by rememberSaveable(computer.id, inbox) { mutableStateOf(false) }
-    var query by rememberSaveable(computer.id, inbox) { mutableStateOf("") }
-    var project by rememberSaveable(computer.id, inbox) { mutableStateOf<String?>(null) }
-    var status by rememberSaveable(computer.id, inbox) { mutableStateOf<Group?>(null) }
-    var period by rememberSaveable(computer.id, inbox) { mutableStateOf<Period?>(null) }
-    var folded by rememberSaveable(computer.id, inbox) { mutableIntStateOf(0) }
+    var searching by rememberSaveable(scope, inbox) { mutableStateOf(false) }
+    var query by rememberSaveable(scope, inbox) { mutableStateOf("") }
+    var project by rememberSaveable(scope, inbox) { mutableStateOf<String?>(null) }
+    var status by rememberSaveable(scope, inbox) { mutableStateOf<Group?>(null) }
+    var period by rememberSaveable(scope, inbox) { mutableStateOf<Period?>(null) }
+    var folded by rememberSaveable(scope, inbox) { mutableIntStateOf(0) }
     val filtered = query.isNotBlank() || status != null || period != null || project != null
     val groups = remember(entries, query, project, status, period, today) {
         entries.filter { it.matches(query.trim(), project, status, period, today) }.groupBy { it.group }
@@ -137,7 +150,9 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, inbox: Boolean) {
                 val manager = LocalFocusManager.current
                 OutlinedTextField(query, { query = it; resetPosition() },
                     modifier = Modifier.weight(1f).focusRequester(focus), singleLine = true,
-                    shape = RoundedCornerShape(20.dp), placeholder = { Text("搜索任务、项目或模型") },
+                    shape = RoundedCornerShape(20.dp), placeholder = {
+                        Text("任务、设备、项目或模型", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { manager.clearFocus() }))
@@ -148,17 +163,27 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, inbox: Boolean) {
                     fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Text(groups.values.sumOf { it.size }.toString(), Modifier.padding(start = 9.dp),
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
-                Row(Modifier.weight(1f).padding(start = 8.dp).clip(CircleShape)
-                    .clickable { vm.navigate(Tab.DEVICES) }.heightIn(min = 48.dp).padding(horizontal = 6.dp),
-                    horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(6.dp).background(if (vm.connected) colors.secondary else colors.outline, CircleShape))
-                    Text(computer.name, Modifier.padding(horizontal = 6.dp).weight(1f, fill = false),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    Icon(Icons.Rounded.KeyboardArrowDown, "切换电脑", Modifier.size(17.dp), tint = colors.onSurfaceVariant)
+                Box(Modifier.weight(1f).padding(start = 8.dp), contentAlignment = Alignment.CenterEnd) {
+                    ScopePicker(vm) { pc ->
+                        resetPosition()
+                        vm.chooseScope(pc)
+                    }
                 }
                 if (entries.isNotEmpty()) IconButton(onClick = { searching = true }) {
                     Icon(Icons.Rounded.Search, "搜索任务", Modifier.size(22.dp))
+                }
+                if (!inbox && (vm.connected || all && boards.isNotEmpty())) Box {
+                    var picker by remember { mutableStateOf(false) }
+                    IconButton(onClick = { if (all) picker = true else vm.newTask() }) {
+                        Icon(Icons.Rounded.AddCircle, "新建任务", Modifier.size(26.dp), tint = colors.primary)
+                    }
+                    DropdownMenu(picker, { picker = false }, shape = RoundedCornerShape(18.dp)) {
+                        boards.forEach { board ->
+                            DropdownMenuItem(text = { Text(board.computer.name) },
+                                leadingIcon = { Icon(Icons.Rounded.Computer, null) },
+                                onClick = { picker = false; vm.createOn(board.computer) })
+                        }
+                    }
                 }
             }
         }
@@ -170,23 +195,34 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, inbox: Boolean) {
                 { it.label }) { status = it; resetPosition() }
             BoardFilter("全部时间", period, Period.entries, { it.label }) { period = it; resetPosition() }
         }
-        PullToRefreshBox(isRefreshing = vm.loading && entries.isNotEmpty(), onRefresh = vm::refresh) {
-            LazyColumn(state = scroll, modifier = Modifier.fillMaxSize(),
+        BoardRefresh(vm.loading, vm::refresh) {
+            LazyColumn(state = scroll, modifier = Modifier.fillMaxSize(), overscrollEffect = null,
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
                 if (groups.isEmpty()) item(key = "empty") {
                     if (vm.loading) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 12.dp))
-                    } else if (vm.connected && vm.issue == null && (!inbox || vm.inboxError == null)) {
+                        Text("正在同步任务…", Modifier.padding(vertical = 10.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    } else if (vm.issue == null && (!inbox || vm.inboxError == null)) {
+                        val ready = vm.boardReady && boards.isNotEmpty()
                         Column(Modifier.fillMaxWidth().padding(top = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(if (filtered) Icons.Rounded.SearchOff else if (inbox) Icons.Rounded.Inbox else Icons.Rounded.Forum,
+                            Icon(when {
+                                !ready -> Icons.Rounded.Computer
+                                filtered -> Icons.Rounded.SearchOff
+                                inbox -> Icons.Rounded.Inbox
+                                else -> Icons.Rounded.Forum
+                            },
                                 null, Modifier.size(36.dp), tint = colors.onSurfaceVariant)
                             Spacer(Modifier.height(14.dp))
                             Text(when {
+                                !ready && vm.computers.none { it.online && it.enabled } -> "暂无可连接的电脑"
+                                !ready && all -> "暂时无法读取电脑上的任务"
+                                !ready -> "请在上方选择设备"
                                 filtered -> "没有符合条件的任务"
                                 inbox -> "目前没有需要你处理的任务"
+                                all -> "这些电脑上还没有任务"
                                 else -> "这台电脑上还没有任务"
                             }, style = MaterialTheme.typography.titleMedium)
-                            if (filtered) TextButton(onClick = {
+                            if (!ready) TextButton(onClick = vm::refresh) { Text("刷新") }
+                            else if (filtered) TextButton(onClick = {
                                 project = null; period = null; status = null; closeSearch(); resetPosition()
                             }) { Text("清除筛选") }
                         }
@@ -199,16 +235,97 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, inbox: Boolean) {
                     if (!inbox) item(key = "section/$section", contentType = "section") {
                         GroupHeader(section, rows.size, collapsed, vm.animate) { folded = folded xor mask }
                     }
-                    if (!collapsed) itemsIndexed(rows, key = { _, entry -> "task/" + entry.id },
+                    if (!collapsed) itemsIndexed(rows, key = { _, entry -> entry.key },
                         contentType = { _, _ -> "task" }) { i, entry ->
                         val motion = if (vm.animate) Modifier.animateItem(
-                            fadeInSpec = tween(130), placementSpec = tween(180), fadeOutSpec = tween(90)
+                            fadeInSpec = tween(120), placementSpec = spring(dampingRatio = 1f, stiffness = 580f),
+                            fadeOutSpec = tween(80)
                         ) else Modifier
-                        BoardRow(entry, today, vm.compact, inbox, i == 0, i == rows.lastIndex, motion) {
-                            if (entry.task == null) vm.openId(entry.id) else vm.open(entry.task)
+                        val id = entry.task?.buddyId
+                        val local = if (id == null) null else vm.buddyLists[entry.computer]?.firstOrNull { it.id == id }
+                        val cloud = if (id == null) null else vm.conversations.actors.firstOrNull {
+                            it.externalId == id && it.homeDeviceId == entry.computer.id
+                        }
+                        BoardRow(entry, today, vm.compact, inbox, all, i == 0, i == rows.lastIndex, motion,
+                            entry.task?.buddyName ?: local?.name ?: cloud?.name,
+                            entry.task?.avatar ?: local?.avatar ?: cloud?.avatar) {
+                            vm.openBoardTask(entry.computer, entry.task, entry.id)
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScopePicker(vm: LiteModel, choose: (Computer?) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val all = vm.allDevices
+    val current = vm.computer
+    var expanded by remember { mutableStateOf(false) }
+    val angle = animateFloatAsState(
+        if (expanded) 180f else 0f,
+        if (vm.animate) spring(dampingRatio = .92f, stiffness = 730f) else snap(),
+        label = "选择设备"
+    )
+    Box {
+        Row(
+            Modifier.clip(CircleShape).clickable(role = Role.Button) { expanded = true }
+                .heightIn(min = 48.dp).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val ready = vm.boardReady && vm.boards.isNotEmpty()
+            Box(Modifier.size(6.dp).background(if (ready) colors.secondary else colors.outline, CircleShape))
+            Text(if (all) "全部设备" else current?.name ?: "选择设备",
+                Modifier.padding(horizontal = 6.dp).weight(1f, fill = false),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            Icon(Icons.Rounded.KeyboardArrowDown, "选择设备",
+                Modifier.size(17.dp).graphicsLayer { rotationZ = angle.value }, tint = colors.onSurfaceVariant)
+        }
+        DropdownMenu(
+            expanded = expanded, onDismissRequest = { expanded = false },
+            modifier = Modifier.width(248.dp).heightIn(max = 352.dp),
+            shape = RoundedCornerShape(18.dp), containerColor = colors.surface
+        ) {
+            val choices = remember(vm.computers) {
+                vm.computers.distinctBy { it.id }
+                    .sortedBy { if (!it.online) 2 else if (!it.enabled) 1 else 0 }
+            }
+            for (pc in listOf(null) + choices) {
+                val chosen = if (pc == null) all else !all && pc.id == current?.id
+                val unavailable = when {
+                    pc == null -> null
+                    !pc.online -> "离线"
+                    !pc.enabled -> "未开启远程控制"
+                    else -> null
+                }
+                DropdownMenuItem(
+                    modifier = Modifier.semantics { selected = chosen },
+                    enabled = unavailable == null,
+                    text = {
+                        Column {
+                            Text(pc?.name ?: "全部设备", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal)
+                            if (unavailable != null) Text(unavailable,
+                                style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        }
+                    },
+                    leadingIcon = {
+                        Icon(if (pc == null) Icons.Rounded.Devices else Icons.Rounded.Computer,
+                            null, Modifier.size(18.dp), tint = if (chosen) colors.primary else LocalContentColor.current)
+                    },
+                    trailingIcon = {
+                        if (chosen) Icon(Icons.Rounded.Check, "已选择", Modifier.size(18.dp), tint = colors.primary)
+                    },
+                    onClick = {
+                        expanded = false
+                        if (!chosen || !vm.boardReady) choose(pc)
+                    }
+                )
+                if (pc == null && choices.isNotEmpty()) HorizontalDivider(color = colors.outlineVariant)
             }
         }
     }
@@ -302,7 +419,8 @@ private fun Group.tint(): Color = when (this) {
 
 @Composable
 private fun GroupHeader(section: Group, count: Int, collapsed: Boolean, animate: Boolean, toggle: () -> Unit) {
-    val angle by animateFloatAsState(if (collapsed) -90f else 0f, tween(if (animate) 150 else 0), label = "展开分组")
+    val angle = animateFloatAsState(if (collapsed) -90f else 0f,
+        if (animate) spring(dampingRatio = .92f, stiffness = 730f) else snap(), label = "展开分组")
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = toggle)
         .padding(horizontal = 4.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(section.label, Modifier.semantics { heading() }, fontWeight = FontWeight.SemiBold,
@@ -312,14 +430,14 @@ private fun GroupHeader(section: Group, count: Int, collapsed: Boolean, animate:
             style = MaterialTheme.typography.labelSmall, color = section.tint())
         Spacer(Modifier.weight(1f))
         Icon(Icons.Rounded.KeyboardArrowDown, if (collapsed) "展开" else "收起",
-            Modifier.size(18.dp).rotate(angle), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Modifier.size(18.dp).graphicsLayer { rotationZ = angle.value }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
 private fun BoardRow(
-    entry: Entry, today: LocalDate, compact: Boolean, inbox: Boolean,
-    first: Boolean, last: Boolean, modifier: Modifier, open: () -> Unit
+    entry: Entry, today: LocalDate, compact: Boolean, inbox: Boolean, showComputer: Boolean,
+    first: Boolean, last: Boolean, modifier: Modifier, buddy: String?, avatar: String?, open: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val task = entry.task
@@ -345,8 +463,19 @@ private fun BoardRow(
                 "pi" -> "Pi"
                 else -> task.agent
             }
-            listOfNotNull(task.workingDir?.projectName(), engine, task.model)
+            listOfNotNull(task.model, task.workingDir?.projectName(), engine)
                 .filter { it.isNotBlank() }.distinct().joinToString(" · ")
+        }
+    }
+    val caption = remember(meta, showComputer, entry.computer.name, colors.primary) {
+        buildAnnotatedString {
+            if (showComputer) {
+                withStyle(SpanStyle(color = colors.primary, fontWeight = FontWeight.Medium)) {
+                    append(entry.computer.name)
+                }
+                if (meta.isNotBlank()) append(" · ")
+            }
+            append(meta)
         }
     }
     val horizontal = if (inbox) 13.dp else 3.dp
@@ -362,7 +491,8 @@ private fun BoardRow(
                 task?.agent == "pi" -> Icons.Rounded.AutoAwesome
                 else -> Icons.Rounded.Forum
             }
-            Box(Modifier.size(size).background(tint.copy(alpha = .12f), RoundedCornerShape(9.dp)),
+            if (buddy != null || avatar != null) BuddyAvatar(buddy ?: "伙伴", avatar, size)
+            else Box(Modifier.size(size).background(tint.copy(alpha = .12f), RoundedCornerShape(9.dp)),
                 contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(17.dp), tint = tint) }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -393,7 +523,9 @@ private fun BoardRow(
                         overflow = TextOverflow.Ellipsis)
                 }
                 Row(Modifier.padding(top = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(meta, Modifier.weight(1f), color = colors.onSurfaceVariant,
+                    if (showComputer) Icon(Icons.Rounded.Computer, null,
+                        Modifier.padding(end = 4.dp).size(13.dp), tint = colors.primary)
+                    Text(caption, Modifier.weight(1f), color = colors.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (stamp.isNotEmpty()) Text(stamp, Modifier.padding(start = 8.dp),
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)

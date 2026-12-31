@@ -5,7 +5,11 @@ import android.content.ClipboardManager
 import android.os.Build
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -25,6 +29,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
@@ -35,33 +40,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withLink
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.tasks.Message
 import dev.armyja.cindylite.tasks.Task
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+private class SendEntrance(val key: String) {
+    val progress = Animatable(0f)
+}
 
 @Composable
 fun ChatScreen(
@@ -80,24 +80,52 @@ fun ChatScreen(
     onSend: () -> Unit,
     onStop: () -> Unit,
     deviceName: String = "",
-    readOnly: Boolean = false
+    readOnly: Boolean = false,
+    readOnlyHint: String = "伙伴会话 · 仅供查看",
+    taskController: dev.armyja.cindylite.LiteModel? = null,
+    taskTools: Boolean = taskController != null,
+    group: dev.armyja.cindylite.Conversations? = null
 ) = key(task.id) {
     var confirmStop by remember(task.running, readOnly) { mutableStateOf(false) }
+    val motion = LocalMotion.current
+    var sends by remember { mutableIntStateOf(0) }
+    // onSend appends the optimistic message synchronously. Only a local tap can
+    // arm an entrance, so history refresh, recycling and confirmation never replay it.
+    var entrance by remember(sends) {
+        val outgoing = messages.lastOrNull()?.takeIf {
+            motion && sends > 0 && it.role == "user" && it.id.startsWith("pending/")
+        }
+        mutableStateOf(outgoing?.let { SendEntrance(it.id + "/0") })
+    }
+    LaunchedEffect(entrance, motion) {
+        val active = entrance ?: return@LaunchedEffect
+        if (motion) active.progress.animateTo(1f, spring(
+            dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 510f
+        ))
+        entrance = null
+    }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         ChatHeader(task, deviceName, connected, loading, onBack, onRefresh)
         Timeline(
             messages, live, connected && task.running && !task.needsInput, loading, hasOlder, connected, onOlder,
-            Modifier.weight(1f).fillMaxWidth()
+            Modifier.weight(1f).fillMaxWidth(), if (motion) entrance else null, taskController
         )
         if (readOnly) {
             Text(
-                "伙伴会话 · 仅供查看",
+                readOnlyHint,
                 Modifier.align(Alignment.CenterHorizontally).padding(vertical = 6.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall
             )
         } else {
-            Composer(draft, connected, sending, task.running, onDraft, onSend) { confirmStop = true }
+            val submit = {
+                onSend()
+                if (motion) sends++
+                Unit
+            }
+            if (taskTools) TaskComposer(taskController, task, draft, connected, sending, onDraft,
+                submit, { confirmStop = true })
+            else Composer(draft, connected, sending, task.running, onDraft, submit, group) { confirmStop = true }
         }
     }
     if (confirmStop) {
@@ -139,7 +167,7 @@ private fun ChatHeader(
             !connected || task.needsInput -> colors.tertiary
             task.running -> colors.primary
             else -> colors.secondary
-        }, animationSpec = tween(180), label = "连接状态"
+        }, animationSpec = if (LocalMotion.current) tween(180) else snap(), label = "连接状态"
     )
     var details by remember { mutableStateOf(false) }
     val model = listOf(task.model, engine).filter(String::isNotBlank).distinct().joinToString(" · ")
@@ -179,7 +207,8 @@ private fun ChatHeader(
             }
         }
     }
-    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(1.dp))
+    if (loading && LocalMotion.current) LinearProgressIndicator(Modifier.fillMaxWidth().height(1.dp))
+    else if (loading) HorizontalDivider(color = colors.primary)
     else HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.55f))
 }
 
@@ -200,7 +229,7 @@ private fun HeaderPill(value: String, modifier: Modifier, device: Boolean = fals
 @Composable
 private fun Timeline(
     messages: List<Message>, live: String, running: Boolean, loading: Boolean, hasOlder: Boolean,
-    connected: Boolean, onOlder: () -> Unit, modifier: Modifier
+    connected: Boolean, onOlder: () -> Unit, modifier: Modifier, entrance: SendEntrance?, controller: dev.armyja.cindylite.LiteModel?
 ) {
     val state = rememberLazyListState()
     val threshold = with(LocalDensity.current) { 64.dp.roundToPx() }
@@ -220,6 +249,18 @@ private fun Timeline(
     var expanded by remember { mutableStateOf(emptySet<String>()) }
     val history = remember(messages, expanded) {
         historyParts(messages, expanded)
+    }
+    val anchorId = controller?.targetMessage
+    LaunchedEffect(anchorId, messages, loading) {
+        if (anchorId != null && !loading && controller.connected && !controller.verifyingLink) {
+            val row = messages.firstOrNull { it.id == anchorId || it.clientId == anchorId }
+            val index = history.indexOfFirst { it.key == row?.id?.plus("/0") }
+            if (index >= 0) {
+                follow = false
+                state.scrollToItem(index)
+            } else controller.notices.trySend("已打开任务，引用的消息不在当前加载范围内")
+            controller.consumeTarget()
+        }
     }
     val readingTools = remember(history, expanded) {
         expanded.isNotEmpty() && history.any { it.role == "tools" && it.key in expanded }
@@ -242,8 +283,10 @@ private fun Timeline(
         ) {
             if (waiting) item(key = "waiting") {
                 Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(10.dp))
+                    if (LocalMotion.current) {
+                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                    }
                     Text("正在执行…", style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary)
                 }
@@ -257,7 +300,7 @@ private fun Timeline(
                     ToolSummary(it.text, open) {
                         expanded = if (open) expanded - it.key else expanded + it.key
                     }
-                } else MessagePart(it, null)
+                } else MessagePart(it, null, if (it.key == entrance?.key) entrance else null)
             }
             if (hasOlder) item(key = "older") {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -291,7 +334,7 @@ private fun Timeline(
 private data class Part(
     val key: String, val role: String, val createdAt: Long,
     val text: String, val fullText: String, val first: Boolean, val last: Boolean,
-    val startsInCode: Boolean, val offset: Int
+    val startsInCode: Boolean, val offset: Int, val author: String? = null
 )
 
 private fun Message.isTool() = role == "system" && text.startsWith("使用工具 · ") && '\n' !in text
@@ -319,7 +362,8 @@ private fun historyParts(messages: List<Message>, expanded: Set<String>): List<P
 @Composable
 private fun ToolSummary(label: String, open: Boolean, toggle: () -> Unit) {
     val color = MaterialTheme.colorScheme.onSurfaceVariant
-    val angle by animateFloatAsState(if (open) 90f else 0f, tween(140), label = "工具记录")
+    val angle by animateFloatAsState(if (open) 90f else 0f,
+        if (LocalMotion.current) tween(140) else snap(), label = "工具记录")
     Row(Modifier.fillMaxWidth().clickable(onClickLabel = if (open) "收起工具记录" else "展开工具记录",
         onClick = toggle).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Rounded.Terminal, null, Modifier.size(16.dp), tint = color)
@@ -375,11 +419,15 @@ private fun MutableList<Part>.splitMessage(
                 if (text[end].isLowSurrogate()) end--
             }
         }
+        if (!insideCode && message.role == "assistant" && end < text.length) {
+            val boundary = tableBoundary(text, start, end)
+            if (boundary > start) end = boundary
+        }
         val next = if (end < text.length && text[end] == '\n') end + 1 else end
         val fragment = text.substring(start, end)
         add(Part(message.id + "/" + index++, message.role, message.createdAt,
             fragment, if (!streaming) text else "",
-            start == 0, next == text.length, insideCode, start))
+            start == 0, next == text.length, insideCode, start, message.author))
         if (next < text.length && fragment.contains(fence)) {
             for (line in fragment.lineSequence()) if (line.isFence()) insideCode = !insideCode
         }
@@ -414,7 +462,7 @@ private fun hideCards(text: String): String {
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
 
 @Composable
-private fun MessagePart(part: Part, liveCopy: State<String>?) {
+private fun MessagePart(part: Part, liveCopy: State<String>?, entrance: SendEntrance? = null) {
     val colors = MaterialTheme.colorScheme
     val user = part.role == "user"
     val error = part.role == "error"
@@ -431,7 +479,7 @@ private fun MessagePart(part: Part, liveCopy: State<String>?) {
         user -> "我"
         error -> "执行出错"
         liveCopy != null -> "Cindy · 正在回复"
-        else -> "Cindy"
+        else -> part.author ?: "Cindy"
     }
     val context = LocalContext.current
     var anchor by remember(part.key) { mutableStateOf<IntOffset?>(null) }
@@ -466,7 +514,7 @@ private fun MessagePart(part: Part, liveCopy: State<String>?) {
         }
         if (part.first) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(label, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp,
+                Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp,
                     color = when {
                         error -> colors.error
                         user -> colors.onSurfaceVariant
@@ -488,10 +536,18 @@ private fun MessagePart(part: Part, liveCopy: State<String>?) {
         if (user) {
             val top = if (part.first) 13.dp else 0.dp
             val bottom = if (part.last) 13.dp else 0.dp
+            val glide = if (part.first && entrance != null) Modifier.graphicsLayer {
+                val remaining = 1f - entrance.progress.value
+                transformOrigin = TransformOrigin(1f, 1f)
+                translationY = 10.dp.toPx() * remaining
+                scaleX = 1f - 0.03f * remaining
+                scaleY = scaleX
+            } else Modifier
             Box(Modifier.fillMaxWidth(0.9f), contentAlignment = Alignment.CenterEnd) {
                 Text(
-                    part.text,
+                    userBody(part.text, part.startsInCode),
                     Modifier.then(if (part.first && part.last) Modifier else Modifier.fillMaxWidth())
+                        .then(glide)
                         .background(colors.surfaceContainerHigh, RoundedCornerShape(top, top, bottom, bottom))
                         .padding(horizontal = 10.dp)
                         .padding(top = if (part.first) 5.dp else 0.dp, bottom = if (part.last) 5.dp else 0.dp),
@@ -500,90 +556,27 @@ private fun MessagePart(part: Part, liveCopy: State<String>?) {
                 )
             }
         } else {
-            val uriHandler = LocalUriHandler.current
-            val formatted = remember(part.text, part.startsInCode, colors, uriHandler) {
-                formatChatText(part.text, part.startsInCode, colors) { url ->
-                    try {
-                        uriHandler.openUri(url)
-                    } catch (_: IllegalArgumentException) {
-                        Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            Text(formatted, color = if (error) colors.error else colors.onSurface, style = bodyStyle)
+            MarkdownBody(part.text, part.startsInCode, error)
         }
     }
 }
-
-private val emphasis = Regex("""\*\*([^*\n]+)\*\*|`([^`\n]+)`|\[([^\]\n]+)]\((https?://[^\s)]+)\)""")
-private val bold = SpanStyle(fontWeight = FontWeight.Bold)
-
-private fun formatChatText(
-    source: String, startsInCode: Boolean, colors: ColorScheme, open: (String) -> Unit
-): AnnotatedString = buildAnnotatedString {
-    val code = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp,
-        background = colors.surfaceContainerHigh)
-    val link = TextLinkStyles(SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline))
-    var fenced = startsInCode
-    var hasLine = false
-    for (line in source.lineSequence()) {
-        if (line.isFence()) {
-            fenced = !fenced
-            continue
-        }
-        if (hasLine) append('\n')
-        hasLine = true
-        if (fenced) {
-            withStyle(code) { append(line) }
-            continue
-        }
-        val hashes = line.takeWhile { it == '#' }.length
-        val heading = hashes in 1..6 && line.getOrNull(hashes) == ' '
-        var cursor = if (heading) hashes + 1 else 0
-        if (heading) pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontSize = 16.sp))
-        if (line.indexOfAny(markup) >= 0) {
-            for (match in emphasis.findAll(line, cursor)) {
-                append(line, cursor, match.range.first)
-                val groups = match.groups
-                when {
-                    groups[1] != null -> withStyle(bold) { append(groups[1]!!.value) }
-                    groups[2] != null -> withStyle(code) { append(groups[2]!!.value) }
-                    else -> {
-                        val url = groups[4]!!.value.toHttpUrlOrNull()
-                        if (url == null || url.username.isNotEmpty() || url.password.isNotEmpty()) {
-                            append(match.value)
-                        } else {
-                            val address = url.toString()
-                            withLink(LinkAnnotation.Url(address, link) { open(address) }) {
-                                append(groups[3]!!.value)
-                            }
-                        }
-                    }
-                }
-                cursor = match.range.last + 1
-            }
-        }
-        append(line, cursor, line.length)
-        if (heading) pop()
-    }
-}
-
-private val markup = charArrayOf('*', '`', '[')
 
 @Composable
 private fun Composer(
     draft: String, connected: Boolean, sending: Boolean, running: Boolean,
-    onDraft: (String) -> Unit, onSend: () -> Unit, onStop: () -> Unit
+    onDraft: (String) -> Unit, onSend: () -> Unit, group: dev.armyja.cindylite.Conversations?, onStop: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     var focused by remember { mutableStateOf(false) }
-    val canSend = connected && draft.isNotBlank() && !sending
+    val motion = LocalMotion.current
+    val canSend = connected && (draft.isNotBlank() || group?.image != null) && !sending
+    if (group != null) GroupPreview(group)
     val border by animateColorAsState(
         if (focused) colors.primary.copy(alpha = 0.72f) else colors.outlineVariant,
-        tween(160), label = "输入框边框"
+        if (motion) tween(160) else snap(), label = "输入框边框"
     )
     val scale by animateFloatAsState(if (canSend || sending) 1f else 0.92f,
-        tween(150), label = "发送按钮")
+        if (motion) tween(150) else snap(), label = "发送按钮")
     val inputStyle = MaterialTheme.typography.bodyLarge.copy(
         fontSize = 15.sp, lineHeight = 22.sp, letterSpacing = 0.sp, color = colors.onSurface
     )
@@ -595,6 +588,7 @@ private fun Composer(
     ) {
         Row(Modifier.padding(start = 14.dp, end = 1.dp),
             verticalAlignment = Alignment.Bottom) {
+            if (group != null) GroupMediaPicker(group)
             BasicTextField(
                 value = draft,
                 onValueChange = onDraft,
@@ -623,7 +617,8 @@ private fun Composer(
                     disabledContainerColor = colors.onSurface.copy(alpha = 0.1f),
                     disabledContentColor = colors.onSurfaceVariant
                 )) {
-                if (sending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                if (sending && motion) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else if (sending) Icon(Icons.Rounded.MoreHoriz, "正在发送")
                 else Icon(Icons.Rounded.ArrowUpward, "发送消息")
             }
         }

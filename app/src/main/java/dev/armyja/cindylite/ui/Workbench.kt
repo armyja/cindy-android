@@ -6,6 +6,11 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,43 +38,36 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.*
 import dev.armyja.cindylite.net.Computer
+import dev.armyja.cindylite.tasks.pendingCount
 
 private val c @Composable get() = MaterialTheme.colorScheme
-private val headings = listOf("伙伴", "任务", "待处理", "设备", "我的")
+private val headings = listOf("伙伴", "任务", "待处理", "我的")
 private val glyphs = listOf(Icons.Rounded.Groups, Icons.Rounded.Forum, Icons.Rounded.Inbox,
-    Icons.Rounded.Devices, Icons.Rounded.Person)
+    Icons.Rounded.Person)
 private val tile = RoundedCornerShape(16.dp)
 
 @Composable
 fun Workbench(vm: LiteModel, scroll: LazyListState) {
     val state = rememberSaveableStateHolder()
-    val inboxScroll = key(vm.computer?.id) { rememberLazyListState() }
+    val inboxScroll = key(vm.scopeId) { rememberLazyListState() }
     val focus = vm.tab
     var settings by rememberSaveable { mutableStateOf(false) }
-    if (settings) {
-        Settings(vm) { settings = false }
+    if (settings && focus == Tab.PROFILE) {
+        PageArrival(forward = true) { Settings(vm) { settings = false } }
         return
     }
-    BackHandler(vm.page == Page.COMPUTERS && focus != Tab.DEVICES) { vm.navigate(Tab.DEVICES) }
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f)) {
-            Crossfade(focus, animationSpec = tween(if (vm.animate) 130 else 0), label = "页面") { target ->
-                state.SaveableStateProvider(target.name) {
-                    Column(Modifier.fillMaxSize()) {
-                        when {
-                            target == Tab.DEVICES -> Devices(vm)
-                            target == Tab.PROFILE -> Profile(vm) { settings = true }
-                            vm.computer == null -> {
-                                Heading(headings[target.ordinal])
-                                EmptyPanel(Icons.Rounded.Computer, "先连接一台电脑", "在设备页选择运行 Cindy 的电脑") {
-                                    FilledTonalButton(onClick = { vm.navigate(Tab.DEVICES) }) { Text("选择设备") }
-                                }
-                            }
-                            target == Tab.PEOPLE -> People(vm)
-                            else -> {
-                                if (target == Tab.INBOX) vm.inboxError?.let { Issue(it, vm::refresh) }
-                                TaskBoard(vm, if (target == Tab.INBOX) inboxScroll else scroll, target == Tab.INBOX)
-                            }
+            val target = focus
+            state.SaveableStateProvider(target.name) {
+                Column(Modifier.fillMaxSize()) {
+                    when {
+                        target == Tab.PROFILE -> Profile(vm) { settings = true }
+                        target == Tab.PEOPLE -> People(vm)
+                        else -> {
+                            if (vm.allDevices) vm.collectionIssue?.let { Issue(it, vm::refresh) }
+                            if (target == Tab.INBOX) vm.inboxError?.let { Issue(it, vm::refresh) }
+                            TaskBoard(vm, if (target == Tab.INBOX) inboxScroll else scroll, target == Tab.INBOX)
                         }
                     }
                 }
@@ -82,28 +80,35 @@ fun Workbench(vm: LiteModel, scroll: LazyListState) {
 @Composable
 private fun Dock(vm: LiteModel) {
     val active = vm.tab
-    val pending = remember(vm.attention, vm.tasks) {
-        (vm.attention.filter { it.kind != "completed" }.map { it.taskId } +
-            vm.tasks.filter { it.needsInput }.map { it.id }).distinct().size
-    }
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1f else -1f
+    val boards = vm.boards
+    val pending = remember(boards) { boards.sumOf { it.pendingCount() } }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Surface(Modifier.weight(1f), color = c.surfaceContainerHigh, shape = CircleShape,
             border = BorderStroke(1.dp, c.outlineVariant)) {
             BoxWithConstraints(Modifier.fillMaxWidth().padding(3.dp)) {
-                val width = maxWidth / 5
-                val position by animateDpAsState(width * active.ordinal,
-                    tween(if (vm.animate) 195 else 0), label = "切换栏目")
-                Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(position.roundToPx(), 0) }
-                    .size(width, 48.dp).background(c.background, CircleShape))
+                val width = maxWidth / Tab.entries.size
+                val position = animateFloatAsState(active.ordinal.toFloat(),
+                    if (vm.animate) spring(dampingRatio = 1f, stiffness = 950f) else snap(),
+                    label = "切换栏目")
+                Box(Modifier.size(width, 48.dp).graphicsLayer {
+                    translationX = direction * position.value * size.width
+                }.background(c.background, CircleShape))
                 Row(Modifier.fillMaxWidth()) {
                     Tab.entries.forEachIndexed { i, page ->
                         val current = page == active
-                        val tint by animateColorAsState(if (current) c.primary else c.onSurfaceVariant,
-                            tween(if (vm.animate) 140 else 0), label = "导航颜色")
+                        val tint = if (current) c.primary else c.onSurfaceVariant
+                        val touches = remember { MutableInteractionSource() }
+                        val pressed by touches.collectIsPressedAsState()
+                        val scale = animateFloatAsState(if (pressed && vm.animate) .94f else 1f,
+                            if (vm.animate) spring(dampingRatio = .90f, stiffness = if (pressed) 1250f else 640f)
+                            else snap(), label = "按下栏目")
                         Column(Modifier.weight(1f).height(48.dp).clip(CircleShape)
                             .semantics { selected = current }
-                            .clickable(role = Role.Tab) { if (!current) vm.navigate(page) },
+                            .clickable(interactionSource = touches, indication = null, role = Role.Tab) {
+                                if (!current) vm.navigate(page)
+                            }.graphicsLayer { scaleX = scale.value; scaleY = scale.value },
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center) {
                             Box {
@@ -112,17 +117,10 @@ private fun Dock(vm: LiteModel) {
                                     .offset(x = 4.dp).size(7.dp).background(c.tertiary, CircleShape))
                             }
                             Text(headings[i], color = tint, fontSize = 10.sp, lineHeight = 15.sp,
-                                fontWeight = if (current) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                                fontWeight = FontWeight.Medium, maxLines = 1)
                         }
                     }
                 }
-            }
-        }
-        AnimatedVisibility(vm.connected && active == Tab.TASKS,
-            enter = expandHorizontally(tween(if (vm.animate) 155 else 0)),
-            exit = shrinkHorizontally(tween(if (vm.animate) 125 else 0))) {
-            Surface(onClick = vm::newTask, modifier = Modifier.size(50.dp), color = c.primary, shape = CircleShape) {
-                Box(contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Edit, "新建任务", Modifier.size(23.dp)) }
             }
         }
     }
@@ -174,12 +172,17 @@ private fun Label(value: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Devices(vm: LiteModel) {
-    Heading("设备")
-    vm.issue?.let { Issue(it, vm::refreshComputers) }
-    PullToRefreshBox(isRefreshing = vm.loading, onRefresh = vm::refreshComputers) {
+private fun Devices(vm: LiteModel, back: () -> Unit, open: (Computer) -> Unit) {
+    BackHandler(onBack = back)
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 2.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回设置") }
+        Text("设备", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+    }
+    vm.devicesIssue?.let { Issue(it, vm::refreshComputers) }
+    PullToRefreshBox(isRefreshing = vm.devicesLoading, onRefresh = vm::refreshComputers) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)) {
-            if (vm.computers.isEmpty() && !vm.loading && vm.issue == null) item {
+            if (vm.computers.isEmpty() && !vm.devicesLoading && vm.devicesIssue == null) item {
                 EmptyPanel(Icons.Rounded.Computer, "还没有可用的电脑",
                     "请在电脑上登录同一国际版账号，开启同账号设备控制。如需切换连接方式，请前往「我的 → 设置」。")
             }
@@ -188,7 +191,7 @@ private fun Devices(vm: LiteModel) {
                 if (group.isEmpty()) continue
                 item { Label((if (online) "在线" else "离线") + "  ·  " + group.size) }
                 itemsIndexed(group, key = { _, pc -> pc.id }, contentType = { _, _ -> "computer" }) { i, pc ->
-                    DeviceRow(pc, vm.connected && vm.computer?.id == pc.id, i, group.size) { vm.choose(pc) }
+                    DeviceRow(pc, vm.connected && vm.computer?.id == pc.id, i, group.size) { open(pc) }
                 }
             }
             if (vm.phones.isNotEmpty()) {
@@ -204,6 +207,18 @@ private fun Devices(vm: LiteModel) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Settings(vm: LiteModel, back: () -> Unit) {
+    var showDevices by rememberSaveable { mutableStateOf(false) }
+    if (showDevices) {
+        PageArrival(forward = true) {
+            Column(Modifier.fillMaxSize()) {
+                Devices(vm, back = { showDevices = false }) { pc ->
+                    vm.choose(pc)
+                    if (vm.tab == Tab.TASKS) back()
+                }
+            }
+        }
+        return
+    }
     BackHandler(onBack = back)
     var picker by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
@@ -215,10 +230,18 @@ private fun Settings(vm: LiteModel, back: () -> Unit) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
             Label("连接")
             Surface(shape = tile) {
-                Line(Icons.Rounded.SwapHoriz, "连接方式", "", { picker = true }) {
-                    Text(if (vm.encrypted) "AgentNet" else "Device Link",
-                        color = c.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.onSurfaceVariant)
+                Column {
+                    Line(Icons.Rounded.Devices, "设备", "", {
+                        showDevices = true
+                        vm.refreshComputers()
+                    }) {
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.onSurfaceVariant)
+                    }
+                    Line(Icons.Rounded.SwapHoriz, "连接方式", "", { picker = true }) {
+                        Text(if (vm.encrypted) "AgentNet" else "Device Link",
+                            color = c.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.onSurfaceVariant)
+                    }
                 }
             }
             Label("外观与交互")
@@ -313,30 +336,85 @@ private fun GroupedRow(index: Int, count: Int, click: (() -> Unit)?, content: @C
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun People(vm: LiteModel) {
+    val cloud = vm.conversations
+    val actors = cloud.actors
+    val groups = cloud.groups
+    val local = vm.buddyLists
+    val cloudIds = remember(actors) { actors.map { it.externalId }.toSet() }
+    val locals = remember(local, cloudIds) {
+        local.flatMap { (pc, buddies) -> buddies.filterNot { it.id in cloudIds }.map { pc to it } }
+    }
+    val count = actors.size + locals.size
+    var folded by rememberSaveable { mutableIntStateOf(0) }
+    val refresh = { cloud.refreshRoster(); vm.refreshPeople() }
+    val loading = vm.buddyLoading || cloud.rosterLoading || (vm.allDevices && vm.loading)
     Heading("伙伴")
-    vm.buddyError?.let { Issue(it, vm::loadBuddies) }
-    PullToRefreshBox(isRefreshing = vm.buddyLoading, onRefresh = vm::loadBuddies) {
+    (cloud.rosterError ?: vm.buddyError)?.let { Issue(it, refresh) }
+    PullToRefreshBox(isRefreshing = false, onRefresh = refresh) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(14.dp, 0.dp)) {
-            if (vm.buddies.isEmpty() && vm.buddyError == null && !vm.buddyLoading && vm.connected) item {
-                EmptyPanel(Icons.Rounded.Groups, "这台电脑还没有伙伴", "在电脑端添加伙伴后，下拉即可刷新。")
+            item {
+                RosterHeader("伙伴", count, folded and 1 != 0) { folded = folded xor 1 }
             }
-            if (vm.buddies.isNotEmpty()) item { Label(vm.computer?.name.orEmpty()) }
-            itemsIndexed(vm.buddies, key = { _, buddy -> buddy.id }) { i, buddy ->
-                val go = buddy.sessionId?.let { id -> { vm.openId(id) } }
-                GroupedRow(i, vm.buddies.size, go) {
-                    Icon(Icons.Rounded.SmartToy, null, Modifier.size(20.dp), tint = c.primary)
-                    Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                        Text(buddy.name, style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (buddy.detail.isNotBlank()) Text(buddy.detail, style = MaterialTheme.typography.bodySmall,
-                            color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (folded and 1 == 0) {
+                itemsIndexed(actors, key = { _, actor -> "cloud/" + actor.id }) { i, actor ->
+                    val home = vm.computers.firstOrNull { it.id == actor.homeDeviceId }
+                    RosterRow(i, count, actor.name, home?.name ?: "云端", false, actor.avatar) {
+                        vm.openRoom(ConversationTarget(actor = actor))
                     }
-                    if (go != null) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "打开会话",
-                        Modifier.size(16.dp), tint = c.onSurfaceVariant)
                 }
+                itemsIndexed(locals, key = { _, pair -> "local/" + pair.first.id + "/" + pair.second.id }) { i, (pc, buddy) ->
+                    val go = buddy.sessionId?.let { id -> { vm.openBoardTask(pc, null, id) } }
+                    RosterRow(actors.size + i, count, buddy.name,
+                        listOf(pc.name, buddy.detail).filter { it.isNotBlank() }.joinToString(" · "), false, buddy.avatar, go)
+                }
+                if (!loading && count == 0 && cloud.rosterError == null && vm.buddyError == null) item {
+                    RosterEmpty(if (vm.computer == null && !vm.allDevices) "暂无云端伙伴，连接电脑后可查看本地伙伴" else "暂无伙伴")
+                }
+            }
+            item { RosterHeader("群聊", groups.size, folded and 2 != 0) { folded = folded xor 2 } }
+            if (folded and 2 == 0) {
+                itemsIndexed(groups, key = { _, group -> "room/" + group.id }) { i, group ->
+                    RosterRow(i, groups.size, group.name, group.description, true) {
+                        vm.openRoom(ConversationTarget(group = group))
+                    }
+                }
+                if (!loading && groups.isEmpty() && cloud.rosterError == null) item { RosterEmpty("暂无群聊") }
             }
         }
     }
+}
+
+@Composable
+private fun RosterHeader(name: String, count: Int, folded: Boolean, toggle: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(tile).clickable(onClick = toggle).padding(horizontal = 4.dp)
+        .heightIn(min = 38.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("$name  ·  $count", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+            color = c.onSurfaceVariant)
+        Icon(if (folded) Icons.AutoMirrored.Rounded.KeyboardArrowRight else Icons.Rounded.ExpandMore,
+            if (folded) "展开" else "收起", Modifier.size(17.dp), tint = c.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun RosterRow(index: Int, size: Int, title: String, detail: String, group: Boolean,
+                      avatar: String? = null, open: (() -> Unit)?) {
+    GroupedRow(index, size, open) {
+        if (group) Icon(Icons.Rounded.Groups, null, Modifier.size(21.dp), tint = c.secondary)
+        else BuddyAvatar(title, avatar, 32.dp)
+        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall,
+                color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (open != null) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            if (group) "打开群聊" else "打开伙伴会话", Modifier.size(16.dp), tint = c.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun RosterEmpty(text: String) {
+    Text(text, Modifier.padding(horizontal = 6.dp, vertical = 8.dp), color = c.onSurfaceVariant,
+        style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable

@@ -38,6 +38,51 @@ class TaskApiTest {
         assertEquals(tasks, api.list())
     }
 
+    @Test fun includesBotTasksButKeepsDirectConversationsOutOfTheList() = runBlocking {
+        val api = TaskApi { _, _ ->
+            JSONArray("""[
+              {"id":"schedule","source":"bot","companion":{"id":"A","role":"routine"}},
+              {"id":"chat","source":"bot","companion":{"id":"A","role":"home"}},
+              {"id":"chan","source":"bot","companion":{"id":"B","role":"channel"}},
+              {"id":"group","source":"bot","companion":{"id":"B","role":"group"}},
+              {"id":"missing","source":"bot","companion":{"id":" ","role":"group"}},
+              {"id":"orphan","source":"bot","createdBySession":{"botId":"B"}},
+              {"id":"archived","source":"bot","companion":{"id":"B","role":"group"},"status":"archived"},
+              {"id":"worker","source":"bot","companion":{"id":"A","role":"routine"},"orcaRole":"worker"}
+            ]""")
+        }
+        val tasks = api.list()
+        assertEquals(listOf("schedule", "chan", "group"), tasks.map { it.id })
+        assertEquals(listOf("A", "B", "B"), tasks.map { it.buddyId })
+    }
+
+    @Test fun taskAttributionUsesExplicitIdsAndKeepsMatchingMetadataTogether() {
+        val row = JSONObject("""{
+          "id":"task",
+          "taskTeammate":{"id":"A","name":"阿明","avatar":{"kind":"emoji","value":"🐱","fallbackText":"阿"}},
+          "companion":{"id":"B","role":"routine"},
+          "createdBySession":{"botId":"C","botName":"小陈"}
+        }""")
+        val enriched = row.task()
+        assertEquals("A", enriched.buddyId)
+        assertEquals("阿明", enriched.buddyName)
+        assertEquals("🐱", enriched.avatar)
+        row.getJSONObject("taskTeammate").remove("id")
+        val owned = row.task()
+        assertEquals("B", owned.buddyId)
+        assertNull(owned.buddyName)
+        assertNull(owned.avatar)
+        row.remove("companion")
+        val delegated = row.task()
+        assertEquals("C", delegated.buddyId)
+        assertEquals("小陈", delegated.buddyName)
+        row.getJSONObject("createdBySession").put("botId", JSONObject.NULL)
+        val anonymous = row.task()
+        assertNull(anonymous.buddyId)
+        assertNull(anonymous.buddyName)
+        assertNull(anonymous.avatar)
+    }
+
     @Test fun historyMaintainsRowOrderAndOnlyShowsVisibleBlocks() = runBlocking {
         val api = TaskApi { channel, args ->
             assertEquals("local-db:messages:list", channel)

@@ -1,0 +1,104 @@
+package dev.armyja.cindylite.im
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+
+data class ChatGroup(
+    val id: String,
+    val name: String,
+    val updatedAt: Long,
+    val archived: Boolean,
+    val description: String,
+    val topicMode: Boolean
+)
+
+data class ChatLine(
+    val id: String,
+    val seq: String,
+    val authorId: String,
+    val author: String,
+    val kind: String,
+    val text: String,
+    val createdAt: Long,
+    val mine: Boolean
+)
+
+/** Messages are oldest first. The opaque decimal cursor may exceed Long.MAX_VALUE. */
+data class ChatPage(val messages: List<ChatLine>, val before: String?)
+
+internal val chatUuid = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+internal val chatCursor = Regex("[0-9]{1,30}")
+
+private fun JSONObject.field(key: String) = (opt(key) as? String)?.takeIf { it.isNotBlank() }
+internal fun JSONObject.chatId(key: String) = field(key)?.takeIf(chatUuid::matches) ?: invalidResponse()
+private fun JSONObject.sequence() = field("seq")?.takeIf(chatCursor::matches) ?: invalidResponse()
+
+private fun JSONObject.time(key: String): Long? {
+    val value = field(key) ?: return null
+    return runCatching {
+        if (value.length == 10) LocalDate.parse(value).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        else Instant.parse(value).toEpochMilli()
+    }.getOrNull()
+}
+
+internal fun JSONObject.group(id: String) = ChatGroup(
+    id, field("name")?.trim() ?: "未命名群聊",
+    time("updated_at") ?: time("created_at") ?: 0L,
+    optBoolean("archived") || field("dissolved_at") != null,
+    field("description") ?: field("topic").orEmpty(), opt("chat_mode") == "topic"
+)
+
+internal fun JSONArray.chatPage(self: String, before: String?): ChatPage {
+    if (length() > 100) invalidResponse()
+    val messages = LinkedHashMap<String, ChatLine>()
+    var cursor: String? = null
+    var previous = before?.toBigInteger()
+    for (index in 0 until length()) {
+        val row = optJSONObject(index) ?: invalidResponse()
+        cursor = row.sequence()
+        val number = cursor.toBigInteger()
+        if (previous != null && number >= previous) invalidResponse()
+        previous = number
+        row.chatLine(self)?.let { messages.putIfAbsent(it.id, it) }
+    }
+    // Advance over tombstones and thread replies as well as visible messages.
+    return ChatPage(messages.values.toList().asReversed(), cursor.takeIf { length() == 100 })
+}
+
+internal fun JSONObject.chatLine(self: String): ChatLine? {
+    if (optBoolean("deleted") || !isNull("threadRootId") || opt("origin") == "system") return null
+    val authorId = field("authorId") ?: invalidResponse()
+    val author = optJSONObject("author") ?: invalidResponse()
+    val kind = author.field("kind") ?: invalidResponse()
+    val blocks = optJSONArray("content") ?: invalidResponse()
+    val parts = ArrayList<String>()
+    field("title")?.let { parts.add(it) }
+    for (index in 0 until blocks.length()) {
+        val block = blocks.optJSONObject(index) ?: invalidResponse()
+        val text = when (block.opt("type")) {
+            "text" -> block.field("text")
+            "media" -> "［附件 · " + (block.field("caption") ?: "文件") + "］"
+            "card" -> when (block.opt("namespace")) {
+                "cindy.work-record", "cindy.quote", "cindy.local-history" -> null
+                "cindy.group-assistant" -> {
+                    val notice = block.optJSONObject("data")
+                    if (notice == null || notice.opt("requesterId") != self ||
+                        notice.opt("reason") == "unbound") return null
+                    block.field("fallback") ?: "群助手暂时不可用"
+                }
+                else -> block.field("fallback") ?: "［请在官方客户端查看卡片］"
+            }
+            else -> block.field("fallback")
+        }
+        if (text != null) parts.add(text)
+    }
+    if (parts.isEmpty()) return null
+    return ChatLine(
+        field("id") ?: invalidResponse(), sequence(), authorId,
+        author.field("name") ?: if (kind == "bot") "伙伴" else "群成员",
+        kind, parts.joinToString("\n"), time("createdAt") ?: invalidResponse(), authorId == self
+    )
+}

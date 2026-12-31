@@ -18,7 +18,10 @@ data class Task(
     val providerId: String? = null,
     val effort: String? = null,
     val needsInput: Boolean = false,
-    val completed: Boolean = false
+    val completed: Boolean = false,
+    val buddyId: String? = null,
+    val buddyName: String? = null,
+    val avatar: String? = null
 )
 
 data class Message(
@@ -26,12 +29,16 @@ data class Message(
     val role: String,
     val text: String,
     val createdAt: Long,
-    val clientId: String = ""
+    val clientId: String = "",
+    val author: String? = null
 )
 
 // JSONObject.optString may return the literal string "null" for a JSON null on Android.
 internal fun JSONObject.string(key: String): String? =
     (opt(key) as? String)?.takeIf { it.isNotBlank() }
+
+internal fun JSONObject.avatarValue(): String? = optJSONObject("avatar")?.string("value")
+    ?.takeIf { it.length <= 768 * 1024 }?.trim()
 
 internal fun JSONObject.millis(key: String): Long? {
     return when (val value = opt(key)) {
@@ -56,6 +63,13 @@ internal fun JSONObject.task(): Task {
     val interrupted = unfinished && started == millis("interruptedTurnStartedAt")
     val waiting = optBoolean("orcaHasPendingQuestion") ||
         (interrupted && started == millis("interruptedAwaitingAnswerAt"))
+    // A task may have been delegated by a different bot from the one executing it.
+    val teammate = optJSONObject("taskTeammate")?.takeIf { it.string("id") != null }
+    val creator = optJSONObject("createdBySession")
+    val buddyId = teammate?.string("id") ?: optJSONObject("companion")?.string("id")
+        ?: creator?.string("botId")
+    val creatorName = creator?.takeIf { buddyId != null && it.string("botId") == buddyId }
+        ?.string("botName")
     return Task(
         id = string("id") ?: throw IOException("电脑返回的任务缺少编号"),
         title = string("title") ?: "未命名任务",
@@ -68,7 +82,10 @@ internal fun JSONObject.task(): Task {
         providerId = string("providerId"),
         effort = string("effort"),
         needsInput = waiting,
-        completed = !unfinished && !waiting && ended > cleared && ended >= (millis("userSendAt") ?: 0)
+        completed = !unfinished && !waiting && ended > cleared && ended >= (millis("userSendAt") ?: 0),
+        buddyId = buddyId,
+        buddyName = teammate?.string("name") ?: creatorName,
+        avatar = teammate?.avatarValue()
     )
 }
 

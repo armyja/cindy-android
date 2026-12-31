@@ -1,7 +1,15 @@
 package dev.armyja.cindylite.ui
 
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
 
 private val light = lightColorScheme(
@@ -31,7 +39,28 @@ private val night = darkColorScheme(
     outline = Color(0xFF797F8D), outlineVariant = Color(0xFF2B2E35)
 )
 
+internal val LocalMotion = staticCompositionLocalOf { true }
+
 @Composable
-fun LiteTheme(dark: Boolean = true, content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (dark) night else light, content = content)
+fun LiteTheme(dark: Boolean = true, motion: Boolean = true, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalMotion provides motion) {
+        MaterialTheme(colorScheme = if (dark) night else light, content = content)
+    }
+}
+
+// Only the arriving screen is drawn. There is no second live conversation behind it.
+@Composable
+internal fun PageArrival(forward: Boolean, content: @Composable () -> Unit) {
+    val enabled = LocalMotion.current
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1f else -1f
+    val progress = remember { Animatable(if (enabled) 0f else 1f) }
+    LaunchedEffect(enabled) {
+        if (enabled) progress.animateTo(1f, spring(dampingRatio = 1f, stiffness = 560f))
+        else progress.snapTo(1f)
+    }
+    Box(Modifier.fillMaxSize().graphicsLayer {
+        val remaining = 1f - progress.value
+        translationX = direction * (if (forward) 24.dp else (-12).dp).toPx() * remaining
+        alpha = 1f - .24f * remaining
+    }) { content() }
 }

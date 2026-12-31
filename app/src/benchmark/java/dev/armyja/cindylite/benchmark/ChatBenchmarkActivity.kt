@@ -48,12 +48,13 @@ class ChatBenchmarkActivity : ComponentActivity() {
         // A bounded stream keeps repeated runs comparable, even if the screen stays open.
         LaunchedEffect(running, history.size) {
             if (!running) return@LaunchedEffect
-            val source = paragraph.repeat(120)
+            val source = if (intent.getBooleanExtra("table", false)) sampleTable else paragraph.repeat(120)
             var end = 0
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 while (isActive) {
                     end = if (end >= source.length) 8 else minOf(end + 8, source.length)
                     live = source.substring(0, end)
+                    if (end == source.length && intent.getBooleanExtra("table", false)) break
                     delay(50)
                 }
             }
@@ -61,12 +62,14 @@ class ChatBenchmarkActivity : ComponentActivity() {
 
         fun append(role: String, text: String) {
             if (text.isNotBlank()) {
-                history = history + Message("local-${history.size}", role, text, history.last().createdAt + 1_000)
+                // Use the same local-send key prefix as the handset, without invoking a transport.
+                val id = (if (role == "user") "pending/" else "local-") + history.size
+                history = history + Message(id, role, text, history.last().createdAt + 1_000)
             }
         }
         ChatScreen(
             task = task, messages = history, live = live, draft = draft,
-            connected = true, sending = false, loading = false, hasOlder = false,
+            connected = true, sending = false, loading = false, hasOlder = false, taskTools = true,
             onDraft = { draft = it }, onBack = { finish() }, onRefresh = onReset, onOlder = {},
             onSend = {
                 append("assistant", live)
@@ -83,6 +86,9 @@ class ChatBenchmarkActivity : ComponentActivity() {
         )
     }
 }
+
+private val sampleTable = "## 本地测试数据\n|项目|负责人|状态|计划|实际|备注|\n|---|---|:---:|---:|---:|---|\n" +
+    (1..80).joinToString("\n") { "|功能 $it|伙伴 $it|**完成**|3|2|测试表格折行与横向滚动|" }
 
 private const val paragraph = "## 渲染检查\n" +
     "更新一条**模拟回复**，并在滚动时保留阅读位置。检查中文、English、数字 123 和 `inline code`。\n" +

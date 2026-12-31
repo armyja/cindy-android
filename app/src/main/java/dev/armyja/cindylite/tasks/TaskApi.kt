@@ -50,11 +50,22 @@ class TaskApi(private val rpc: TaskRpc) {
         val rows = result as? JSONArray ?: (result as? JSONObject)?.optJSONArray("sessions")
             ?: throw IOException("无法读取电脑返回的任务列表")
         rows.objects()
-            .filter { (it.string("status") ?: "active") == "active" && it.string("source") != "bot" }
+            .filter { (it.string("status") ?: "active") == "active" && it.isTaskSource() }
             .filter { it.string("orcaRole") != "worker" && it.string("id") != null }
             .map { it.task() }
             .distinctBy { it.id }
             .toList()
+    }
+
+    // Home conversations are accessed through the roster. Only these bot roles denote tasks.
+    private fun JSONObject.isTaskSource(): Boolean {
+        if (string("source") != "bot") return true
+        val companion = optJSONObject("companion") ?: return false
+        if (companion.string("id") == null) return false
+        return when (companion.string("role")) {
+            "routine", "channel", "group" -> true
+            else -> false
+        }
     }
 
     suspend fun projects(): List<String> {
@@ -109,8 +120,15 @@ class TaskApi(private val rpc: TaskRpc) {
 
     /** The desktop owns the session model, permission mode and resume key. Re-read them at
      * send time so switching an engine on another device does not revert it here. */
-    suspend fun send(sessionId: String, text: String, clientId: String = uuid()) {
-        require(text.isNotBlank() && clientId.isNotBlank()) { "消息不能为空" }
+    suspend fun send(
+        sessionId: String,
+        text: String,
+        clientId: String = uuid(),
+        attachments: List<TaskAttachment> = emptyList()
+    ) {
+        val files = attachments.toList()
+        require((text.isNotBlank() || files.isNotEmpty()) && clientId.isNotBlank()) { "消息不能为空" }
+        validateAttachments(files)
         val row = session(sessionId)
         if (row.string("status")?.let { it != "active" } == true) {
             throw IOException("此任务已归档或删除，无法发送消息")
@@ -122,7 +140,8 @@ class TaskApi(private val rpc: TaskRpc) {
             if (row.isNull("clearedAt")) opts.put("expectedClearBoundaryMs", JSONObject.NULL)
             else row.millis("clearedAt")?.let { opts.put("expectedClearBoundaryMs", it) }
         }
-        val result = rpc.invoke("maker:input:enqueue", args(sessionId, item, opts))
+        suspend fun enqueue() = rpc.invoke("maker:input:enqueue", args(sessionId, item, opts))
+        val result = if (files.isEmpty()) enqueue() else rpc.enqueueAttachments(files, item) { enqueue() }
         val receipt = result as? JSONObject ?: throw IOException("未收到发送回执，请刷新任务查看")
         if (receipt.string("sessionId")?.let { it != sessionId } == true ||
             !receipt.optBoolean("accepted", true)
