@@ -1,0 +1,235 @@
+package dev.armyja.cindylite.tasks
+
+import dev.armyja.cindylite.net.LinkError
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.IOException
+import java.time.Instant
+
+class TaskApiTest {
+    @Test fun listsActiveTasksAndConvertsTimestamps() = runBlocking {
+        val rows = JSONArray("""[
+            {"id":"x","agentKind":"cc","title":"会话","workingDir":"/dialogues/x",
+             "workspaceKind":"dialogue","providerId":null,"activeTurnStartedAt":46,
+             "updatedAt":"2026-09-20T05:00:00Z"},
+            {"id":"y","status":"archived"},
+            {"id":"z","orcaRole":"worker"},
+            {"id":"b","status":"active","activeTurnStartedAt":20,"lastTurnEndedAt":23}
+        ]""")
+        var legacy = false
+        val api = TaskApi { channel, args ->
+            assertEquals("local-db:sessions:list", channel)
+            assertEquals("active", args.getString(1))
+            assertTrue(args.getJSONObject(2).getBoolean("taskPage"))
+            if (legacy) rows else JSONObject().put("sessions", rows)
+        }
+        val tasks = api.list()
+        assertEquals(listOf("x", "b"), tasks.map { it.id })
+        assertEquals("claude-code", tasks.first().agent)
+        assertEquals(Instant.parse("2026-09-20T05:00:00Z").toEpochMilli(), tasks.first().updatedAt)
+        assertNull(tasks.first().workingDir)
+        assertNull(tasks.first().providerId)
+        assertTrue(tasks.first().running)
+        assertFalse(tasks.last().running)
+        legacy = true
+        assertEquals(tasks, api.list())
+    }
+
+    @Test fun historyMaintainsRowOrderAndOnlyShowsVisibleBlocks() = runBlocking {
+        val api = TaskApi { channel, args ->
+            assertEquals("local-db:messages:list", channel)
+            assertEquals("sess", args.getString(0))
+            assertEquals("row7", args.getJSONObject(1).getString("before"))
+            JSONArray("""[
+              {"sessionId":"sess","id":"row6","role":"assistant","content":[
+                {"type":"thinking","text":"internal"},{"type":"text","text":"OK"}],"createdAt":1},
+              {"sessionId":"other","id":"row5","role":"user","content":"unrelated"},
+              {"sessionId":"sess","id":"row4","role":"tool_result","content":"verbose"},
+              {"sessionId":"sess","id":"row3","role":"tool_use","content":{"toolName":"Read","input":{"text":"args"}}},
+              {"sessionId":"sess","id":"row2","role":"thinking","content":"hidden"},
+              {"sessionId":"sess","id":"row1","clientId":"msg","role":"user","content":{"text":"Hi"},"createdAt":1}
+            ]""")
+        }
+        val result = api.history("sess", "row7")
+        assertFalse(result.hasOlder)
+        val history = result.messages
+        assertEquals(listOf("row1", "row3", "row6"), history.map { it.id })
+        assertEquals(listOf("Hi", "使用工具 · Read", "OK"), history.map { it.text })
+        assertEquals("msg", history.first().clientId)
+    }
+
+    @Test fun trimmedHistoryProvidesAnOlderPageEvenForShortResults() = runBlocking {
+        val api = TaskApi { _, _ ->
+            JSONArray("""[{"sessionId":"s","id":"tail","role":"user","content":"ok",
+                     "agentMeta":{"remoteRowsTrimmed":true}}]""")
+        }
+        assertTrue(api.history("s").hasOlder)
+    }
+
+    @Test fun payloadTooLargeOnlyRetriesBoundedReads() = runBlocking {
+        val limits = mutableListOf<Int>()
+        val api = TaskApi { _, args ->
+            limits.add(args.getJSONObject(1).getInt("limit"))
+            if (limits.last() > 12) throw LinkError("PAYLOAD_TOO_LARGE")
+            JSONArray()
+        }
+        assertTrue(api.history("s").messages.isEmpty())
+        assertEquals(listOf(48, 24, 12), limits)
+    }
+
+    @Test fun compactPagesUseServerCursorEvenWhenTheEntirePageIsHidden() = runBlocking {
+        val api = TaskApi { _, args ->
+            val opts = args.getJSONObject(1)
+            if (!opts.has("before")) {
+                JSONArray("""[{"sessionId":"s","id":"new","role":"tool_result",
+                    "agentMeta":{"remoteRowsTrimmed":true}}]""")
+            } else {
+                assertEquals("new", opts.getString("before"))
+                JSONArray("""[{"sessionId":"s","id":"earlier","role":"user","content":"Hi"}]""")
+            }
+        }
+        assertEquals("earlier", api.history("s").messages.single().id)
+    }
+
+    @Test fun followupResumesDesktopSessionAndKeepsTheCurrentPermissions() = runBlocking {
+        val api = TaskApi { channel, args ->
+            assertEquals("s", args.getString(0))
+            when (channel) {
+                "local-db:sessions:get" -> JSONObject("""{"id":"s","status":"active",
+                    "permissionMode":"ask","model":"model-A","providerId":"p","agentKind":"codex",
+                    "workingDir":"/w","sdkSessionId":"resume-42","clearedAt":null}""")
+                "maker:input:enqueue" -> {
+                    val item = args.getJSONObject(1)
+                    val options = item.getJSONObject("createOpts")
+                    assertEquals("resume-42", options.getString("resumeSessionId"))
+                    assertEquals("model-A", options.getString("model"))
+                    assertEquals("/w", item.getString("workingDir"))
+                    assertEquals("ask", item.getString("permissionMode"))
+                    assertEquals("ask", options.getString("permissionMode"))
+                    assertEquals("c1", item.getJSONObject("chatMessage").getString("clientId"))
+                    assertEquals("c1", item.getString("clientId"))
+                    assertEquals("hello", JSONObject(item.getString("persistedContent")).getString("text"))
+                    assertTrue(args.getJSONObject(2).has("expectedClearBoundaryMs"))
+                    assertTrue(args.getJSONObject(2).isNull("expectedClearBoundaryMs"))
+                    JSONObject("""{"sessionId":"s","pendingQueue":[]}""")
+                }
+                else -> error("Unexpected RPC " + channel)
+            }
+        }
+        api.send("s", "  hello ", "c1")
+    }
+
+    @Test fun unrelatedAndArchivedSessionsCannotAcceptMessages() {
+        for (row in listOf("""{"id":"else"}""", """{"id":"s","status":"archived"}""")) {
+            val api = TaskApi { channel, _ ->
+                assertEquals("local-db:sessions:get", channel)
+                JSONObject(row)
+            }
+            assertThrows(IOException::class.java) { runBlocking { api.send("s", "hi") } }
+        }
+    }
+
+    @Test fun createsDialogueWithoutPreviousTasksUsingDesktopDefaults() = runBlocking {
+        val api = TaskApi { channel, args ->
+            when (channel) {
+                "maker:get-new-maker-defaults" -> {
+                    assertEquals("codex", args.getString(0))
+                    JSONObject("""{"model":"M","providerId":"P","permissionMode":"bypassPermissions"}""")
+                }
+                "maker:session:create-and-enqueue" -> {
+                    val request = args.getJSONObject(0)
+                    assertEquals("dialogue", request.getString("workspaceKind"))
+                    assertFalse(request.has("workingDir"))
+                    assertEquals("M", request.getString("model"))
+                    assertEquals("P", request.getString("providerId"))
+                    assertEquals("auto", request.getString("permissionMode"))
+                    val first = request.getJSONObject("firstMessage")
+                    assertEquals("first", first.getString("text"))
+                    assertNotEquals(request.getString("id"), first.getString("clientId"))
+                    assertEquals("", first.getString("workingDir"))
+                    JSONObject().put("status", "accepted").put("sessionId", request.getString("id"))
+                }
+                else -> error("Unexpected RPC " + channel)
+            }
+        }
+        val task = api.create("first")
+        assertEquals("first", task.title)
+        assertTrue(task.running)
+        assertNull(task.workingDir)
+    }
+
+    @Test fun ambiguousWriteDoesNotCreateAgain() {
+        val template = Task("old", "old", "/old", "claude-code", "model", 0, false, "")
+        var writes = 0
+        val api = TaskApi { channel, args ->
+            assertEquals("maker:session:create-and-enqueue", channel)
+            writes++
+            val request = args.getJSONObject(0)
+            assertEquals("project", request.getString("workspaceKind"))
+            assertEquals("/new", request.getString("workingDir"))
+            assertEquals("/new", request.getJSONObject("firstMessage").getString("workingDir"))
+            assertNotEquals("old", request.getString("id"))
+            throw IOException("disconnected")
+        }
+        assertThrows(IOException::class.java) { runBlocking { api.create("message", "/new", template) } }
+        assertEquals(1, writes)
+    }
+
+    @Test fun projectsTopicsAndStopRespectTheSelectedTask() = runBlocking {
+        val calls = mutableListOf<String>()
+        val api = TaskApi { channel, args ->
+            if (channel == "local-db:recent-workdirs:list") {
+                JSONArray("""[{"path":"/one"},{"path":"/gone","exists":false},{"path":"/one"}]""")
+            } else if (channel == "maker:input:stop") {
+                assertEquals("s", args.getString(0))
+                val opts = args.getJSONObject(1)
+                assertTrue(opts.getBoolean("keepQueue"))
+                assertTrue(opts.getBoolean("pauseQueue"))
+                assertEquals(8, opts.getString("stopRequestId").length)
+                JSONObject()
+            } else {
+                calls.add(channel + "/" + args.getJSONObject(0).getJSONArray("topics").getString(0))
+                JSONObject().put("ok", true)
+            }
+        }
+        assertEquals(listOf("/one"), api.projects())
+        api.subscribe()
+        api.subscribe("s")
+        api.unsubscribe("s")
+        api.stop("s")
+        assertEquals(listOf("device-link:subscribe/sessions", "device-link:subscribe/session:s",
+            "device-link:unsubscribe/session:s"), calls)
+    }
+
+    @Test fun batchTextDealsWithChunksSnapshotsFinalDataAndForeignEvents() {
+        val updates = TaskPush.parse("maker:event:batch", JSONObject("""{"sessionId":"s","events":[
+          {"sessionId":"s","persistId":"m","event":{"type":"text","data":{"isFinal":false,"text":"A"}}},
+          {"sessionId":"s","persistId":"m","event":{"type":"text","data":{"isFinal":false,"text":" "}}},
+          {"sessionId":"s","event":{"type":"thinking","data":{"text":"internal"}}},
+          {"sessionId":"other","event":{"type":"text","data":{"text":"foreign"}}},
+          {"sessionId":"s","event":{"type":"text","data":{"isFullText":true,"isFinal":false,"text":"A B"}}},
+          {"sessionId":"s","event":{"type":"text","data":{"isFinal":true,"text":"A B C"}}},
+          {"sessionId":"s","event":{"type":"done"}}
+        ]}"""))
+        assertEquals(5, updates.size)
+        assertTrue(updates.first().append)
+        assertEquals("m", updates.first().messageId)
+        assertEquals(" ", updates[1].text)
+        assertFalse(updates[2].append)
+        assertFalse(updates[2].refresh)
+        assertEquals("A B", updates[2].text)
+        assertFalse(updates[3].append)
+        assertTrue(updates[3].refresh)
+        assertEquals(false, updates.last().running)
+    }
+
+    @Test fun partialSyncFallsBackToARead() {
+        val change = TaskPush.parse("maker:session-sync", JSONObject("""{"sessionId":"s",
+          "resyncRequired":true,"event":{"type":"text","data":{"text":"cut","__deviceLinkTruncated":true}}}""")).single()
+        assertTrue(change.refresh)
+        assertNull(change.text)
+    }
+}

@@ -1,0 +1,295 @@
+package dev.armyja.cindylite.net
+
+import dev.armyja.cindylite.BuildConfig
+import dev.armyja.cindylite.agentnet.AgentAccount
+import dev.armyja.cindylite.agentnet.AgentRelay
+import dev.armyja.cindylite.agentnet.NativeEngine
+import dev.armyja.cindylite.tasks.TaskApi
+import dev.armyja.cindylite.tasks.TaskRpc
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import okhttp3.*
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.GZIPInputStream
+
+private const val BASE = "https://device-link.cindy.app/api/device-link"
+private const val VERSION = BuildConfig.VERSION_NAME
+private val terminalErrors = setOf("LINK_NOT_OPEN", "ACCESS_REVOKED", "REMOTE_DISABLED", "DEVICE_OFFLINE")
+
+data class Computer(val id: String, val name: String, val platform: String,
+                    val online: Boolean, val enabled: Boolean, val busy: Boolean)
+data class Push(val channel: String, val data: Any?)
+class LoginRequired : IOException("登录已过期，请重新登录")
+class LinkError(val code: String, detail: String = "") : IOException(when (code) {
+    "DEVICE_OFFLINE" -> "电脑不在线，请检查电脑是否休眠"
+    "REMOTE_DISABLED" -> "请在电脑的 Cindy 设置里开启「允许同账号设备控制本机」"
+    "ACCESS_REVOKED", "DEVICE_REVOKED" -> "此设备的访问权限已被移除"
+    "VERSION_MISMATCH", "CHANNEL_NOT_ALLOWED" -> "电脑端不支持此操作，请检查 Cindy 版本和连接权限"
+    "PAYLOAD_TOO_LARGE" -> "这次返回的内容太大，请在电脑上查看"
+    "RATE_LIMITED" -> "请求过于频繁，请稍后重试"
+    "LINK_NOT_OPEN", "NOT_CONNECTED" -> "与电脑的连接已断开"
+    "TIMEOUT" -> "电脑未及时响应，请检查网络及电脑端的远程连接设置"
+    else -> detail.take(180).ifBlank { "连接失败（${code.take(40)}）" }
+})
+
+class Directory(private val http: OkHttpClient, private val token: suspend (Boolean) -> String?,
+                private val base: String = BASE) {
+    suspend fun computers(): List<Computer> = withContext(Dispatchers.IO) {
+        for (refresh in listOf(false, true)) {
+            val access = token(refresh) ?: throw LoginRequired()
+            val req = Request.Builder().url("$base/devices")
+                .header("Authorization", "Bearer $access").header("Cache-Control", "no-store").build()
+            http.newCall(req).execute().use { result ->
+                if (result.code != 401) {
+                    if (!result.isSuccessful) throw LinkError("HTTP ${result.code}")
+                    val rows = JSONObject(result.body!!.string()).getJSONArray("devices")
+                    return@withContext buildList {
+                        for (i in 0 until rows.length()) {
+                            val row = rows.getJSONObject(i)
+                            val platform = row.optString("platform").lowercase()
+                            if (row.optBoolean("isSelf") || platform in listOf("ios","android","harmony","harmonyos")) continue
+                            val id = row.optString("deviceId")
+                            if (id.isBlank()) continue
+                            add(Computer(id, row.optString("name").ifBlank { platform }, platform,
+                                row.optBoolean("online"), row.optBoolean("remoteControlEnabled"), row.optBoolean("busy")))
+                        }
+                    }.distinctBy { it.id }.sortedByDescending { it.online && it.enabled }
+                }
+            }
+        }
+        throw LoginRequired()
+    }
+}
+
+/** Each instance owns one socket and one same-account peer. It never replays a write. */
+class DeviceLink(
+    private val http: OkHttpClient,
+    private val self: String,
+    private val peer: String,
+    private val name: String,
+    private val url: String = "$BASE/ws"
+) : WebSocketListener(), TaskRpc {
+    private data class Pending(val kind: String, val response: CompletableDeferred<JSONObject>)
+    private val pending = ConcurrentHashMap<String, Pending>()
+    private val hello = CompletableDeferred<Unit>()
+    private val closed = AtomicBoolean()
+    private val ended = CompletableDeferred<Throwable>()
+    val events = Channel<Push>(256)
+    @Volatile private var socket: WebSocket? = null
+    @Volatile private var linked = false
+
+    @Volatile private var relay: AgentRelay? = null
+    private var modeSigner: NativeEngine? = null
+
+    suspend fun connectEncrypted(account: AgentAccount) = withContext(Dispatchers.IO) {
+        val target = account.peers.singleOrNull { it.computer.id == peer } ?: throw LinkError("DEVICE_OFFLINE")
+        require(account.deviceId == self)
+        val wire = AgentRelay(account, target, name, ::receive, { hello.complete(Unit) }, ::finish)
+        relay = wire
+        try {
+            wire.start(http)
+            deadline(25_000) { hello.await() }
+            openPeer()
+        } catch (e: Throwable) {
+            close()
+            throw e
+        }
+    }
+
+    suspend fun connect(token: String, signer: NativeEngine? = null) {
+        modeSigner = signer
+        try {
+            val request = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
+            socket = http.newWebSocket(request, this)
+            if (closed.get()) socket?.cancel()
+            deadline(15_000) { hello.await() }
+            openPeer()
+        } catch (e: Throwable) {
+            close()
+            throw e
+        }
+    }
+
+    private suspend fun openPeer() {
+        val offer = JSONObject().put("controllerName", name).put("protocolVersion", 1)
+            .put("appVersion", VERSION).put("capabilities", JSONArray(TaskApi.capabilities))
+        exchange("link-open", "link-accept", offer)
+        linked = true
+        if (closed.get()) {
+            linked = false
+            throw ended.await()
+        }
+    }
+
+    suspend fun monitor(): Nothing {
+        if (relay != null) throw ended.await()
+        while (true) {
+            val failure = withTimeoutOrNull(15_000) { ended.await() }
+            if (failure != null) throw failure
+            write(frame("ping"))
+        }
+    }
+
+    override fun onOpen(webSocket: WebSocket, response: Response) {
+        val payload = JSONObject().put("deviceName", name).put("platform", "android")
+            .put("app", "cindy").put("appVersion", VERSION).put("remoteControlEnabled", false)
+            .put("busy", false).put("capabilities", JSONArray())
+        if (!webSocket.send(frame("hello").put("payload", payload).toString())) finish(LinkError("NOT_CONNECTED"))
+    }
+
+    override fun onMessage(webSocket: WebSocket, text: String) = receive(text)
+
+    private fun receive(text: String) {
+        if (closed.get() || text.length > 4 * 1024 * 1024) return
+        try {
+            val env = JSONObject(text)
+            if (env.optInt("v") != 1 || env.has("sharedTask") || env.has("providerShare") || env.has("deviceShare")) return
+            val body = env.optJSONObject("payload") ?: return
+            val id = env.optString("id")
+            when (val kind = env.optString("kind")) {
+                "hello-ack" -> {
+                    if (body.optInt("serverProtocolVersion") != 1 || body.optString("deviceId") != self)
+                        finish(LinkError("VERSION_MISMATCH"))
+                    else hello.complete(Unit)
+                }
+                "relay-error" -> {
+                    if (body.has("dst") && body.optString("dst") != peer) return
+                    val error = LinkError(body.optString("code"))
+                    if (!hello.isCompleted) finish(error)
+                    else pending[id]?.let { reject(it, error) }
+                }
+                "presence-changed" -> if (body.optString("deviceId") == peer) {
+                    if (body.opt("online") == false) finish(LinkError("DEVICE_OFFLINE"))
+                    else if (linked && body.opt("remoteControlEnabled") == false)
+                        finish(LinkError("REMOTE_DISABLED"))
+                }
+                else -> {
+                    if (env.optString("src") != peer || env.optString("dst") != self) return
+                    when (kind) {
+                        "invoke-result", "link-accept" -> {
+                            val request = pending[id]?.takeIf { it.kind == kind } ?: return
+                            if (kind == "invoke-result" && !body.optBoolean("ok")) {
+                                val error = body.optJSONObject("error")
+                                reject(request, LinkError(error?.optString("code") ?: "IPC_ERROR",
+                                    error?.optString("message").orEmpty()))
+                            } else request.response.complete(body)
+                        }
+                        "link-close" -> finish(LinkError(when (body.optString("reason")) {
+                            "toggle-off" -> "REMOTE_DISABLED"
+                            "revoked" -> "ACCESS_REVOKED"
+                            else -> "NOT_CONNECTED"
+                        }))
+                        "push" -> if (linked) events.trySend(Push(body.optString("channel"), body.opt("payload")))
+                    }
+                }
+            }
+        } catch (_: org.json.JSONException) { /* Ignore malformed frames. */ }
+    }
+
+    // A late reply to an already completed operation cannot invalidate the current link.
+    private fun reject(request: Pending, error: LinkError) {
+        if (request.response.isCompleted) return
+        if (error.code in terminalErrors) finish(error)
+        else request.response.completeExceptionally(error)
+    }
+
+    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+        webSocket.close(1000, null)
+        finish(when {
+            code == 4401 -> LoginRequired()
+            code == 4410 -> LinkError("ACCESS_REVOKED")
+            code == 4429 -> LinkError("RATE_LIMITED")
+            code == 4400 && reason.contains("version", ignoreCase = true) -> LinkError("VERSION_MISMATCH")
+            else -> LinkError("NOT_CONNECTED")
+        })
+    }
+
+    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        finish(when (response?.code) {
+            401 -> LoginRequired()
+            429 -> LinkError("RATE_LIMITED")
+            else -> LinkError("NOT_CONNECTED")
+        })
+    }
+
+    override suspend fun invoke(channel: String, args: JSONArray): Any? = withContext(Dispatchers.IO) {
+        if (!linked) throw LinkError("LINK_NOT_OPEN")
+        val payload = JSONObject().put("channel", channel).put("args", args)
+            .put("transfer", JSONObject().put("gzip", 1))
+        val reply = exchange("invoke", "invoke-result", payload)
+        val encoded = reply.optJSONObject("transfer")?.optString("gzipBase64").orEmpty()
+        val value = if (encoded.isBlank()) reply.opt("result") else decodeResult(encoded)
+        value.takeUnless { it === JSONObject.NULL }
+    }
+
+    private suspend fun exchange(kind: String, expected: String, body: JSONObject): JSONObject {
+        val id = UUID.randomUUID().toString()
+        if (kind == "link-open") modeSigner?.let { signer ->
+            val at = System.currentTimeMillis()
+            val statement = JSONArray(listOf("cindy-agent-net/transport-mode/2", 2, self, peer, id, false, at))
+                .toString().replace("\\/", "/")
+            val signature = signer.command("sign", JSONObject().put("text", statement)) as String
+            body.put("transportAttestation", JSONObject().put("v", 2).put("deviceId", self)
+                .put("to", peer).put("requestId", id).put("enabled", false).put("at", at).put("signature", signature))
+        }
+        val waiter = Pending(expected, CompletableDeferred())
+        pending[id] = waiter
+        try {
+            currentCoroutineContext().ensureActive()
+            write(frame(kind).put("id", id).put("dst", peer).put("payload", body))
+            return deadline(25_000) { waiter.response.await() }
+        } finally {
+            pending.remove(id)
+        }
+    }
+
+    private suspend fun <T : Any> deadline(ms: Long, block: suspend () -> T): T =
+        withTimeoutOrNull(ms) { block() } ?: throw LinkError("TIMEOUT")
+
+    private fun frame(kind: String) = JSONObject().put("v", 1).put("kind", kind)
+    private fun write(env: JSONObject) {
+        if (closed.get()) throw LinkError("NOT_CONNECTED")
+        relay?.let { return it.send(env.toString()) }
+        if (socket?.send(env.toString()) != true) throw LinkError("NOT_CONNECTED")
+    }
+
+    fun close() {
+        if (linked) socket?.send(frame("link-close").put("dst", peer)
+            .put("payload", JSONObject().put("reason", "user")).toString())
+        finish(LinkError("NOT_CONNECTED"))
+    }
+
+    private fun finish(e: Throwable) {
+        if (!closed.compareAndSet(false, true)) return
+        linked = false
+        hello.completeExceptionally(e)
+        pending.values.forEach { it.response.completeExceptionally(e) }
+        events.close()
+        ended.complete(e)
+        relay?.close()
+        socket?.close(1000, null)
+    }
+}
+
+internal fun decodeResult(encoded: String): Any? {
+    val buffer = ByteArray(8192)
+    val result = ByteArrayOutputStream()
+    GZIPInputStream(ByteArrayInputStream(Base64.getDecoder().decode(encoded))).use { zip ->
+        while (true) {
+            val count = zip.read(buffer)
+            if (count < 0) break
+            if (result.size() + count > 16 * 1024 * 1024) throw LinkError("PAYLOAD_TOO_LARGE")
+            result.write(buffer, 0, count)
+        }
+    }
+    return JSONTokener(result.toString("UTF-8")).nextValue()
+}

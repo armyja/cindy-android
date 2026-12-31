@@ -1,0 +1,1 @@
+-keep class dev.armyja.cindylite.agentnet.NativeEngine { native <methods>; }

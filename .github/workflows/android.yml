@@ -1,0 +1,63 @@
+name: Android
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare AgentNet build tools
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal --target aarch64-linux-android
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358' 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Build Android and Linux test libraries from the same pinned sources
+        run: |
+          ./gradlew --no-daemon :app:agentNetNative
+          source_dirs=(app/build/agentnet/*/agent-net-native)
+          native="${source_dirs[0]}"
+          host="$RUNNER_TEMP/agentnet-host"
+          cargo +1.96.0 build --locked --release --lib --target-dir "$host" \
+            --manifest-path "$native/Cargo.toml"
+          clang -O2 -shared -fPIC -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
+            -I"$native/include" app/src/main/cpp/agentnet_jni.c \
+            "$host/release/libcindy_agent_net_native.a" -Wl,--exclude-libs,ALL \
+            -ldl -lpthread -lm -o "$host/liblite_agentnet.so"
+      - name: Run unit tests and build an unsigned release
+        env:
+          LITE_NATIVE_TEST_DIR: ${{ runner.temp }}/agentnet-host
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease
+      - name: Verify native loopback ran and the APK contains its notices
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          from zipfile import ZipFile
+
+          reports = Path("app/build/test-results/testDebugUnitTest")
+          report, = reports.glob("TEST-*.AgentTunnelNativeTest.xml")
+          suite = ElementTree.parse(report).getroot()
+          assert int(suite.attrib["tests"]) > 0 and int(suite.attrib["skipped"]) == 0
+          apk, = Path("app/build/outputs/apk/release").glob("*.apk")
+          with ZipFile(apk) as archive:
+              for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
+                  assert archive.read(f"assets/{name}") == Path(name).read_bytes(), name
+              assert "lib/arm64-v8a/liblite_agentnet.so" in archive.namelist()
+          PY

@@ -1,0 +1,68 @@
+package dev.armyja.cindylite.agentnet
+
+import dev.armyja.cindylite.net.Computer
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.security.SecureRandom
+
+/** Run with the host build of liblite_agentnet on java.library.path. No network or real account. */
+class AgentTunnelNativeTest {
+    private fun engine(id: String) = NativeEngine(
+        agentBase64(ByteArray(32).also(SecureRandom()::nextBytes)), "loopback", id
+    )
+
+    private fun peer(engine: NativeEngine): AgentPeer {
+        val identity = engine.command("identity") as JSONObject
+        val id = identity.getString("deviceId")
+        return AgentPeer(Computer(id, id, "desktop", true, true, false),
+            identity.getString("transportKey"), Long.MAX_VALUE)
+    }
+
+    @Test fun authenticatedLoopbackSupportsLargeUnicodeFramesAndRejectsIncomingControl() {
+        assumeTrue("Host JNI library required", NativeEngine.available)
+        engine("a").use { one ->
+            engine("b").use { two ->
+                val a = AgentTunnel(one, peer(two), "a", "手机")
+                val b = AgentTunnel(two, peer(one), "b", "电脑")
+                val toA = Channel<JSONObject>(8)
+                val toB = Channel<JSONObject>(8)
+                val text = "原生安卓 🐳".repeat(20_000)
+                runBlocking {
+                    withTimeout(12_000) {
+                        val left = launch(Dispatchers.Default) {
+                            a.pump(b::receive, { toA.trySend(JSONObject(it)) }) {
+                                a.send("""{"v":1,"id":"11","kind":"link-open","dst":"b","payload":{}}""")
+                            }
+                        }
+                        val right = launch(Dispatchers.Default) {
+                            b.pump(a::receive, { toB.trySend(JSONObject(it)) }) {
+                                b.send("""{"v":1,"kind":"push","dst":"a","payload":{"text":"$text"}}""")
+                            }
+                        }
+                        try {
+                            val atB = toB.receive()
+                            assertEquals("presence-changed", atB.getString("kind"))
+                            assertEquals("手机", atB.getJSONObject("payload").getString("deviceName"))
+                            assertEquals("presence-changed", toA.receive().getString("kind"))
+                            val replies = listOf(toA.receive(), toA.receive()).associateBy { it.getString("kind") }
+                            val push = replies.getValue("push")
+                            assertEquals("b", push.getString("src"))
+                            assertEquals(text, push.getJSONObject("payload").getString("text"))
+                            val error = replies.getValue("relay-error")
+                            assertEquals("11", error.getString("id"))
+                            assertEquals("REMOTE_DISABLED", error.getJSONObject("payload").getString("code"))
+                            assertTrue(toB.tryReceive().isFailure)
+                        } finally {
+                            left.cancel()
+                            right.cancel()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

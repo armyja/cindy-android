@@ -1,0 +1,21 @@
+Cindy Lite
+Copyright 2026–2027 Cindy Lite contributors
+
+Cindy Lite 是独立开发的非官方 Android 客户端。Cindy 名称仅用于说明兼容性。
+本项目使用 Cindy 项目的两个原生通信库 cindy-agent-net-native 和
+agent-net-core。构建时按固定版本下载这两个库，未修改其源文件。
+https://github.com/makecindy/cindy/tree/993ca27bf86323327936e778c090e55b3abcb43b
+
+本仓库包含由 Gradle 8.11.1 生成的 Gradle Wrapper。
+本项目的第三方组件和授权声明见 THIRD_PARTY_NOTICES.md。
+
+上游 Cindy 的 NOTICE 原文如下，其中 docs/legal/notices/ 指上游仓库。
+
+Cindy
+Copyright 2026 XD Inc.
+
+This product includes software developed by XD Inc.
+
+Third-party components distributed with this product retain their own
+copyright and license terms. Their attribution notices and SPDX SBOMs are
+collected under docs/legal/notices/, not in this file.

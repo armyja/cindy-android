@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- This variant has no login, network, scanner or launcher entry. -->
+    <uses-permission tools:node="removeAll" />
+    <application>
+        <activity android:name="dev.armyja.cindylite.MainActivity" tools:node="remove" />
+        <activity android:name="com.journeyapps.barcodescanner.CaptureActivity" tools:node="remove" />
+        <activity
+            android:name="dev.armyja.cindylite.benchmark.ChatBenchmarkActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:windowSoftInputMode="adjustResize" />
+    </application>
+</manifest>
