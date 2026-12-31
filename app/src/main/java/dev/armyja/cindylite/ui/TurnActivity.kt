@@ -62,7 +62,7 @@ private fun TurnMetrics(task: Task, vm: LiteModel, compact: Boolean) {
                         color = tint, trackColor = colors.outlineVariant, strokeWidth = 2.dp)
                     Text(tr(label, percent), style = style, color = tint, maxLines = 1)
                 }
-                DropdownMenu(expanded = detail, onDismissRequest = { detail = false }) {
+                LiteDropdownMenu(expanded = detail, onDismissRequest = { detail = false }) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                         Text(tr(R.string.chat_context_used, percent), style = MaterialTheme.typography.titleSmall)
                         Text(tr(R.string.chat_token_usage, task.contextTokens ?: 0L, task.contextWindow ?: 0L),

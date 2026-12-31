@@ -282,7 +282,7 @@ private fun Settings(vm: LiteModel, back: () -> Unit) {
             }
         }
     }
-    if (picker) ModalBottomSheet(onDismissRequest = { picker = false }, containerColor = c.surface) {
+    if (picker) LiteModalBottomSheet(onDismissRequest = { picker = false }, containerColor = c.surface) {
         Text(tr(R.string.wb_connection_type), Modifier.padding(20.dp, 4.dp), style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold)
         listOf(true, false).forEach { secure ->
@@ -448,7 +448,7 @@ private fun RosterEmpty(text: String) {
 private fun Profile(vm: LiteModel, automations: () -> Unit, plugins: () -> Unit, settings: () -> Unit) {
     var confirm by remember { mutableStateOf(false) }
     var switching by remember { mutableStateOf(false) }
-    if (switching) AlertDialog(onDismissRequest = { switching = false },
+    if (switching) LiteAlertDialog(onDismissRequest = { switching = false },
         title = { Text(tr(R.string.accounts_switch)) }, text = { Text(tr(R.string.accounts_explain)) },
         confirmButton = { TextButton(onClick = { switching = false; vm.switchAccount() }) { Text(tr(R.string.accounts_switch)) } },
         dismissButton = { TextButton(onClick = { switching = false }) { Text(tr(R.string.wb_cancel)) } })
@@ -489,7 +489,7 @@ private fun Profile(vm: LiteModel, automations: () -> Unit, plugins: () -> Unit,
             Text(tr(R.string.wb_sign_out), color = c.onSurfaceVariant)
         }
     }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text(tr(R.string.wb_sign_out_title)) },
+    if (confirm) LiteAlertDialog(onDismissRequest = { confirm = false }, title = { Text(tr(R.string.wb_sign_out_title)) },
         text = { Text(tr(R.string.wb_sign_out_hint)) },
         confirmButton = { TextButton(onClick = { confirm = false; vm.logout() }) { Text(tr(R.string.wb_sign_out)) } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text(tr(R.string.wb_cancel)) } })

@@ -25,7 +25,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.R
@@ -161,7 +160,7 @@ internal fun SelectableMessage(
 @Composable
 internal fun FullMessageSelection(snapshot: MessageSelection, dismiss: () -> Unit) {
     val context = LocalContext.current
-    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    LiteDialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             val field = remember(snapshot) { TextFieldState(snapshot.text, TextRange(0, snapshot.text.length)) }
             val focus = remember { FocusRequester() }

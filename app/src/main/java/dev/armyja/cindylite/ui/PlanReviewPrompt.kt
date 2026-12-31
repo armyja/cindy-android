@@ -24,7 +24,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.armyja.cindylite.R
@@ -106,11 +105,11 @@ internal fun PlanReviewPrompt(
                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp))
             }
         }
-        if (visible && opened) Dialog(onDismissRequest = ::collapse,
+        if (visible && opened) LiteDialog(onDismissRequest = ::collapse,
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             val focus = LocalFocusManager.current
             Surface(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 10.dp, vertical = 8.dp)
-                .widthIn(max = 620.dp).fillMaxWidth().fillMaxHeight(.94f),
+                .widthIn(max = 620.dp).fillMaxWidth(),
                 shape = RoundedCornerShape(22.dp), color = colors.surface) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -128,7 +127,7 @@ internal fun PlanReviewPrompt(
                         }
                     }
                     HorizontalDivider(color = colors.outlineVariant)
-                    LazyColumn(Modifier.fillMaxWidth().weight(1f),
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false),
                         state = if (raw) originalScroll else previewScroll,
                         contentPadding = PaddingValues(vertical = 12.dp)) {
                         if (raw) {
@@ -200,14 +199,20 @@ internal fun PlanReviewPrompt(
                 }
             }
             if (confirming && ready && request.canAccept && !editing) {
-                AlertDialog(onDismissRequest = { confirming = false },
+                // A second tap intended for the opening button must not execute the plan.
+                var armed by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) {
+                    delay(android.view.ViewConfiguration.getDoubleTapTimeout().toLong())
+                    armed = true
+                }
+                LiteAlertDialog(onDismissRequest = { confirming = false },
                     title = { Text(tr(R.string.plan_review_confirm)) },
                     text = { Text(tr(R.string.plan_review_confirm_body, computerName)) },
                     dismissButton = {
                         TextButton({ confirming = false }) { Text(tr(R.string.plan_review_back)) }
                     },
                     confirmButton = {
-                        Button({ decide(true) }) { Text(tr(R.string.plan_review_execute)) }
+                        Button({ decide(true) }, enabled = armed) { Text(tr(R.string.plan_review_execute)) }
                     })
             }
         }

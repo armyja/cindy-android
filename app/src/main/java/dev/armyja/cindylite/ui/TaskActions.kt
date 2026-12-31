@@ -137,7 +137,7 @@ internal fun TaskActionRow(
             .combinedClickable(onLongClickLabel = tr(R.string.wb_task_actions), onLongClick = { reveal(TaskPanel.MENU) },
                 onClick = open)) { content() }
         if (panel == TaskPanel.MENU) {
-            DropdownMenu(expanded = true, onDismissRequest = { reveal(null) }, shape = RoundedCornerShape(16.dp)) {
+            LiteDropdownMenu(expanded = true, onDismissRequest = { reveal(null) }, shape = RoundedCornerShape(16.dp)) {
                 for (action in listOf(pin, complete)) {
                     DropdownMenuItem(text = { Text(action.label) },
                         leadingIcon = { Icon(action.icon, null) }, onClick = { commit(action) })

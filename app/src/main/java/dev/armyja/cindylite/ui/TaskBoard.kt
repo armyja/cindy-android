@@ -231,7 +231,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                     IconButton(onClick = { if (all) picker = true else vm.fromTaskList { vm.newTask() } }) {
                         Icon(Icons.Rounded.AddCircle, tr(R.string.wb_new_task), Modifier.size(26.dp), tint = colors.primary)
                     }
-                    DropdownMenu(picker, { picker = false }, shape = RoundedCornerShape(18.dp)) {
+                    LiteDropdownMenu(picker, { picker = false }, shape = RoundedCornerShape(18.dp)) {
                         destinations.forEach { board ->
                             DropdownMenuItem(text = { Text(board.computer.name) },
                                 leadingIcon = { Icon(Icons.Rounded.Computer, null) },
@@ -371,7 +371,7 @@ private fun ScopePicker(vm: LiteModel, choose: (Computer?) -> Unit) {
             Icon(Icons.Rounded.KeyboardArrowDown, tr(R.string.wb_select_device),
                 Modifier.size(17.dp).graphicsLayer { rotationZ = angle.value }, tint = colors.onSurfaceVariant)
         }
-        DropdownMenu(
+        LiteDropdownMenu(
             expanded = expanded, onDismissRequest = { expanded = false },
             modifier = Modifier.width(248.dp).heightIn(max = 352.dp),
             shape = RoundedCornerShape(18.dp), containerColor = colors.surface
@@ -441,7 +441,7 @@ private fun <T : Any> BoardFilter(
                 onDismiss = { expanded = false }) { expanded = false; update(it) }
             return@Box
         }
-        DropdownMenu(expanded, { expanded = false }, shape = RoundedCornerShape(18.dp)) {
+        LiteDropdownMenu(expanded, { expanded = false }, shape = RoundedCornerShape(18.dp)) {
             for (option in listOf(null) + options) {
                 DropdownMenuItem(text = {
                     Text(option?.let(title) ?: all, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -460,7 +460,7 @@ private fun <T : Any> ProjectSheet(
     onDismiss: () -> Unit, onChoose: (T?) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
+    LiteModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.surface) {
         Text(tr(R.string.wb_select_project), Modifier.padding(start = 20.dp, bottom = 10.dp),
             style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         LazyColumn(contentPadding = PaddingValues(bottom = 20.dp)) {

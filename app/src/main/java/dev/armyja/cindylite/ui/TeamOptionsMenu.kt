@@ -101,7 +101,7 @@ internal fun TeamOptionsMenu(
         }
         val providers = remember(models) { models.distinctBy { it.providerId } }
         val rows = remember(models, provider) { models.filter { it.providerId == provider } }
-        AlertDialog(
+        LiteAlertDialog(
             onDismissRequest = ::back,
             title = {
                 Text(tr(when (page) {

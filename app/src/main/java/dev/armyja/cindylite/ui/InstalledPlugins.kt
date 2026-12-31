@@ -163,7 +163,7 @@ private fun PluginNotice(message: String, loading: Boolean = false) {
 
 @Composable
 private fun PluginDetails(plugin: InstalledPlugin, dismiss: () -> Unit) {
-    AlertDialog(onDismissRequest = dismiss, title = {
+    LiteAlertDialog(onDismissRequest = dismiss, title = {
         Text(plugin.name, maxLines = 3, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
     }, text = {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),

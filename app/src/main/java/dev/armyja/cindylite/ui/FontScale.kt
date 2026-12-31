@@ -54,7 +54,7 @@ internal fun FontScalePreference(value: Int, change: (Int) -> Unit) {
     val percent = remember(language) { NumberFormat.getPercentInstance(Locale.forLanguageTag(language)) }
     // Base the sample on Android's scale so opening the dialog twice never compounds the app preference.
     val sample = Density(LocalDensity.current.density, LocalConfiguration.current.fontScale * fontFactor(preview))
-    AlertDialog(
+    LiteAlertDialog(
         onDismissRequest = { pending = null },
         title = { Text(tr(R.string.font_title)) },
         text = {

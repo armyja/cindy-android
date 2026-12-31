@@ -82,7 +82,7 @@ internal fun TaskPanes(
             }
         }
         if (confirmLeave && chatting && vm.attachments.isNotEmpty()) {
-            AlertDialog(
+            LiteAlertDialog(
                 onDismissRequest = { confirmLeave = false },
                 title = { Text(tr(R.string.panes_discard_title)) },
                 text = { Text(tr(R.string.panes_discard_note)) },

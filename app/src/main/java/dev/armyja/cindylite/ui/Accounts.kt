@@ -36,7 +36,7 @@ internal fun SavedAccounts(vm: LiteModel) {
     }
     HorizontalDivider(Modifier.padding(vertical = 10.dp))
     removing?.let { account ->
-        AlertDialog(onDismissRequest = { removing = null },
+        LiteAlertDialog(onDismissRequest = { removing = null },
             title = { Text(tr(R.string.accounts_remove)) },
             text = { Text(tr(R.string.accounts_forget, account.label)) },
             confirmButton = { TextButton(onClick = { removing = null; vm.forgetAccount(account.id) }) {
@@ -48,7 +48,7 @@ internal fun SavedAccounts(vm: LiteModel) {
 @Composable
 internal fun MembershipPicker(vm: LiteModel) {
     if (vm.memberships.isEmpty()) return
-    AlertDialog(onDismissRequest = vm::cancelLogin, title = { Text(tr(R.string.accounts_select)) },
+    LiteAlertDialog(onDismissRequest = vm::cancelLogin, title = { Text(tr(R.string.accounts_select)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 vm.memberships.forEach { item ->

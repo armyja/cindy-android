@@ -129,7 +129,7 @@ internal fun TaskComposer(
             }
         }
     }
-    if (menu != null) ModalBottomSheet(onDismissRequest = { menu = null },
+    if (menu != null) LiteModalBottomSheet(onDismissRequest = { menu = null },
         containerColor = colors.surface, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         when (menu) {
             Menu.ADD -> Column(Modifier.verticalScroll(rememberScrollState())) {

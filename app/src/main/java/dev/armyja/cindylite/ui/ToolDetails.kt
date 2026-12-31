@@ -100,7 +100,7 @@ internal fun ToolDetailSheet(call: ToolCall, vm: LiteModel?, connected: Boolean,
     val output = detail.result
     val inputLines = formatted(detail.input)
     val outputLines = formatted(output?.text)
-    ModalBottomSheet(onDismissRequest = close, containerColor = colors.surface,
+    LiteModalBottomSheet(onDismissRequest = close, containerColor = colors.surface,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {

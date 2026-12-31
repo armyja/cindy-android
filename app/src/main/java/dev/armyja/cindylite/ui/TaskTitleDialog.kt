@@ -91,7 +91,7 @@ internal fun TaskTitleDialog(task: Task, rpc: TaskRpc, onSaved: (String) -> Unit
         }
         val saving = action == TitleAction.SAVE
         val generating = action == TitleAction.GENERATE
-        AlertDialog(
+        LiteAlertDialog(
             onDismissRequest = { if (action != TitleAction.SAVE) close() },
             containerColor = colors.surface,
             title = { Text(tr(R.string.chat_edit_title)) },

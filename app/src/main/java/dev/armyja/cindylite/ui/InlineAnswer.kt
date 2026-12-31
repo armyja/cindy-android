@@ -95,7 +95,7 @@ internal fun InlineAnswer(
     }
     val text = send
     if (text != null && canSend) {
-        AlertDialog(onDismissRequest = { send = null }, title = { Text(tr(R.string.card_confirm)) },
+        LiteAlertDialog(onDismissRequest = { send = null }, title = { Text(tr(R.string.card_confirm)) },
             text = { SelectionContainer {
                 Text(text, Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodyLarge)
             } },

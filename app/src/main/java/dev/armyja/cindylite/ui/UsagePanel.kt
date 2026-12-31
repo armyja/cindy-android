@@ -83,7 +83,7 @@ internal fun UsagePanel(vm: LiteModel) {
             if (top.isNotEmpty()) Spacer(Modifier.height(6.dp))
         }
     }
-    if (expanded) ModalBottomSheet(
+    if (expanded) LiteModalBottomSheet(
         onDismissRequest = { expanded = false; history = false },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {

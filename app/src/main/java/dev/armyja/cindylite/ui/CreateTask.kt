@@ -47,7 +47,7 @@ private fun PermissionPicker(options: List<String>, current: String, default: Bo
                              dismiss: () -> Unit, accept: (String) -> Unit) {
     var confirming by remember { mutableStateOf(false) }
     if (confirming) {
-        AlertDialog(onDismissRequest = dismiss, title = { Text(permissionName(FULL)) },
+        LiteAlertDialog(onDismissRequest = dismiss, title = { Text(permissionName(FULL)) },
             text = { Text(tr(if (default) R.string.create_full_default_warning else R.string.create_full_warning)) },
             confirmButton = { TextButton({ accept(FULL) }) {
                 Text(tr(R.string.create_full_allow), color = colors.error)
@@ -55,7 +55,7 @@ private fun PermissionPicker(options: List<String>, current: String, default: Bo
             dismissButton = { TextButton(dismiss) { Text(tr(R.string.lite_cancel)) } })
         return
     }
-    AlertDialog(onDismissRequest = dismiss,
+    LiteAlertDialog(onDismissRequest = dismiss,
         title = { Text(tr(if (default) R.string.create_default_permission else R.string.create_permission)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -216,7 +216,7 @@ private fun CreationModels(options: List<NewTaskOption>, selected: NewTaskOption
     val providers = remember(options) { options.map { it.model }.distinctBy { it.providerId } }
     var provider by remember(options) { mutableStateOf(selected?.model?.providerId ?: providers.first().providerId) }
     val rows = remember(options, provider) { options.filter { it.model.providerId == provider } }
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    LiteModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp).navigationBarsPadding()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(tr(R.string.chat_provider), style = type.labelMedium, color = colors.onSurfaceVariant)

@@ -25,7 +25,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tasks.QuestionAnswer
@@ -54,7 +53,7 @@ internal fun QuestionPrompt(
         val last = index == questions.lastIndex
         val valid = remember(question, answer) { question.canSubmit(answer) }
         if (visible) QuestionBar(question.question, index + 1, questions.size) { shown = true }
-        if (visible && shown) Dialog(onDismissRequest = { shown = false },
+        if (visible && shown) LiteDialog(onDismissRequest = { shown = false },
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             val colors = MaterialTheme.colorScheme
             val focus = LocalFocusManager.current

@@ -64,7 +64,7 @@ internal fun MessageRevisionActions(
     }
     val title = tr(if (editing) R.string.selection_edit else R.string.selection_fork)
     if (blocked != null || task == null || original == null) {
-        AlertDialog(
+        LiteAlertDialog(
             onDismissRequest = close,
             title = { Text(title) },
             text = { Text(tr(blocked ?: R.string.selection_task_changed)) },
@@ -73,7 +73,7 @@ internal fun MessageRevisionActions(
         return
     }
     val ready = !editing || replacement.isNotBlank() && replacement.trim() != original.text.trim()
-    AlertDialog(
+    LiteAlertDialog(
         onDismissRequest = close,
         title = { Text(title) },
         text = {

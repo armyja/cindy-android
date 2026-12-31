@@ -138,7 +138,7 @@ private fun GoalPanel(
     var advanced by rememberSaveable { mutableStateOf(false) }
     var limits by remember { mutableStateOf<TaskModes.Limits?>(null) }
     var confirmClear by remember(goal) { mutableStateOf(false) }
-    AlertDialog(onDismissRequest = { if (!busy) back() },
+    LiteAlertDialog(onDismissRequest = { if (!busy) back() },
         title = { Text(tr(R.string.chat_goal_mode)) },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -225,7 +225,7 @@ private fun LimitPicker(title: String, selected: Int?, choices: List<Int>, busy:
                 Text(label(selected), color = MaterialTheme.colorScheme.primary)
                 Icon(Icons.Rounded.ExpandMore, null, Modifier.size(18.dp))
             }
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            LiteDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 for (option in choices + listOf<Int?>(null)) {
                     DropdownMenuItem(text = { Text(label(option)) }, onClick = { open = false; choose(option) },
                         trailingIcon = { if (option == selected) Icon(Icons.Rounded.Check, tr(R.string.chat_selected)) })

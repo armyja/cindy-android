@@ -33,7 +33,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
@@ -109,7 +108,7 @@ private fun TableDialog(
     headers: List<String>, rows: List<List<String>>, alignments: List<TextAlign>,
     cardsOnly: Boolean, close: () -> Unit
 ) {
-    Dialog(
+    LiteDialog(
         onDismissRequest = close,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {

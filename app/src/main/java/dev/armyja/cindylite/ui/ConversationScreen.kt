@@ -22,7 +22,7 @@ fun ConversationScreen(vm: LiteModel) {
     Column(Modifier.fillMaxSize()) {
         state.error?.let { Issue(it) { state.refresh() } }
         state.sendError?.let { text ->
-            AlertDialog(onDismissRequest = state::dismissSendError, text = { Text(text) },
+            LiteAlertDialog(onDismissRequest = state::dismissSendError, text = { Text(text) },
                 confirmButton = { TextButton(onClick = state::dismissSendError) { Text(tr(R.string.wb_got_it)) } })
         }
         ChatScreen(task, state.messages, "", state.draft, state.ready, state.sending,

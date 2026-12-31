@@ -125,7 +125,7 @@ internal fun UsageHistoryPanel(
                     overflow = TextOverflow.Ellipsis)
                 if (devices.isNotEmpty() || chosen != null) Icon(Icons.Rounded.ArrowDropDown, null)
             }
-            DropdownMenu(menu, onDismissRequest = { menu = false }) {
+            LiteDropdownMenu(menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text(tr(R.string.usage_history_summary)) }, onClick = {
                     menu = false
                     chosen = null

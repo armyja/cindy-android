@@ -60,7 +60,7 @@ internal fun TaskOptionsSheet(
         dismiss()
         action()
     }
-    ModalBottomSheet(
+    LiteModalBottomSheet(
         onDismissRequest = dismiss,
         containerColor = colors.surface,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -120,7 +120,7 @@ internal fun TaskOptionsSheet(
         if (action == null) {
             LaunchedEffect(operation) { confirming = null }
         } else {
-            AlertDialog(
+            LiteAlertDialog(
                 onDismissRequest = { confirming = null },
                 title = { Text(tr(if (deleting) R.string.menu_delete_title else R.string.menu_archive_title)) },
                 text = {

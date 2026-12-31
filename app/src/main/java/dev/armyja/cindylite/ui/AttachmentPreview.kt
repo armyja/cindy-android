@@ -33,7 +33,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
@@ -139,7 +138,7 @@ private fun PreviewDialog(file: TaskAttachment, thumb: ImageBitmap,
     val photo = full?.image ?: thumb
     val zoom = remember(file.bytes) { PreviewZoom() }
     val enlarged by remember(zoom) { derivedStateOf { zoom.scale > 1f } }
-    Dialog(onDismissRequest = dismiss,
+    LiteDialog(onDismissRequest = dismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Column(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.safeDrawing)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

@@ -106,7 +106,7 @@ internal fun QueuePanel(
         if (current == null) {
             LaunchedEffect(shown) { confirming = null }
         } else {
-            AlertDialog(
+            LiteAlertDialog(
                 onDismissRequest = { confirming = null },
                 title = { Text(tr(R.string.lite_cancel_question)) },
                 text = { Text(tr(R.string.lite_cancel_detail)) },
@@ -129,7 +129,7 @@ internal fun QueuePanel(
         }
     }
     unsaved?.let { text ->
-        AlertDialog(
+        LiteAlertDialog(
             onDismissRequest = { unsaved = null },
             title = { Text(tr(R.string.lite_edit_failed)) },
             text = {
@@ -250,7 +250,7 @@ private fun EditQueuedText(
             decision.complete(null)
         }
     }
-    AlertDialog(
+    LiteAlertDialog(
         onDismissRequest = dismiss,
         title = { Text(tr(R.string.lite_edit_message)) },
         text = {

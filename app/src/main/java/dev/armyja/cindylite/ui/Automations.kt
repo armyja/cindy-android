@@ -107,7 +107,7 @@ private fun AutomationScope(online: List<Computer>, selected: String?, selectedN
                 Icon(Icons.Rounded.KeyboardArrowDown, null)
             }
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        LiteDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for (pc in listOf<Computer?>(null) + online) {
                 DropdownMenuItem(text = {
                     Text(pc?.name ?: all, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -227,7 +227,7 @@ private fun RunHistory(vm: LiteModel, pc: Computer, schedule: Automation, time: 
         failed = value == null
         loading = false
     }
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    LiteModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Header(tr(R.string.automation_history), pc.name, close) {
             IconButton(onClick = { retry++ }, enabled = !loading) {
                 Icon(Icons.Rounded.Refresh, tr(R.string.wb_refresh))

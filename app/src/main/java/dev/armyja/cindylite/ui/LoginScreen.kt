@@ -121,7 +121,7 @@ fun LoginScreen(
         }
     }
     if (showHelp && busy == null) {
-        AlertDialog(
+        LiteAlertDialog(
             onDismissRequest = { showHelp = false },
             title = { Text(tr(R.string.wb_qr_title)) },
             text = {

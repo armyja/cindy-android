@@ -216,7 +216,7 @@ fun ChatScreen(
         }
     }
     if (confirmStop) {
-        AlertDialog(
+        LiteAlertDialog(
             onDismissRequest = { confirmStop = false },
             title = { Text(tr(R.string.chat_stop_title)) },
             text = { Text(tr(R.string.chat_stop_description)) },

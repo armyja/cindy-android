@@ -38,7 +38,7 @@ internal fun LanguagePreference() {
         Text(name(current), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = colors.onSurfaceVariant)
     }
-    if (showing) AlertDialog(onDismissRequest = { showing = false },
+    if (showing) LiteAlertDialog(onDismissRequest = { showing = false },
         title = { Text(tr(R.string.lang_title)) },
         text = {
             Column {

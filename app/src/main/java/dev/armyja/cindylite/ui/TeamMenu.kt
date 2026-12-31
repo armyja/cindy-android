@@ -187,7 +187,7 @@ private fun TeamEntry(api: TeamApi, task: Task, onChanged: () -> Unit) {
     val overview = panel == TeamPage.MEMBERS
     val composing = panel == TeamPage.DISPATCH
     val back = { navigate(if (!overview && enabled) TeamPage.MEMBERS else null) }
-    AlertDialog(
+    LiteAlertDialog(
         onDismissRequest = { if (!writing) back() },
         title = {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -368,7 +368,7 @@ private fun RoleSettings(
         if (writing) return
         if (removing) removing = false else dismiss()
     }
-    AlertDialog(
+    LiteAlertDialog(
         onDismissRequest = ::back,
         title = {
             Text(tr(if (removing) R.string.team_menu_remove_role else R.string.team_menu_role_settings,
