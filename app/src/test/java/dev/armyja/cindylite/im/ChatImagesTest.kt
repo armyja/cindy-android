@@ -149,6 +149,25 @@ class ChatImagesTest : LocalizedTest() {
         assertEquals(2, seen.size)
     }
 
+    @Test fun roomCanAuthorizeAnExternalSignedObjectWithoutSharingCredentials() = runBlocking {
+        val target = "https://bucket.storage.example/video/photo.png?X-Amz-Signature=fixture-only"
+        thumbnail.put("url", target).put("name", "screenshot 12:45.png")
+        val result = api.readImageVia(room, media, storage, thumbnail = true)
+        assertEquals("screenshot 12_45.png", result.name)
+        assertArrayEquals(png.bytes, result.bytes)
+        assertEquals(target, seen.last().url.toString())
+        assertNull(seen.last().header("Authorization"))
+        assertNull(seen.last().header("Cookie"))
+        thumbnail.put("name", "long".repeat(80))
+        assertEquals("image.png", api.readImageVia(room, media, storage, thumbnail = true).name)
+        for (bad in listOf("http://bucket.storage.example/file?signature=x", "https://127.0.0.1/a?signature=x",
+                "https://storage.local/a?signature=x", "https://storage.internal/a?signature=x")) {
+            thumbnail.put("url", bad)
+            assertTrue(runCatching { api.readImageVia(room, media, storage, thumbnail = true) }.isFailure)
+            assertEquals("chat.cindy.app", seen.last().url.host)
+        }
+    }
+
     @Test fun readsMetadataFromTheRoomAndDownloadsWithoutChatCredentials() = runBlocking {
         val image = api.readImageVia(room, media, storage)
         assertEquals(png.name, image.name)

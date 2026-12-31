@@ -18,6 +18,39 @@ Cindy Lite 参考 [Cindy](https://github.com/makecindy/cindy) 的公开协议实
 
 OkHttp 随包分发的 `publicsuffixes.gz` 来源于 [Public Suffix List](https://publicsuffix.org/list/public_suffix_list.dat)，采用 [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/)。原始声明保留在 APK 的 `okhttp3/internal/publicsuffix/NOTICE`。
 
+## 供应商标识
+
+模型选择和用量界面的品牌标识来自 [Lobe Icons](https://github.com/lobehub/lobe-icons/tree/979a584b5e04a0354532c3ec296092ce57d9a9c9)，采用 [MIT 许可](https://github.com/lobehub/lobe-icons/blob/979a584b5e04a0354532c3ec296092ce57d9a9c9/LICENSE)。
+
+- `res/drawable/provider_*.xml` 由 [@lobehub/icons-static-svg 1.107.0](https://www.npmjs.com/package/@lobehub/icons-static-svg/v/1.107.0) 的 SVG 转换为 Android 矢量资源，原文件名见各 XML 文件开头。根据浅色和深色背景调整单色标识的颜色，渐变坐标适配 Android 视口。
+- `provider_antigravity.png` 使用同一版本仓库中的 [Antigravity 彩色 PNG](https://github.com/lobehub/lobe-icons/blob/979a584b5e04a0354532c3ec296092ce57d9a9c9/packages/static-png/light/antigravity-color.png)，保留原图的渐变和蒙版效果。
+
+品牌名称和商标归各自权利人所有。标识仅用于辨识供应商，不代表任何品牌对 Cindy Lite 的认可或授权。
+
+```text
+MIT License
+
+Copyright (c) 2023 LobeHub
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## 构建和测试
 
 | 组件 | 版本 | 许可 |

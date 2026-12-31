@@ -262,28 +262,24 @@ internal fun CellMarkdown(value: String, align: TextAlign, header: Boolean) {
 }
 
 @Composable
-internal fun MarkdownBody(source: String, startsInCode: Boolean, error: Boolean, select: (Int) -> Unit) {
+internal fun MarkdownBody(source: String, startsInCode: Boolean, error: Boolean) {
     val blocks = remember(source, startsInCode) { markdownBlocks(source, startsInCode) }
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         for (block in blocks) when (block) {
             is Block.Prose -> {
-                val hit = remember { MessageHit() }
-                Text(styledText(block.value, false), onTextLayout = hit,
-                    modifier = Modifier.messagePress { select(block.offset + hit.offset(it, block.value)) },
+                Text(styledText(block.value, false),
                     color = if (error) colors.error else colors.onSurface,
                     fontSize = 15.sp, lineHeight = 22.sp, letterSpacing = 0.sp)
             }
-            is Block.Grid -> Box(Modifier.messagePress { select(block.offset) }) {
+            is Block.Grid -> Box {
                 MarkdownTable(block.columns, block.rows, block.align)
             }
             is Block.Code -> Column(Modifier.fillMaxWidth()
                 .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp)).padding(10.dp)) {
-                val hit = remember { MessageHit() }
                 if (block.lang.isNotBlank()) Text(block.lang, color = colors.primary, style = MaterialTheme.typography.labelSmall)
-                Text(block.value, Modifier.horizontalScroll(rememberScrollState())
-                    .messagePress { select(block.offset + hit.offset(it, block.value)) },
-                    onTextLayout = hit, fontFamily = FontFamily.Monospace,
+                Text(block.value, Modifier.horizontalScroll(rememberScrollState()),
+                    fontFamily = FontFamily.Monospace,
                     fontSize = 13.sp, lineHeight = 19.sp, color = colors.onSurface)
             }
         }

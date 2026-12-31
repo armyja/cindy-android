@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lobe Icons · volcengine-color.svg · MIT, Copyright (c) 2023 LobeHub. See THIRD_PARTY_NOTICES.md. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path
+        android:pathData="M19.44,10.153 l-2.936,11.586 a0.215,0.215,0,0,0,0.214,0.261 h5.87 a0.215,0.215,0,0,0,0.214,-0.261 l-2.95,-11.586 a0.214,0.214,0,0,0,-0.412,0 z M3.28,12.778 l-2.275,8.96 A0.214,0.214,0,0,0,1.22,22 h4.532 a0.212,0.212,0,0,0,0.214,-0.165 a0.214,0.214,0,0,0,0,-0.097 l-2.276,-8.96 a0.214,0.214,0,0,0,-0.41,0 z"
+        android:fillColor="#00E5E5" />
+    <path
+        android:pathData="M7.29,5.359 L3.148,21.738 a0.215,0.215,0,0,0,0.203,0.261 h8.29 a0.214,0.214,0,0,0,0.215,-0.261 L7.7,5.358 a0.214,0.214,0,0,0,-0.41,0 z"
+        android:fillColor="#006EFF" />
+    <path
+        android:pathData="M14.44,0.15 a0.214,0.214,0,0,0,-0.41,0 L8.366,21.739 a0.214,0.214,0,0,0,0.214,0.261 H19.9 a0.216,0.216,0,0,0,0.171,-0.078 a0.214,0.214,0,0,0,0.044,-0.183 L14.439,0.15 z"
+        android:fillColor="#006EFF" />
+    <path
+        android:pathData="M10.278,7.741 L6.685,21.736 a0.214,0.214,0,0,0,0.214,0.264 h7.17 a0.215,0.215,0,0,0,0.214,-0.264 L10.688,7.741 a0.214,0.214,0,0,0,-0.41,0 z"
+        android:fillColor="#00E5E5" />
+</vector>

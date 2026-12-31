@@ -190,7 +190,14 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
             if (room != roomId || !visible()) return@withPermit null
             cached()?.let { return@withPermit it }
             val file = try { api.readImage(room, mediaId, thumbnail) }
-            catch (_: Exception) { currentCoroutineContext().ensureActive(); return@withPermit null }
+            catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (!thumbnail || room != roomId || !visible()) return@withPermit null
+                throw when (e) {
+                    is ChatError, is ImageReadIssue -> e
+                    else -> ImageReadIssue(tr(R.string.lite_image_read_error))
+                }
+            }
             currentCoroutineContext().ensureActive()
             if (room != roomId || !visible()) return@withPermit null
             pictures.put(scopeKey, cacheId, listOf(file))

@@ -150,6 +150,8 @@
     <string name="lite_chat_unavailable">Chat is unavailable (HTTP %1$d)</string>
     <string name="lite_image_size">This image exceeds the 8 MiB preview limit</string>
     <string name="lite_image_unsupported">No preview for this attachment</string>
+    <string name="lite_image_invalid_address">Invalid image address</string>
+    <string name="lite_image_http">Image server returned HTTP %1$d</string>
     <string name="lite_image_read_error">Image failed to load. Check your network.</string>
     <string name="lite_image_read_retry">Image failed to load. Refresh and try again.</string>
     <string name="lite_image_upload_error">Image upload failed. Check your network.</string>

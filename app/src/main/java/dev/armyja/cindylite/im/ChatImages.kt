@@ -84,7 +84,17 @@ internal suspend fun ChatApi.sendImageVia(
         ?: throw ChatError(0, "MESSAGE_UNCONFIRMED")
 }
 
-private val imageHosts = setOf("oss.cindy.app", "chat.cindy.app")
+internal class ImageReadIssue(message: String) : IOException(message)
+
+// Only the authenticated media endpoint supplies these URLs. Chat messages never
+// choose download targets. A signed object can live outside the API's own domain.
+private fun mediaTarget(value: String): HttpUrl {
+    val url = uploadTarget(value)
+    val host = url.host
+    val serviceHost = host == "cindy.app" || host.endsWith(".cindy.app")
+    if (!serviceHost && url.encodedQuery.isNullOrBlank()) throw ChatError(0, "INVALID_MEDIA_URL")
+    return url
+}
 private val imageTypes = setOf("image/jpeg", "image/png", "image/gif", "image/webp",
     "image/bmp", "image/avif", "image/heic", "image/heif")
 
@@ -133,15 +143,18 @@ private suspend fun ChatApi.downloadImage(
         else -> null
     } ?: invalidResponse()
     if (size <= 0) invalidResponse()
-    if (size > TaskAttachment.MAX_BYTES) throw IOException(tr(R.string.lite_image_size))
+    if (size > TaskAttachment.MAX_BYTES) throw ImageReadIssue(tr(R.string.lite_image_size))
     val type = (media.opt("type") as? String)?.imageMime() ?: invalidResponse()
-    if (type !in imageTypes) throw IOException(tr(R.string.lite_image_unsupported))
-    val name = (media.opt("name") as? String)?.trim()?.takeIf { it.isNotBlank() &&
-        it.toByteArray().size <= TaskAttachment.MAX_NAME_BYTES &&
-        it.none { c -> c.isISOControl() || c.category == CharCategory.FORMAT || c in "/\\:" }
-    } ?: invalidResponse()
-    val url = uploadTarget(media.opt("url") as? String ?: invalidResponse())
-    if (url.host !in imageHosts) invalidResponse()
+    if (type !in imageTypes) throw ImageReadIssue(tr(R.string.lite_image_unsupported))
+    // The display name is never a destination path. Do not discard a valid photo
+    // merely because another platform permits colons or longer file names.
+    val label = (media.opt("name") as? String)?.trim().orEmpty()
+    if ('/' in label || '\\' in label) invalidResponse()
+    val name = label.filterNot { it.isISOControl() || it.category == CharCategory.FORMAT }
+        .replace(':', '_').takeIf { it.isNotBlank() && it != "." && it != ".." &&
+            it.toByteArray().size <= TaskAttachment.MAX_NAME_BYTES }
+        ?: "image." + type.substringAfter('/')
+    val url = mediaTarget(media.opt("url") as? String ?: invalidResponse())
     checkOwner(owner)
     val bytes = storage.download(url, type, size.toInt())
     checkOwner(owner)
@@ -163,13 +176,13 @@ private suspend fun OkHttpClient.download(url: HttpUrl, type: String, size: Int)
         pending.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                pending.resumeWithException(IOException(tr(R.string.lite_image_read_error)))
+                pending.resumeWithException(ImageReadIssue(tr(R.string.lite_image_read_error)))
             }
 
             override fun onResponse(call: Call, response: Response) {
                 try {
                     val bytes = response.use {
-                        if (it.code != 200) invalidResponse()
+                        if (it.code != 200) throw ImageReadIssue(tr(R.string.lite_image_http, it.code))
                         val body = it.body ?: invalidResponse()
                         val mime = body.contentType()?.let { value -> "${value.type}/${value.subtype}".imageMime() }
                         if (mime != null && mime != type && mime != "application/octet-stream") invalidResponse()
@@ -181,9 +194,9 @@ private suspend fun OkHttpClient.download(url: HttpUrl, type: String, size: Int)
                         data
                     }
                     pending.resume(bytes)
-                } catch (_: IOException) {
+                } catch (e: IOException) {
                     // Never expose a signed URL or query string from the storage SDK.
-                    pending.resumeWithException(IOException(tr(R.string.lite_image_read_retry)))
+                    pending.resumeWithException(e as? ImageReadIssue ?: ImageReadIssue(tr(R.string.lite_image_read_retry)))
                 }
             }
         })
@@ -194,7 +207,8 @@ internal fun uploadTarget(value: String): HttpUrl {
     if (!value.startsWith("https://", ignoreCase = true) || !url.isHttps || url.port != 443 ||
         url.username.isNotEmpty() || url.password.isNotEmpty() ||
         url.fragment != null || '.' !in url.host || url.host.endsWith(".local") ||
-        url.host.endsWith(".localhost") || url.host.all { it.isDigit() || it == '.' } ||
+        url.host.endsWith(".localhost") || url.host.endsWith(".internal") || url.host.endsWith('.') ||
+        url.host.all { it.isDigit() || it == '.' } ||
         value.any { it.isISOControl() || it == '\\' }) invalidResponse()
     return url
 }
@@ -245,6 +259,6 @@ private fun TaskAttachment.checkedImageType(): String {
             .any { signature("ftyp$it", 4) }
         else -> false
     }
-    if (!matches) throw IOException(tr(R.string.lite_image_format))
+    if (!matches) throw ImageReadIssue(tr(R.string.lite_image_format))
     return type
 }

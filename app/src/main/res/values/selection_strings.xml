@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="selection_open">选择消息文本</string>
-    <string name="selection_copy">复制选区</string>
-    <string name="selection_copy_all">复制整条</string>
+    <string name="selection_open">选择全文</string>
+    <string name="selection_copy">复制</string>
+    <string name="selection_all">全选</string>
     <string name="selection_close">关闭文本选择</string>
     <string name="selection_fork">分叉</string>
     <string name="selection_edit">编辑消息</string>

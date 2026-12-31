@@ -287,14 +287,13 @@ private fun Timeline(
         }
     }
     var detailId by remember { mutableStateOf<String?>(null) }
-    var selection by remember { mutableStateOf<MessageSelection?>(null) }
-    val showSelection = remember { { value: MessageSelection -> selection = value } }
-    selection?.let { snapshot ->
+    var selection by remember { mutableStateOf<Pair<MessageSelection, Revision?>?>(null) }
+    val showSelection = remember { { value: MessageSelection, action: Revision? -> selection = value to action } }
+    selection?.let { (snapshot, action) ->
         val close = { selection = null }
-        MessageSelectionSheet(snapshot, close) {
-            if (controller != null && room == null && !controller.readingBuddy && snapshot.rowId != null) {
-                MessageRevisionActions(controller, snapshot, hasOlder, close)
-            }
+        if (action == null) FullMessageSelection(snapshot, close)
+        else if (controller != null && room == null && !controller.readingBuddy && snapshot.rowId != null) {
+            MessageRevisionActions(controller, snapshot, hasOlder, action, close)
         }
     }
     if (detailId != null) {
@@ -605,7 +604,7 @@ private fun hideCards(text: String): String {
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
 
 @Composable
-private fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (MessageSelection) -> Unit,
+private fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (MessageSelection, Revision?) -> Unit,
                         entrance: SendEntrance? = null,
                         controller: dev.armyja.cindylite.LiteModel? = null,
                         room: dev.armyja.cindylite.Conversations? = null) {
@@ -628,17 +627,14 @@ private fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (Me
         else -> part.author ?: "Cindy"
     }
     val context = LocalContext.current
-    val select: (Int) -> Unit = { offset ->
-        val text = liveCopy?.value ?: part.fullText
-        if (text.isNotEmpty()) showSelection(MessageSelection(text, part.offset + offset,
-            rowId = if (user && part.client.isNotBlank()) part.key.substringBeforeLast('/') else null,
-            clientId = part.client))
-    }
+    fun snapshot() = MessageSelection(liveCopy?.value ?: part.fullText,
+        rowId = if (user && part.client.isNotBlank()) part.key.substringBeforeLast('/') else null,
+        clientId = part.client, whole = part.first && part.last && liveCopy == null)
     Column(
         Modifier.fillMaxWidth().padding(bottom = if (part.last) 5.dp else 0.dp)
             .semantics {
                 if (part.fullText.isBlank() && liveCopy == null) return@semantics
-                onLongClick(tr(R.string.selection_open)) { select(0); true }
+                onLongClick(tr(R.string.selection_open)) { showSelection(snapshot(), null); true }
                 customActions = listOf(CustomAccessibilityAction(tr(R.string.chat_copy)) {
                     copyMessage(context, liveCopy?.value ?: part.fullText)
                 })
@@ -646,7 +642,7 @@ private fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (Me
         horizontalAlignment = if (user) Alignment.End else Alignment.Start
     ) {
         if (part.first) {
-            Row(Modifier.messagePress { select(0) }, verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp,
                     color = when {
                         error -> colors.error
@@ -676,36 +672,35 @@ private fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (Me
             }
         }
         if (part.text.isBlank() && part.cloudImages.isNotEmpty()) return@Column
-        val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
-            fontSize = 15.sp, lineHeight = 21.sp, letterSpacing = 0.sp
-        )
-        if (user) {
-            val hit = remember { MessageHit() }
-            val top = if (part.first) 13.dp else 0.dp
-            val bottom = if (part.last) 13.dp else 0.dp
-            val glide = if (part.first && entrance != null) Modifier.graphicsLayer {
-                val remaining = 1f - entrance.progress.value
-                transformOrigin = TransformOrigin(1f, 1f)
-                translationY = 10.dp.toPx() * remaining
-                scaleX = 1f - 0.03f * remaining
-                scaleY = scaleX
-            } else Modifier
-            Box(Modifier.fillMaxWidth(0.9f), contentAlignment = Alignment.CenterEnd) {
-                Text(
-                    userBody(part.text, part.startsInCode),
-                    Modifier.then(if (part.first && part.last) Modifier else Modifier.fillMaxWidth())
-                        .then(glide)
-                        .background(colors.surfaceContainerHigh, RoundedCornerShape(top, top, bottom, bottom))
-                        .padding(horizontal = 10.dp)
-                        .padding(top = if (part.first) 5.dp else 0.dp, bottom = if (part.last) 5.dp else 0.dp)
-                        .messagePress { select(hit.offset(it, part.text)) },
-                    style = bodyStyle,
-                    onTextLayout = hit,
-                    color = colors.onSurface
-                )
+        SelectableMessage(controller, ::snapshot, showSelection) {
+            val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
+                fontSize = 15.sp, lineHeight = 21.sp, letterSpacing = 0.sp
+            )
+            if (user) {
+                val top = if (part.first) 13.dp else 0.dp
+                val bottom = if (part.last) 13.dp else 0.dp
+                val glide = if (part.first && entrance != null) Modifier.graphicsLayer {
+                    val remaining = 1f - entrance.progress.value
+                    transformOrigin = TransformOrigin(1f, 1f)
+                    translationY = 10.dp.toPx() * remaining
+                    scaleX = 1f - 0.03f * remaining
+                    scaleY = scaleX
+                } else Modifier
+                Box(Modifier.fillMaxWidth(0.9f), contentAlignment = Alignment.CenterEnd) {
+                    Text(
+                        userBody(part.text, part.startsInCode),
+                        Modifier.then(if (part.first && part.last) Modifier else Modifier.fillMaxWidth())
+                            .then(glide)
+                            .background(colors.surfaceContainerHigh, RoundedCornerShape(top, top, bottom, bottom))
+                            .padding(horizontal = 10.dp)
+                            .padding(top = if (part.first) 5.dp else 0.dp, bottom = if (part.last) 5.dp else 0.dp),
+                        style = bodyStyle,
+                        color = colors.onSurface
+                    )
+                }
+            } else {
+                MarkdownBody(part.text, part.startsInCode, error)
             }
-        } else {
-            MarkdownBody(part.text, part.startsInCode, error, select)
         }
     }
 }

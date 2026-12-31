@@ -34,6 +34,7 @@ class ChatError(val status: Int, val code: String) : IOException(when {
     code == "OWNER_CHANGED" -> tr(R.string.lite_chat_owner_changed)
     code == "INVALID_CHAT_RESPONSE" -> tr(R.string.lite_chat_invalid)
     code == "INVALID_CHAT_REQUEST" -> tr(R.string.lite_chat_input_invalid)
+    code == "INVALID_MEDIA_URL" -> tr(R.string.lite_image_invalid_address)
     code == "TOO_LONG" -> tr(R.string.lite_chat_length)
     code == "MESSAGE_UNCONFIRMED" -> tr(R.string.lite_chat_delivery_unknown)
     code == "OPERATION_CONFLICT" -> tr(R.string.lite_chat_conflict)

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="selection_open">Select message text</string>
-    <string name="selection_copy">Copy selection</string>
-    <string name="selection_copy_all">Copy all</string>
+    <string name="selection_open">Select full text</string>
+    <string name="selection_copy">Copy</string>
+    <string name="selection_all">Select all</string>
     <string name="selection_close">Close text selection</string>
     <string name="selection_fork">Fork</string>
     <string name="selection_edit">Edit message</string>

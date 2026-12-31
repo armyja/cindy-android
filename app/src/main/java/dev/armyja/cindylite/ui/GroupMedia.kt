@@ -53,9 +53,14 @@ internal fun CloudMedia(
             var retry by remember { mutableIntStateOf(0) }
             var file by remember(id, ready, retry) { mutableStateOf<TaskAttachment?>(null) }
             var done by remember(id, ready, retry) { mutableStateOf(false) }
+            var failure by remember(id, ready, retry) { mutableStateOf<String?>(null) }
             LaunchedEffect(id, ready, retry) {
                 if (ready) {
-                    file = latest(id, true)?.takeIf { it.isImagePreview() }
+                    try {
+                        file = latest(id, true)?.takeIf { it.isImagePreview() }
+                    } catch (error: java.io.IOException) {
+                        failure = error.message
+                    }
                     done = true
                 }
             }
@@ -64,16 +69,20 @@ internal fun CloudMedia(
             if (item != null) {
                 AttachmentPreview(item, edge = edge, original = { latest(id, false) })
             } else {
-                Surface(onClick = { retry++ }, enabled = done, shape = RoundedCornerShape(13.dp),
+                val canRetry = done && failure != tr(R.string.lite_image_unsupported) &&
+                    failure != tr(R.string.lite_image_size)
+                Surface(onClick = { retry++ }, enabled = canRetry, shape = RoundedCornerShape(13.dp),
                     color = colors.surfaceContainerHigh, modifier = Modifier.size(edge)) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
                         horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(if (done) Icons.AutoMirrored.Rounded.InsertDriveFile else Icons.Rounded.Image, null,
                             tint = colors.onSurfaceVariant)
                         if (done) {
-                            Text(labels[id] ?: tr(R.string.lite_file), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            Text(labels[id] ?: tr(R.string.lite_file), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodySmall)
-                            Text(tr(R.string.wb_retry), style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                            failure?.let { Text(it, style = MaterialTheme.typography.labelSmall, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis) }
+                            if (canRetry) Text(tr(R.string.wb_retry), style = MaterialTheme.typography.labelMedium, color = colors.primary)
                         }
                     }
                 }
