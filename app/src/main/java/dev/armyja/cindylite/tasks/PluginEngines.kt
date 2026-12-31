@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -35,28 +37,28 @@ internal fun JSONObject.allowsMode(mode: String?): Boolean {
     return mode != null && modes.objects().take(16).any { it.string("id") == mode }
 }
 
-private fun JSONObject.pluginUnavailable(mode: String?, standalone: Boolean): String? {
+private fun JSONObject.pluginUnavailable(mode: String?, standalone: Boolean, checkMode: Boolean): String? {
     val status = optJSONObject("availability")
     return when {
-        optBoolean("suspended") || status?.string("reason") == "suspended" -> "插件已停用，请在电脑端启用"
-        status?.string("state") == "unavailable" -> "插件当前不可用，请在电脑端检查安装和登录状态"
-        status?.string("state") !in setOf("available", "unknown") -> "未能确认插件状态，请刷新后重试"
-        !standalone -> "此插件需要在电脑端绑定模型供应商"
-        !allowsMode(mode) -> "插件不支持当前任务的权限模式"
+        optBoolean("suspended") || status?.string("reason") == "suspended" -> tr(R.string.task_plugin_disabled)
+        status?.string("state") == "unavailable" -> tr(R.string.task_plugin_unavailable)
+        status?.string("state") !in setOf("available", "unknown") -> tr(R.string.task_plugin_status_unknown)
+        !standalone -> tr(R.string.task_plugin_needs_provider)
+        checkMode && !allowsMode(mode) -> tr(R.string.task_plugin_permission_unsupported)
         else -> null
     }
 }
 
 /** Local plugin enumeration does not require the separate remote-workspace capability. */
 internal fun pluginOptions(
-    raw: JSONArray, task: Task, mode: String?, allowSwitch: Boolean
+    raw: JSONArray, task: Task?, mode: String?, allowSwitch: Boolean
 ): List<ModelOption> = buildList {
     val seen = mutableSetOf<String>()
     for (engine in raw.objects().take(32)) {
         val provider = engine.string("providerId") ?: continue
         if (!isLocalPlugin(provider) || !engine.isNull("deviceId") || !engine.isNull("agentDeviceId")) continue
         if (engine.string("key")?.let { it != provider.removePrefix(pluginPrefix) } == true) continue
-        val active = task.agent == "acp" && task.providerId == provider
+        val active = task != null && task.agent == "acp" && task.providerId == provider
         if (!active && (!allowSwitch || engine.optBoolean("hidden"))) continue
         val name = engine.string("name")?.trim()?.take(64) ?: continue
         if (!seen.add(provider)) continue
@@ -75,19 +77,20 @@ internal fun pluginOptions(
             (engine.optJSONObject("hostModelRouting")?.optJSONArray("protocols")?.length() ?: 0) > 0
         val standalone = engine.isNull("boundByokModels") && (!routed || models.isNotEmpty() ||
             !engine.isNull("accounts") || engine.optBoolean("standaloneProvider"))
-        val issue = engine.pluginUnavailable(mode, standalone)
+        // Creation chooses from the plugin's declared permissions after listing models.
+        val issue = engine.pluginUnavailable(mode, standalone, checkMode = task != null)
         val canDefault = (engine.isNull("defaultModelAllowed") || engine.opt("defaultModelAllowed") == true) &&
             disabled.isEmpty() && (engine.isNull("models") || offered != null) &&
-            (offered == null || offered.length() == 0 || active && task.model == "default")
+            (offered == null || offered.length() == 0 || active && task?.model == "default")
         fun option(id: String, label: String, efforts: List<String> = emptyList(), preferred: String? = null,
                    unavailable: String? = issue) = ModelOption(
             id, label, efforts, preferred?.takeIf { it in efforts }.orEmpty(),
-            providerId = provider, providerName = title, current = active && task.model == id,
+            providerId = provider, providerName = title, current = active && task?.model == id,
             agent = "acp", unavailable = unavailable, providerIcon = icon
         )
         val start = size
         if (canDefault && standalone && models.none { it.string("id") == "default" }) {
-            add(option("default", "插件默认模型"))
+            add(option("default", tr(R.string.task_plugin_default_model)))
         }
         for (detail in models) {
             val id = detail.getString("id")
@@ -99,9 +102,9 @@ internal fun pluginOptions(
             add(option(id, detail.string("displayName")?.trim()?.take(200) ?: id,
                 efforts, detail.string("defaultEffort")))
         }
-        if (active && task.model.isNotEmpty() && (start until size).none { get(it).current }) {
-            add(option(task.model, task.model, unavailable = issue ?: "插件不再提供当前模型"))
+        if (task != null && active && task.model.isNotEmpty() && (start until size).none { get(it).current }) {
+            add(option(task.model, task.model, unavailable = issue ?: tr(R.string.task_plugin_model_removed)))
         }
-        if (start == size) add(option("", "暂无可用模型", unavailable = issue ?: "插件未开放可用模型"))
+        if (start == size) add(option("", tr(R.string.task_plugin_no_models), unavailable = issue ?: tr(R.string.task_plugin_models_unavailable)))
     }
 }

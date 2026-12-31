@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="selection_open">Select message text</string>
+    <string name="selection_copy">Copy selection</string>
+    <string name="selection_copy_all">Copy all</string>
+    <string name="selection_close">Close text selection</string>
+    <string name="selection_fork">Fork</string>
+    <string name="selection_edit">Edit message</string>
+    <string name="selection_new_text">New message</string>
+    <string name="selection_fork_hint">Copy the conversation before this message into a new task. The original task stays intact. Only the message text goes into the new draft. Nothing is sent, and attachments, references and queued messages stay behind.</string>
+    <string name="selection_create_fork">Create fork</string>
+    <string name="selection_edit_warning">This removes the original message and all later replies before sending your edit. They stay removed even if sending fails. Files on your computer will stay as they are.</string>
+    <string name="selection_resend">Rewind and send</string>
+    <string name="selection_edit_latest">You can only edit your last message.</string>
+    <string name="selection_edit_rich">Messages with attachments, references or special commands cannot be edited here.</string>
+    <string name="selection_edit_draft">Finish your draft and clear attachments before editing a sent message.</string>
+    <string name="selection_task_busy">Wait until the task is idle and its queue is empty and up to date.</string>
+    <string name="selection_task_changed">The task or connection changed. Refresh and try again.</string>
+    <string name="selection_message_changed">The message changed or is no longer the latest. Refresh the task.</string>
+    <string name="selection_unsupported_history">The computer cannot use this point in the conversation. Check the history or update Cindy on your computer.</string>
+    <string name="selection_fork_failed">Could not create a fork. The original task is unchanged.</string>
+    <string name="selection_fork_unknown">Could not confirm the fork. Refresh the task list before trying again to avoid duplicates.</string>
+    <string name="selection_rewind_unknown">Could not confirm the rewind. Nothing was resent. Refresh the task to check the history.</string>
+</resources>

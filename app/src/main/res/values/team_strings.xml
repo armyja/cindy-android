@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="team_devices_unavailable">无法读取执行设备，请检查电脑端版本及连接</string>
+    <string name="team_models_unavailable">无法读取所选电脑的模型，请检查连接和服务商设置</string>
+    <string name="team_role_task_limit">角色的默认任务最多 2000 个字符，且不能包含空字符</string>
+    <string name="team_roles_unavailable">电脑端暂不支持编辑角色偏好</string>
+    <string name="team_roles_changed">角色列表已变化，请刷新后再操作</string>
+    <string name="team_role_count">最多保留 12 个自定义角色，请先移除一个角色</string>
+    <string name="team_roles_unconfirmed">电脑未确认角色设置，请刷新查看</string>
+    <string name="team_buddy_unsupported">电脑端未确认支持伙伴加入协同，请更新 Cindy</string>
+    <string name="team_buddy_local_only">伙伴仅支持在当前电脑加入，并使用伙伴的默认模型</string>
+    <string name="team_buddy_changed">伙伴已变化、已加入或不可用，请重新选择</string>
+    <string name="team_target_changed">执行设备已变化或不再可用，请重新选择</string>
+    <string name="team_model_changed">所选电脑上的服务商或模型已变化，请重新选择</string>
+    <string name="team_device_needs_model">请为所选执行设备指定模型和服务商</string>
+    <string name="team_identity_unconfirmed">未能核实新成员的伙伴、执行设备或模型，未派发任务，请先查看成员列表</string>
+    <string name="team_remote_pending">远程成员已创建，模型信息仍待确认，尚未派发任务。请刷新成员列表，避免重复创建。</string>
+</resources>

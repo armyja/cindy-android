@@ -1,0 +1,182 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="task_attachment_receipt_invalid">Invalid attachment transfer receipt</string>
+    <string name="task_attachment_receive_failed">The computer could not receive the attachment. Check the connection and available disk space.</string>
+    <string name="task_attachment_ref_invalid">The computer returned an invalid attachment reference.</string>
+    <string name="task_attachment_count">You can add up to 4 attachments per message.</string>
+    <string name="task_attachment_total_size">Attachments cannot exceed 8 MiB in total.</string>
+    <string name="task_attachment_empty">Cannot send an empty file.</string>
+    <string name="task_attachment_name_invalid">The filename is invalid or too long. Rename the file and try again.</string>
+    <string name="task_attachment_unsupported">Update Cindy on the computer to transfer attachments.</string>
+    <string name="task_attachment_too_large">The attachment exceeds the size limit on the computer.</string>
+    <string name="task_attachment_connect_failed">Could not connect to the computer to transfer attachments.</string>
+
+    <string name="task_plugin_list_unavailable">Could not load plugins.</string>
+    <string name="task_plugin_changed">The plugin was disabled or changed. Select it again.</string>
+
+    <string name="task_model_host_timeout">The computer timed out. Check your connection and try again.</string>
+    <string name="task_model_host_disconnected">The computer disconnected. Reconnect and try again.</string>
+    <string name="task_model_host_unsupported">Update Cindy on the computer to use this feature.</string>
+    <string name="task_model_list_too_large">The list from the computer is too large.</string>
+    <string name="task_model_access_denied">Check remote control permissions on the computer.</string>
+    <string name="task_model_request_incompatible">This request requires a different version of Cindy on the computer.</string>
+    <string name="task_model_missing_data">The required data was not found on the computer.</string>
+    <string name="task_model_rate_limit">Too many requests. Try again later.</string>
+    <string name="task_model_request_failed">The computer could not complete the request. Try again later.</string>
+    <string name="task_model_network_timeout">The network request timed out.</string>
+    <string name="task_model_network_error">Check your network connection and try again.</string>
+    <string name="task_model_data_incompatible">The computer returned an unsupported data format.</string>
+    <string name="task_model_load_failed">Could not load %1$s. %2$s</string>
+    <string name="task_model_item_task">the task</string>
+    <string name="task_model_task_incompatible">The computer returned an unsupported task format.</string>
+    <string name="task_model_task_missing">Could not find this task.</string>
+    <string name="task_model_settings_changed">Model settings changed on the computer. Refresh and try again.</string>
+    <string name="task_model_managed_elsewhere">Another device, engine or model group manages this model. Change it on the computer.</string>
+    <string name="task_model_pending_unknown">Could not verify pending settings on the computer.</string>
+    <string name="task_model_pending_engine_unknown">Could not verify the pending engine on the computer.</string>
+    <string name="task_model_pending_model_unknown">Could not verify the pending model on the computer.</string>
+    <string name="task_model_switch_in_progress">Another model or device switch is pending. Check the computer first.</string>
+    <string name="task_model_pending_changed">Pending settings changed on the computer. Refresh to review them.</string>
+    <string name="task_model_item_pending">pending settings</string>
+    <string name="task_model_item_providers">the provider list</string>
+    <string name="task_model_providers_incompatible">The computer returned an unsupported provider list format.</string>
+    <string name="task_model_providers_outdated">The provider list on the computer is out of date. Try again later.</string>
+    <string name="task_model_item_capabilities">engine capabilities</string>
+    <string name="task_model_capabilities_incompatible">The computer returned an unsupported engine capabilities format.</string>
+    <string name="task_model_list_outdated">The model list on the computer is out of date. Try again later.</string>
+    <string name="task_model_capabilities_unknown">Could not verify engine capabilities on the computer.</string>
+    <string name="task_model_item_plugins">plugin engines</string>
+    <string name="task_model_provider_unknown">Could not identify the provider for this model.</string>
+    <string name="task_model_provider_missing">The current provider is missing from the list. Check model settings on the computer.</string>
+    <string name="task_model_provider_offline">The current provider is disconnected. Sign in again on the computer.</string>
+    <string name="task_model_provider_disabled">The current provider is disabled. Check it on the computer.</string>
+    <string name="task_model_route_missing">The current provider has no route for this engine.</string>
+    <string name="task_model_engine_disabled">The provider disabled this engine. Check the settings on the computer.</string>
+    <string name="task_model_list_missing">The computer returned no model list for this engine.</string>
+    <string name="task_model_no_chat">No chat models are available on the computer.</string>
+    <string name="task_model_reselect">The task or connection changed. Select the model again.</string>
+    <string name="task_model_default_changed">The default provider changed on the computer. Choose again.</string>
+    <string name="task_model_unavailable">This model is no longer available. Choose another.</string>
+    <string name="task_model_effort_unsupported">This model does not support the selected reasoning effort.</string>
+    <string name="task_model_permission_unsupported">The selected engine does not support the current permission mode.</string>
+    <string name="task_model_task_changed_reselect">Task settings changed on the computer. Choose again.</string>
+    <string name="task_model_upgrade_required">Update Cindy on the computer to switch models safely.</string>
+    <string name="task_model_switch_unsupported">This computer does not support switching task engines.</string>
+    <string name="task_model_unconfirmed">Could not verify the model settings. Refresh the task to see the result.</string>
+    <string name="task_model_selection_changed">Pending model settings changed. Refresh to review them.</string>
+    <string name="task_model_task_changed">Task settings changed on the computer. Refresh to review them.</string>
+    <string name="task_model_not_applied">Settings did not take effect. Refresh and try again.</string>
+    <string name="task_model_context_confirmation">Confirm the context window change on the computer.</string>
+
+    <string name="task_plugin_disabled">Enable this plugin on the computer.</string>
+    <string name="task_plugin_unavailable">The plugin is unavailable. Check installation and sign-in on the computer.</string>
+    <string name="task_plugin_status_unknown">Could not verify plugin status. Refresh and try again.</string>
+    <string name="task_plugin_needs_provider">Connect this plugin to a model provider on the computer.</string>
+    <string name="task_plugin_permission_unsupported">The plugin does not support the current permission mode.</string>
+    <string name="task_plugin_default_model">Plugin default model</string>
+    <string name="task_plugin_model_removed">The plugin no longer offers this model.</string>
+    <string name="task_plugin_no_models">No models available</string>
+    <string name="task_plugin_models_unavailable">The plugin offers no available models.</string>
+
+    <string name="task_action_task_updated">The task was updated. Refresh before continuing.</string>
+    <string name="task_action_state_changed">Task status changed. Refresh before continuing.</string>
+    <string name="task_action_unsupported">Update Cindy on the computer to use this action.</string>
+    <string name="task_action_unconfirmed">The computer did not confirm the task status. Refresh to check.</string>
+
+    <string name="task_updates_rejected">The computer declined the request for live updates.</string>
+    <string name="task_list_unreadable">Could not read the task list from the computer.</string>
+    <string name="task_recent_projects_unreadable">Could not load recent projects from the computer.</string>
+    <string name="task_not_found">Task not found on the computer.</string>
+    <string name="task_visibility_unknown">Could not verify whether the conversation is a visible task.</string>
+    <string name="task_conversation_unreadable">Could not read the conversation from the computer.</string>
+    <string name="task_empty_message">Enter a message or add an attachment.</string>
+    <string name="task_archived_or_deleted">This task was archived or deleted. You can no longer send messages.</string>
+    <string name="task_send_no_receipt">No send receipt received. Refresh the task to check.</string>
+    <string name="task_send_unconfirmed">The computer did not confirm receipt. Refresh the task to check.</string>
+    <string name="task_prompt_required">Enter a task description.</string>
+    <string name="task_choose_model_first">First choose a model for this engine in Cindy on the computer.</string>
+    <string name="task_creation_unconfirmed">The computer did not confirm task creation. Refresh the task list to check.</string>
+    <string name="task_engine_unsupported">This engine is not supported yet. Use the official client.</string>
+    <string name="task_worker_message_source">Message this member from the original conversation or team task.</string>
+
+    <string name="task_plugin_host_mismatch">Continue this plugin task on the computer where it started.</string>
+    <string name="task_plugin_engine_unknown">Could not verify the plugin engine for this task. Check the computer.</string>
+
+    <string name="task_model_not_set">No model is set for this task.</string>
+
+    <string name="task_current_missing">The current task was not found on the computer.</string>
+    <string name="task_mode_unsupported">You cannot change modes for this task on mobile.</string>
+    <string name="task_settings_changed">Task settings changed. Refresh and try again.</string>
+    <string name="task_goal_unknown">Could not verify goal status for this task.</string>
+    <string name="task_goal_incomplete">The computer returned incomplete goal details.</string>
+    <string name="task_goal_missing">The goal description is missing.</string>
+    <string name="task_plan_unsupported">This engine cannot switch plan mode independently.</string>
+    <string name="task_plan_unconfirmed">Could not verify the plan mode change. Refresh to check.</string>
+    <string name="task_goal_required">Enter a goal.</string>
+    <string name="task_goal_invalid_limit">The goal limit must be a positive integer.</string>
+    <string name="task_goal_exists">This task already has a goal. Check the latest status.</string>
+    <string name="task_goal_start_unconfirmed">Could not verify whether the goal started. Check its status.</string>
+    <string name="task_goal_changed">The goal changed. Check the latest status.</string>
+    <string name="task_goal_cannot_pause">This goal cannot be paused.</string>
+    <string name="task_goal_cannot_resume">This goal cannot be resumed.</string>
+    <string name="task_goal_state_unconfirmed">Could not verify the goal status. Check again.</string>
+    <string name="task_goal_action_unconfirmed">The computer did not confirm the action. Check the goal again.</string>
+
+    <string name="task_title_conflict">The title changed on another device.</string>
+    <string name="task_reopen">Reopen the task.</string>
+    <string name="task_rename_unavailable">Cannot rename this task right now. Reopen the task.</string>
+
+    <string name="task_title_unknown">Could not verify the original title. Refresh the task.</string>
+    <string name="task_untitled">Untitled task</string>
+
+    <string name="task_title_suggestion_failed">The computer did not suggest a usable title. Enter one or try again later.</string>
+    <string name="task_title_invalid">Enter a single-line title of 1 to %1$d characters.</string>
+    <string name="task_title_unconfirmed">Could not verify that the title was saved. Refresh the task to check.</string>
+
+    <string name="task_team_limit">The team reached the member limit set on the computer.</string>
+    <string name="task_team_changed">Team status changed. Refresh the member list.</string>
+    <string name="task_team_member_changed">Member status changed. Refresh and try again.</string>
+    <string name="task_team_no_model">No model is available for this engine on the computer.</string>
+    <string name="task_team_action_unsupported">This computer does not support this team action yet.</string>
+    <string name="task_team_action_denied">The computer denied this team action.</string>
+    <string name="task_team_settings_missing">The computer returned no team settings.</string>
+    <string name="task_team_task_unavailable">Could not load the current task.</string>
+    <string name="task_team_task_unknown">Could not verify the current task. Refresh and try again.</string>
+    <string name="task_team_task_changed">The task location or engine changed. Refresh the task.</string>
+    <string name="task_team_members_unavailable">Could not load team members.</string>
+    <string name="task_team_members_missing">The computer returned no member list.</string>
+    <string name="task_team_member_unknown">Could not verify the member identity. Refresh and try again.</string>
+    <string name="task_team_disabled">Team mode is disabled for this task on the computer.</string>
+    <string name="task_team_role_in_use">Choose another role name.</string>
+    <string name="task_team_role_length">Use 1 to 32 characters for the role name.</string>
+    <string name="task_team_unsupported">Team mode is not available for this task yet.</string>
+    <string name="task_team_member_unavailable">Cannot add a member right now.</string>
+    <string name="task_team_creation_unconfirmed">Member creation was not confirmed. Refresh the list before trying again to avoid duplicates.</string>
+    <string name="task_team_initial_unconfirmed">Member added. The first assignment was not confirmed. Check the member task first.</string>
+    <string name="task_team_message_required">Enter an assignment.</string>
+    <string name="task_team_enable_first">Enable team mode first.</string>
+    <string name="task_team_target_changed">The member changed or is unavailable. Refresh and try again.</string>
+    <string name="task_team_dispatch_unconfirmed">The assignment was not confirmed. Check the member task before sending it again.</string>
+
+    <string name="task_usage_offline">Computer offline</string>
+    <string name="task_usage_upgrade">Update Cindy on the computer and try again.</string>
+    <string name="task_usage_timeout">The computer did not respond in time.</string>
+    <string name="task_usage_unavailable">Cannot load quota from this computer right now.</string>
+    <string name="task_usage_missing">The computer returned no quota data.</string>
+    <string name="task_usage_incompatible">The computer returned an unsupported quota format.</string>
+    <string name="task_usage_no_values">The computer returned no quota values to display.</string>
+    <string name="task_usage_route">Route</string>
+    <string name="task_usage_provider_balance">Provider balance</string>
+    <string name="task_usage_subscription">Subscription</string>
+    <string name="task_usage_balance">Balance</string>
+
+    <string name="task_buddy_list_failed">Could not load buddies from the computer.</string>
+    <string name="task_buddy_choice">Awaiting your choice</string>
+    <string name="task_buddy_reply">Awaiting reply</string>
+    <string name="task_buddy_running">In progress</string>
+    <string name="task_buddy_attention">Needs attention</string>
+    <string name="task_status_unavailable">Could not read task status from the computer.</string>
+    <string name="task_alert_interaction">Awaiting reply or confirmation</string>
+    <string name="task_alert_error">The task encountered an error</string>
+    <string name="task_alert_result">New task results available</string>
+</resources>

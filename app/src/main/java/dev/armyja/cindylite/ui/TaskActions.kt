@@ -28,6 +28,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.Task
 import dev.armyja.cindylite.tasks.TaskAction
 import kotlin.math.roundToInt
@@ -35,10 +37,10 @@ import kotlin.math.roundToInt
 internal enum class TaskPanel { PIN, COMPLETE, MENU }
 
 private val TaskAction.label get() = when (this) {
-    TaskAction.PIN -> "置顶"
-    TaskAction.UNPIN -> "取消置顶"
-    TaskAction.COMPLETE -> "标记完成"
-    TaskAction.REOPEN -> "撤销完成"
+    TaskAction.PIN -> tr(R.string.wb_pin)
+    TaskAction.UNPIN -> tr(R.string.wb_unpin)
+    TaskAction.COMPLETE -> tr(R.string.wb_mark_done)
+    TaskAction.REOPEN -> tr(R.string.wb_reopen)
 }
 
 private val TaskAction.icon get() = when (this) {
@@ -132,7 +134,7 @@ internal fun TaskActionRow(
                     dragging = false
                     release++
                 })
-            .combinedClickable(onLongClickLabel = "任务操作", onLongClick = { reveal(TaskPanel.MENU) },
+            .combinedClickable(onLongClickLabel = tr(R.string.wb_task_actions), onLongClick = { reveal(TaskPanel.MENU) },
                 onClick = open)) { content() }
         if (panel == TaskPanel.MENU) {
             DropdownMenu(expanded = true, onDismissRequest = { reveal(null) }, shape = RoundedCornerShape(16.dp)) {

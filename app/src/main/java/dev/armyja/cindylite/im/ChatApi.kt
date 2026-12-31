@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.im
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.auth.CindyAuth
 import dev.armyja.cindylite.net.LoginRequired
 import kotlinx.coroutines.Dispatchers
@@ -29,20 +31,20 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 class ChatError(val status: Int, val code: String) : IOException(when {
-    code == "OWNER_CHANGED" -> "登录账号已切换，请重新打开会话"
-    code == "INVALID_CHAT_RESPONSE" -> "聊天服务返回了无法识别的数据，请刷新会话"
-    code == "INVALID_CHAT_REQUEST" -> "会话或消息参数无效"
-    code == "TOO_LONG" -> "单条消息最多 8000 个字符"
-    code == "MESSAGE_UNCONFIRMED" -> "未能确认消息是否送达，请先刷新会话"
-    code == "OPERATION_CONFLICT" -> "这次操作与先前的请求冲突，请刷新会话"
-    code == "SLOWMODE_ACTIVE" -> "群聊已开启慢速模式，请稍后再发送"
-    code == "CONVERSATION_ARCHIVED" -> "此会话已归档，无法发送消息"
-    status == 401 -> "登录已失效，请重新登录"
-    status == 403 -> "当前账号无权执行这项操作"
-    status == 404 || status == 410 -> "会话不存在或已无法访问"
-    status == 429 -> "聊天请求过于频繁，请稍后再试"
-    status == 0 -> "无法连接国际版聊天服务，请检查网络"
-    else -> "聊天服务暂时不可用（HTTP $status）"
+    code == "OWNER_CHANGED" -> tr(R.string.lite_chat_owner_changed)
+    code == "INVALID_CHAT_RESPONSE" -> tr(R.string.lite_chat_invalid)
+    code == "INVALID_CHAT_REQUEST" -> tr(R.string.lite_chat_input_invalid)
+    code == "TOO_LONG" -> tr(R.string.lite_chat_length)
+    code == "MESSAGE_UNCONFIRMED" -> tr(R.string.lite_chat_delivery_unknown)
+    code == "OPERATION_CONFLICT" -> tr(R.string.lite_chat_conflict)
+    code == "SLOWMODE_ACTIVE" -> tr(R.string.lite_chat_slow_mode)
+    code == "CONVERSATION_ARCHIVED" -> tr(R.string.lite_chat_archived)
+    status == 401 -> tr(R.string.lite_chat_expired)
+    status == 403 -> tr(R.string.lite_chat_denied)
+    status == 404 || status == 410 -> tr(R.string.lite_chat_deleted)
+    status == 429 -> tr(R.string.lite_chat_rate)
+    status == 0 -> tr(R.string.lite_chat_network)
+    else -> tr(R.string.lite_chat_unavailable, status)
 })
 
 /** The auth membership and the chat service's human actor are different identifiers. */

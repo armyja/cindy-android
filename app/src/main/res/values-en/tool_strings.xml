@@ -1,0 +1,32 @@
+<resources>
+    <string name="tool_command">Run command</string>
+    <string name="tool_output">Check command output</string>
+    <string name="tool_dir">List directory</string>
+    <string name="tool_find">Find files</string>
+    <string name="tool_search">Search files</string>
+    <string name="tool_web_search">Search the web</string>
+    <string name="tool_web_open">Read web page</string>
+    <string name="tool_plan">Update plan</string>
+    <string name="tool_ask">Ask a question</string>
+    <string name="tool_delegate">Delegate a task</string>
+    <string name="tool_send">Send message</string>
+    <string name="tool_result">Wait for results</string>
+    <string name="tool_wait">Wait</string>
+    <string name="tool_skill">Use skill</string>
+    <string name="tool_plugin">Run plugin</string>
+    <string name="tool_lookup">Find tools</string>
+    <string name="tool_external">Call external tool</string>
+    <string name="tool_collab">Coordinate tasks</string>
+    <string name="tool_other">Call tool</string>
+    <string name="tool_read">Read file</string>
+    <string name="tool_read_name">Read %1$s</string>
+    <string name="tool_edit">Edit file</string>
+    <string name="tool_edit_name">Edit %1$s</string>
+    <string name="tool_write">Write file</string>
+    <string name="tool_write_name">Write %1$s</string>
+    <string name="tool_create">Create file</string>
+    <string name="tool_create_name">Create %1$s</string>
+    <string name="tool_delete">Delete file</string>
+    <string name="tool_delete_name">Delete %1$s</string>
+    <string name="tool_active">%1$s…</string>
+</resources>

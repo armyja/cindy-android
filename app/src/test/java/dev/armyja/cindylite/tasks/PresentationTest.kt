@@ -1,11 +1,12 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.ui.formatDuration
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
-class PresentationTest {
+class PresentationTest : LocalizedTest() {
     @Test fun activeDurationStartsAtObservationAndResetsOnlyForANewHostSegment() {
         val clock = SegmentClock(1_000)
         assertTrue(clock.accept(HostTurn("host", 2), 3_000))

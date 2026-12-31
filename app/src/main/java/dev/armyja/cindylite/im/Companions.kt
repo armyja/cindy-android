@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.im
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -19,7 +21,7 @@ private fun validId(value: Any?): String? = (value as? String)?.takeIf(chatUuid:
 suspend fun ChatApi.companions(): List<CompanionActor> = parseCompanions(get("/actors"))
 
 internal fun parseCompanions(value: Any): List<CompanionActor> {
-    val rows = value as? JSONArray ?: throw IOException("云端伙伴列表格式无效")
+    val rows = value as? JSONArray ?: throw IOException(tr(R.string.lite_buddy_invalid))
     val homes = linkedMapOf<String, CompanionActor>()
     for (index in 0 until rows.length()) {
         val row = rows.optJSONObject(index) ?: continue
@@ -27,7 +29,7 @@ internal fun parseCompanions(value: Any): List<CompanionActor> {
         val id = validId(row.opt("id")) ?: continue
         val bot = (row.opt("externalId") as? String)?.takeIf { it.isNotBlank() } ?: continue
         val home = (row.opt("homeDeviceId") as? String)?.takeIf { it.isNotBlank() } ?: continue
-        val name = (row.opt("name") as? String).orEmpty().trim().ifEmpty { "伙伴" }
+        val name = (row.opt("name") as? String).orEmpty().trim().ifEmpty { tr(R.string.lite_buddy) }
         val avatar = (row.opt("avatar") as? String)?.trim()?.takeIf { it.isNotEmpty() }
         // A migrated bot can have more than one row. Match the directory's last active home.
         homes[bot] = CompanionActor(id, bot, name, home, avatar)
@@ -39,8 +41,8 @@ suspend fun ChatApi.resolveCompanion(actor: CompanionActor): String =
     resolveCompanionRoom(actor) { post("/conversations", it) }
 
 internal suspend fun resolveCompanionRoom(actor: CompanionActor, create: suspend (JSONObject) -> Any): String {
-    val id = validId(actor.id) ?: throw IOException("云端伙伴标识无效")
-    val name = actor.name.trim().take(160).ifBlank { "伙伴" }
+    val id = validId(actor.id) ?: throw IOException(tr(R.string.lite_buddy_id))
+    val name = actor.name.trim().take(160).ifBlank { tr(R.string.lite_buddy) }
     val operation = "companion-room:$id"
     fun request(key: String) = JSONObject().put("kind", "direct").put("name", name)
         .put("participants", JSONArray().put(id)).put("sourceId", id).put("operationId", key)
@@ -53,11 +55,11 @@ internal suspend fun resolveCompanionRoom(actor: CompanionActor, create: suspend
         val suffix = hash.take(6).joinToString("") { "%02x".format(it) }
         create(request("$operation:$suffix"))
     }
-    return validId((room as? JSONObject)?.opt("id")) ?: throw IOException("云端伙伴会话标识无效")
+    return validId((room as? JSONObject)?.opt("id")) ?: throw IOException(tr(R.string.lite_buddy_room))
 }
 
 suspend fun ChatApi.clearBoundary(actor: CompanionActor): Long {
-    val id = validId(actor.id) ?: throw IOException("云端伙伴标识无效")
+    val id = validId(actor.id) ?: throw IOException(tr(R.string.lite_buddy_id))
     return parseCompanionClearBoundary(get("/preferences?key=$CLEAR_KEY", id))
 }
 

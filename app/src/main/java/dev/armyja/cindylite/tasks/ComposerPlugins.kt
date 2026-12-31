@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.net.LinkError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -31,7 +33,7 @@ internal suspend fun TaskRpc.composerPlugins(dir: String?): List<ComposerPlugin>
     } catch (e: LinkError) {
         if (e.code != "INVALID_PARAMS") throw e
         invoke(channel, JSONArray().apply { if (!dir.isNullOrEmpty()) put(dir) })
-    } as? JSONArray ?: throw IOException("无法读取插件列表")
+    } as? JSONArray ?: throw IOException(tr(R.string.task_plugin_list_unavailable))
     val entries = data.objects().mapNotNull { row ->
         if (!row.optBoolean("enabled")) return@mapNotNull null
         val manifest = row.optJSONObject("manifest") ?: return@mapNotNull null
@@ -54,7 +56,7 @@ internal suspend fun TaskRpc.pluginPrompt(text: String, dir: String?, selected: 
     if (!selected.matches(text)) return text
     val current = composerPlugins(dir).singleOrNull {
         it.id == selected.id && it.namespace == selected.namespace && it.command == selected.command
-    } ?: throw IOException("插件已停用或发生变化，请重新选择")
+    } ?: throw IOException(tr(R.string.task_plugin_changed))
     val target = JSONObject().put("ghost_id", current.id).put("namespace", current.namespace ?: JSONObject.NULL)
     return text + "\n\n[插件指令] 用户选中了 " + current.token +
         "。请用 Cindy 的 ghost_info 核对所选实例及可用工具，再通过 ghost_call 按用户消息操作。所选实例为 " + target

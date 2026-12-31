@@ -1,13 +1,17 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.net.LinkError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -15,19 +19,31 @@ import kotlin.random.Random
 
 data class TeamWorker(
     val id: String, val sessionId: String, val role: String, val label: String,
-    val status: String, val model: String?, val agent: String, val canDispatch: Boolean
+    val status: String, val model: String?, val agent: String, val canDispatch: Boolean,
+    val buddyId: String? = null, val deviceName: String? = null,
+    val providerId: String? = null, internal val deviceId: String? = null,
+    internal val remoteSession: String? = null, internal val remoteAgent: Boolean = false,
+    internal val modelReported: Boolean = false
 )
 
 data class TeamState(
     val enabled: Boolean, val workers: List<TeamWorker>, val roles: List<String>,
-    val canCreate: Boolean, val hint: String? = null
+    val canCreate: Boolean, val hint: String? = null,
+    val rolesEditable: Boolean = false, val roleTasks: Map<String, String> = emptyMap(),
+    val canAddBuddy: Boolean = false
 )
 
 class TeamIssue(message: String) : IOException(message)
 
 /** One instance per connected computer. All writes target an independently re-read lead. */
-class TeamApi(private val rpc: TaskRpc) {
+class TeamApi(
+    private val rpc: TaskRpc, private val computerId: String?,
+    private val remoteModels: (suspend (String) -> List<TeamModel>)?
+) {
+    constructor(rpc: TaskRpc) : this(rpc, null, null)
+
     private val lock = Mutex()
+    private var displayedRoles: Pair<String, Map<String, String>>? = null
     private val usedSnapshots = mutableSetOf<Long>()
     private class Attempt(val lead: String, val worker: String, val text: String, val snapshot: Long)
     private var uncertain: Attempt? = null
@@ -42,30 +58,30 @@ class TeamApi(private val rpc: TaskRpc) {
             throw e
         } catch (e: Exception) {
             throw TeamIssue(when ((e as? LinkError)?.code) {
-                "WORKER_LIMIT_HARD_EXCEEDED" -> "团队人数已达电脑设置的上限"
-                "DUPLICATE_LABEL", "ALREADY_EXISTS", "WORKER_CREATION_IN_PROGRESS" -> "协同状态已变化，请刷新成员列表"
-                "WORKER_NOT_FOUND", "WORKER_STATE_CHANGED" -> "成员状态已变化，请刷新后重试"
-                "NO_PROVIDER_FOR_AGENT", "PROVIDER_ROUTE_UNAVAILABLE" -> "电脑上没有此引擎可用的模型"
-                "CHANNEL_NOT_ALLOWED", "UNSUPPORTED_CAPABILITY" -> "电脑端暂不支持这项协同操作"
-                "PERMISSION_DENIED", "ACCESS_REVOKED" -> "电脑未授权这项协同操作"
+                "WORKER_LIMIT_HARD_EXCEEDED" -> tr(R.string.task_team_limit)
+                "DUPLICATE_LABEL", "ALREADY_EXISTS", "WORKER_CREATION_IN_PROGRESS" -> tr(R.string.task_team_changed)
+                "WORKER_NOT_FOUND", "WORKER_STATE_CHANGED" -> tr(R.string.task_team_member_changed)
+                "NO_PROVIDER_FOR_AGENT", "PROVIDER_ROUTE_UNAVAILABLE" -> tr(R.string.task_team_no_model)
+                "CHANNEL_NOT_ALLOWED", "UNSUPPORTED_CAPABILITY" -> tr(R.string.task_team_action_unsupported)
+                "PERMISSION_DENIED", "ACCESS_REVOKED" -> tr(R.string.task_team_action_denied)
                 else -> failure
             })
         }
     }
 
     private suspend fun optional(channel: String, params: JSONArray = JSONArray()): JSONObject? = try {
-        call(channel, params, "电脑未返回协同设置") as? JSONObject
+        call(channel, params, tr(R.string.task_team_settings_missing)) as? JSONObject
     } catch (_: TeamIssue) {
         null
     }
 
     private suspend fun session(task: Task): JSONObject? {
-        val row = call("local-db:sessions:get", args(task.id), "无法读取当前任务") as? JSONObject
-            ?: throw TeamIssue("电脑上找不到当前任务")
-        if (row.string("id") != task.id) throw TeamIssue("无法核对当前任务，请刷新后重试")
+        val row = call("local-db:sessions:get", args(task.id), tr(R.string.task_team_task_unavailable)) as? JSONObject
+            ?: throw TeamIssue(tr(R.string.task_current_missing))
+        if (row.string("id") != task.id) throw TeamIssue(tr(R.string.task_team_task_unknown))
         val actual = row.task()
         if (actual.agent != task.agent || actual.workingDir != task.workingDir)
-            throw TeamIssue("任务位置或引擎已变化，请刷新任务")
+            throw TeamIssue(tr(R.string.task_team_task_changed))
         if (actual.agent !in setOf("codex", "claude-code", "pi") ||
             row.optString("status", "active") != "active" || row.string("source") in setOf("bot", "review") ||
             row.string("orcaRole") == "worker" || !row.isNull("orcaRemoteLead") ||
@@ -78,11 +94,11 @@ class TeamApi(private val rpc: TaskRpc) {
     }
 
     private suspend fun members(lead: String): List<TeamWorker> {
-        val rows = call("local-db:orca-workflows:list-workers-by-lead", args(lead), "无法读取协同成员")
-            as? JSONArray ?: throw TeamIssue("电脑未返回成员列表")
+        val rows = call("local-db:orca-workflows:list-workers-by-lead", args(lead), tr(R.string.task_team_members_unavailable))
+            as? JSONArray ?: throw TeamIssue(tr(R.string.task_team_members_missing))
         val ids = mutableSetOf<String>()
         val sessions = mutableSetOf(lead)
-        fun invalid(): Nothing = throw TeamIssue("无法核对成员身份，请刷新后重试")
+        fun invalid(): Nothing = throw TeamIssue(tr(R.string.task_team_member_unknown))
         return List(rows.length()) { index ->
             val row = rows.optJSONObject(index) ?: invalid()
             val id = row.string("id") ?: invalid()
@@ -93,14 +109,21 @@ class TeamApi(private val rpc: TaskRpc) {
                 session?.string("id")?.let { it != sessionId } == true ||
                 session?.string("orcaLeadSessionId")?.let { it != lead } == true) invalid()
             val model = row.optJSONObject("modelIdentity") ?: session
-            val remote = !row.isNull("executionDevice") || row.string("executionDeviceId") != null ||
-                model?.string("agentDeviceId") != null || session?.string("agentDeviceId") != null ||
+            val execution = row.optJSONObject("executionDevice")
+            val remoteAgent = model?.string("agentDeviceId") != null || session?.string("agentDeviceId") != null ||
                 session?.string("remoteHostId") != null
+            val remote = !row.isNull("executionDevice") || row.string("executionDeviceId") != null || remoteAgent
             val status = row.string("status") ?: "idle"
             val agent = model?.string("agentKind") ?: ""
+            val device = execution?.string("deviceId") ?: row.string("executionDeviceId")
+            val remoteSession = execution?.string("remoteSessionId")
+            if (device != null && row.string("executionDeviceId")?.let { it != device } == true) invalid()
             TeamWorker(id, sessionId, row.string("role") ?: "developer", row.string("label").orEmpty(),
                 status, model?.string("model"), if (agent == "cc") "claude-code" else agent,
-                canDispatch = !remote && status in setOf("idle", "running", "done", "error"))
+                canDispatch = !remote && status in setOf("idle", "running", "done", "error"),
+                buddyId = row.optJSONObject("bot")?.string("id"), deviceName = execution?.string("deviceName"),
+                providerId = model?.string("providerId"), deviceId = device, remoteSession = remoteSession,
+                remoteAgent = remoteAgent || remote && device == null, modelReported = row.optJSONObject("modelIdentity") != null)
         }
     }
 
@@ -117,59 +140,164 @@ class TeamApi(private val rpc: TaskRpc) {
                 args("collab", row.string("workingDir") ?: JSONObject.NULL, kind)) ?: return@coroutineScope null
             if (kind == "dialogue" && policy.string("collabWorkspaceKind") != kind) return@coroutineScope null
             if (policy.opt("effectiveEnabled") != true) {
-                val disabled = TeamState(false, emptyList(), emptyList(), false, "电脑端未为此任务开启协同功能")
+                val disabled = TeamState(false, emptyList(), emptyList(), false, tr(R.string.task_team_disabled))
                 return@coroutineScope Snapshot(disabled, 0, false)
             }
         }
-        val roles = async {
-            val custom = optional("maker:worker-roles:get")?.optJSONArray("roles")?.objects()
-                ?.mapNotNull { it.string("role")?.trim() }?.filter(::validRole)?.toList().orEmpty()
-            (listOf("reviewer", "developer", "tester") + custom).distinct()
-        }
+        val roles = async { optional("maker:worker-roles:get") }
+        val placement = async { optional("maker:orca:remote-worker:caps") }
         val limits = async { optional("maker:collaboration-settings:get") }
         val workers = if (lead) members(task.id) else emptyList()
         val hard = limits.await()?.optInt("workerHardLimit", 8)?.takeIf { it >= 0 } ?: 8
-        val state = TeamState(lead, workers, roles.await(), workers.size < hard,
-            if (workers.size >= hard) "团队人数已达电脑设置的上限" else null)
-        Snapshot(state, hard, caps.opt("supportsOrcaWorkerAgentDevice") == true)
+        val raw = roles.await()
+        val entries = raw?.teamRoles()
+        val names = entries?.keys?.toList() ?: (builtInRoles + raw?.optJSONArray("roles")?.objects()
+            ?.take(32)?.mapNotNull { it.string("role")?.trim()?.takeIf(::validTeamRole) }?.toList().orEmpty()).distinct()
+        val localChoice = caps.opt("supportsOrcaWorkerAgentDevice") == true
+        val companion = placement.await()
+        val state = TeamState(lead, workers, names, workers.size < hard,
+            if (workers.size >= hard) tr(R.string.task_team_limit) else null,
+            rolesEditable = entries != null, roleTasks = entries.orEmpty().filterValues { it.isNotBlank() },
+            canAddBuddy = localChoice && companion?.opt("version") == 1 && companion.opt("workerBridge") == true &&
+                companion.opt("companionWorker") == true)
+        Snapshot(state, hard, localChoice)
     }
 
-    suspend fun load(task: Task): TeamState? = lock.withLock { inspect(task)?.state }
+    private fun remember(task: Task, state: TeamState): TeamState {
+        displayedRoles = if (state.rolesEditable) task.id to state.roles.associateWith { state.roleTasks[it].orEmpty() } else null
+        return state
+    }
 
-    suspend fun enable(task: Task, role: String, initialTask: String): TeamState =
-        add(task, role, initialTask, enable = true)
+    suspend fun load(task: Task): TeamState? = lock.withLock {
+        displayedRoles = null
+        inspect(task)?.state?.let { remember(task, it) }
+    }
 
-    suspend fun create(task: Task, role: String, initialTask: String): TeamState =
-        add(task, role, initialTask, enable = false)
+    suspend fun saveRole(task: Task, role: String, initialTask: String): TeamState =
+        editRole(task, role, initialTask)
 
-    private fun validRole(role: String) = role.length in 1..32 && role.none { it.isISOControl() }
+    suspend fun removeRole(task: Task, role: String): TeamState = editRole(task, role, null)
+
+    private suspend fun editRole(task: Task, role: String, draft: String?): TeamState = lock.withLock {
+        val name = role.trim()
+        if (!validTeamRole(name)) throw TeamIssue(tr(R.string.task_team_role_length))
+        if (draft != null && (draft.length > 2000 || '\u0000' in draft)) throw TeamIssue(tr(R.string.team_role_task_limit))
+        val state = inspect(task)?.state ?: throw TeamIssue(tr(R.string.task_team_unsupported))
+        if (!state.rolesEditable) throw TeamIssue(tr(R.string.team_roles_unavailable))
+        val current = state.roles.associateWith { state.roleTasks[it].orEmpty() }
+        if (displayedRoles != (task.id to current) || draft == null && name !in current) {
+            throw TeamIssue(tr(R.string.team_roles_changed))
+        }
+        // A thirteenth custom role silently evicts the oldest one on desktop.
+        if (name !in current && name !in builtInRoles && current.keys.count { it !in builtInRoles } >= 12)
+            throw TeamIssue(tr(R.string.team_role_count))
+        val text = draft?.takeIf { it.isNotBlank() }.orEmpty()
+        val mutation = JSONObject().put("kind", if (draft == null) "forget" else "remember").put("role", name)
+        if (text.isNotEmpty()) mutation.put("task", text)
+        // Omit permission, choice and model fields so the desktop preserves existing routing and defaults.
+        val unknown = tr(R.string.team_roles_unconfirmed)
+        displayedRoles = null
+        val result = call("maker:worker-roles:apply", args(mutation), unknown) as? JSONObject
+        if (result?.opt("ok") != true) throw TeamIssue(unknown)
+        val after = optional("maker:worker-roles:get")?.teamRoles() ?: throw TeamIssue(unknown)
+        if (if (draft == null) name in after else after[name] != text) throw TeamIssue(unknown)
+        remember(task, state.copy(roles = after.keys.toList(), roleTasks = after.filterValues { it.isNotBlank() }))
+    }
+
+    private suspend fun eligible(task: Task): Snapshot {
+        val info = inspect(task) ?: throw TeamIssue(tr(R.string.task_team_unsupported))
+        if (!info.state.canCreate) throw TeamIssue(info.state.hint ?: tr(R.string.task_team_member_unavailable))
+        return info
+    }
+
+    private suspend fun roster(state: TeamState): List<Buddy> {
+        if (!state.canAddBuddy) throw TeamIssue(tr(R.string.team_buddy_unsupported))
+        return try {
+            WorkspaceApi(rpc).buddies().filter { buddy -> state.workers.none { it.buddyId == buddy.id } }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw TeamIssue(tr(R.string.task_buddy_list_failed))
+        }
+    }
+
+    suspend fun buddies(task: Task): List<Buddy> = lock.withLock { roster(eligible(task).state) }
+
+    private suspend fun targets(): List<TeamDevice> {
+        if (computerId.isNullOrBlank() || remoteModels == null) return emptyList()
+        val raw = call("maker:orca:execution-devices", JSONArray(), tr(R.string.team_devices_unavailable))
+            as? JSONObject ?: throw TeamIssue(tr(R.string.team_devices_unavailable))
+        return raw.teamDevices(computerId)
+    }
+
+    suspend fun devices(task: Task): List<TeamDevice> = lock.withLock {
+        eligible(task)
+        targets()
+    }
+
+    private suspend fun choices(device: TeamDevice?): List<TeamModel> {
+        if (device == null) return readTeamModelsForDevice(rpc, computerId.orEmpty())
+        if (!device.supported || remoteModels == null || device !in targets()) throw TeamIssue(tr(R.string.team_target_changed))
+        return try {
+            remoteModels.invoke(device.id).filter { it.deviceId == device.id }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw TeamIssue(tr(R.string.team_models_unavailable))
+        }
+    }
+
+    suspend fun models(task: Task, device: TeamDevice? = null): List<TeamModel> = lock.withLock {
+        eligible(task)
+        choices(device)
+    }
+
+    suspend fun enable(task: Task, role: String, initialTask: String, device: TeamDevice? = null,
+        model: TeamModel? = null, buddy: Buddy? = null): TeamState =
+        add(task, role, initialTask, true, device, model, buddy)
+
+    suspend fun create(task: Task, role: String, initialTask: String, device: TeamDevice? = null,
+        model: TeamModel? = null, buddy: Buddy? = null): TeamState =
+        add(task, role, initialTask, false, device, model, buddy)
 
     private fun label(role: String, workers: List<TeamWorker>): String {
         val base = role.lowercase().replace(Regex("[^a-z0-9_-]+"), "-").trim('-').take(24).ifEmpty { "worker" }
         val used = workers.map { it.label.lowercase() }.toSet()
         if (base !in used) return base
-        val index = (2..999).firstOrNull { "$base-$it" !in used } ?: throw TeamIssue("请换一个角色名")
+        val index = (2..999).firstOrNull { "$base-$it" !in used } ?: throw TeamIssue(tr(R.string.task_team_role_in_use))
         return "$base-$index"
     }
 
-    private suspend fun add(task: Task, role: String, initialTask: String, enable: Boolean): TeamState = lock.withLock {
+    private suspend fun add(task: Task, role: String, initialTask: String, enable: Boolean,
+        device: TeamDevice?, model: TeamModel?, buddy: Buddy?): TeamState = lock.withLock {
         val name = role.trim()
-        if (!validRole(name)) throw TeamIssue("角色名应为 1 至 32 个字符")
-        val snapshot = inspect(task) ?: throw TeamIssue("当前任务暂不支持协同模式")
+        if (!validTeamRole(name)) throw TeamIssue(tr(R.string.task_team_role_length))
+        if (buddy != null && (model != null || device != null)) throw TeamIssue(tr(R.string.team_buddy_local_only))
+        if (device != null && model == null) throw TeamIssue(tr(R.string.team_device_needs_model))
+        if (model != null && model !in choices(device)) throw TeamIssue(tr(R.string.team_model_changed))
+        val snapshot = eligible(task)
         val state = snapshot.state
-        if (state.enabled == enable) throw TeamIssue("协同状态已变化，请刷新成员列表")
-        if (!state.canCreate) throw TeamIssue(state.hint ?: "暂时无法新增成员")
+        if (state.enabled == enable) throw TeamIssue(tr(R.string.task_team_changed))
+        if (buddy != null && roster(state).none {
+                it.id == buddy.id && it.sessionId == buddy.sessionId && it.name == buddy.name
+            }) throw TeamIssue(tr(R.string.team_buddy_changed))
+        if (device != null && device !in targets()) throw TeamIssue(tr(R.string.team_target_changed))
         val label = label(name, state.workers)
         val text = initialTask.trim()
         val input = JSONObject().put("role", name).put("label", label).put("workerPermissionMode", "auto")
-        // Let the host resolve its default model. Never pass a remote directory or execution device.
-        if (snapshot.localChoice) input.put("agentDeviceId", JSONObject.NULL)
-        if (text.isNotBlank()) input.put(if (enable) "delegateTask" else "initialTask", text)
-        val unknown = "未能确认成员是否已创建，请先刷新成员列表，避免重复创建"
+        val agent = model?.agent ?: task.agent
+        if (snapshot.localChoice && (device == null || device.supportsAgentDevice)) input.put("agentDeviceId", JSONObject.NULL)
+        if (device != null) input.put("executionDeviceId", device.id)
+        if (model != null) input.put("model", model.model).put("providerId", model.providerId)
+        if (buddy != null) input.put("botId", buddy.id)
+        // Never hand a task to an unverified companion, execution device, provider or model.
+        val explicit = model != null || buddy != null
+        if (!explicit && text.isNotBlank()) input.put(if (enable) "delegateTask" else "initialTask", text)
+        val unknown = tr(R.string.task_team_creation_unconfirmed)
         val reply = (if (enable) {
-            call("maker:session:enable-orca", args(task.id, input.put("workerAgent", task.agent)), unknown)
+            call("maker:session:enable-orca", args(task.id, input.put("workerAgent", agent)), unknown)
         } else {
-            input.put("leadSessionId", task.id).put("agent", task.agent)
+            input.put("leadSessionId", task.id).put("agent", agent)
             call("maker:worker:create", args(input), unknown)
         }) as? JSONObject ?: throw TeamIssue(unknown)
         val workerId = reply.string("workerId") ?: throw TeamIssue(unknown)
@@ -177,22 +305,65 @@ class TeamApi(private val rpc: TaskRpc) {
         if (reply.opt("ok") == false || (enable && reply.string("teamId") == null) ||
             (!enable && reply.opt("ok") != true) || reply.string("workerPermissionMode")?.let { it != "auto" } == true ||
             state.workers.any { it.id == workerId || it.sessionId == sessionId }) throw TeamIssue(unknown)
-        val updated = try {
+        var updated = try {
             members(task.id)
         } catch (_: TeamIssue) {
             throw TeamIssue(unknown)
         }
-        if (updated.none { it.id == workerId && it.sessionId == sessionId && it.label == label && it.role == name }) {
-            throw TeamIssue(unknown)
+        var created = updated.singleOrNull { it.id == workerId && it.sessionId == sessionId &&
+            it.label == label && it.role == name } ?: throw TeamIssue(unknown)
+        if (created.deviceId != device?.id || created.buddyId != buddy?.id ||
+            device != null && created.remoteSession == null || explicit && created.remoteAgent)
+            throw TeamIssue(tr(R.string.team_identity_unconfirmed))
+        if (device != null && model != null) {
+            updated = confirmRemoteModel(task, created, model, updated)
+            created = updated.single { it.id == workerId }
         }
-        val accepted = reply.opt("dispatched") == true ||
-            reply.optJSONObject("dispatchOutcome")?.string("wakeKind") == "queued"
+        if (model != null && (created.agent != agent || created.model != model.model || created.providerId != model.providerId))
+            throw TeamIssue(tr(R.string.team_identity_unconfirmed))
+        val accepted = if (explicit && text.isNotBlank()) {
+            try {
+                assign(task, created, text, device)
+                true
+            } catch (_: TeamIssue) {
+                false
+            }
+        } else reply.opt("dispatched") == true || reply.optJSONObject("dispatchOutcome")?.string("wakeKind") == "queued"
         val full = updated.size >= snapshot.hardLimit
-        state.copy(enabled = true, workers = updated, canCreate = !full, hint = when {
-            text.isNotBlank() && !accepted -> "成员已创建，首次派发未确认，请先查看成员任务"
-            full -> "团队人数已达电脑设置的上限"
+        remember(task, state.copy(enabled = true, workers = updated, canCreate = !full, hint = when {
+            text.isNotBlank() && !accepted -> tr(R.string.task_team_initial_unconfirmed)
+            full -> tr(R.string.task_team_limit)
             else -> null
-        })
+        }))
+    }
+
+    // The Lead's proxy initially lacks the actual provider. Its idle Worker poll runs every 15 s.
+    // Wait only for missing fields, never retry creation or dispatch, and keep the original binding.
+    private suspend fun confirmRemoteModel(
+        task: Task, original: TeamWorker, chosen: TeamModel, initial: List<TeamWorker>
+    ): List<TeamWorker> {
+        fun confirmed(rows: List<TeamWorker>): Boolean {
+            val current = rows.singleOrNull { it.id == original.id }
+                ?: throw TeamIssue(tr(R.string.team_identity_unconfirmed))
+            if (current.sessionId != original.sessionId || current.deviceId != original.deviceId ||
+                current.remoteSession != original.remoteSession || current.buddyId != original.buddyId ||
+                current.label != original.label || current.role != original.role || current.remoteAgent ||
+                current.agent.isNotEmpty() && current.agent != chosen.agent ||
+                current.model != null && current.model != chosen.model ||
+                current.providerId != null && current.providerId != chosen.providerId)
+                throw TeamIssue(tr(R.string.team_identity_unconfirmed))
+            return current.modelReported && current.agent.isNotEmpty() && current.model != null && current.providerId != null
+        }
+        if (confirmed(initial)) return initial
+        val result = withTimeoutOrNull(22_000L) {
+            for (wait in listOf(1_000L, 2_000L, 3_000L, 4_000L, 3_000L, 3_000L, 3_000L)) {
+                delay(wait)
+                val latest = members(task.id)
+                if (confirmed(latest)) return@withTimeoutOrNull latest
+            }
+            null
+        }
+        return result ?: throw TeamIssue(tr(R.string.team_remote_pending))
     }
 
     // The host deduplicates UI assignments by lead, worker session and this history timestamp.
@@ -207,19 +378,29 @@ class TeamApi(private val rpc: TaskRpc) {
     }
 
     suspend fun dispatch(task: Task, worker: TeamWorker, text: String): Unit = lock.withLock {
+        assign(task, worker, text, null)
+    }
+
+    private suspend fun assign(task: Task, worker: TeamWorker, text: String, device: TeamDevice?) {
         val message = text.trim()
-        if (message.isEmpty()) throw TeamIssue("请填写派发内容")
+        if (message.isEmpty()) throw TeamIssue(tr(R.string.task_team_message_required))
         val row = session(task)
-        if (row == null || row.string("orcaRole") != "lead") throw TeamIssue("请先开启协同模式")
+        if (row == null || row.string("orcaRole") != "lead") throw TeamIssue(tr(R.string.task_team_enable_first))
         val target = members(task.id).singleOrNull { it.id == worker.id && it.sessionId == worker.sessionId }
-        if (target == null || !target.canDispatch || !worker.canDispatch || target.role != worker.role ||
-            target.label != worker.label) throw TeamIssue("成员已变化或不可用，请刷新后重试")
+        if (target == null || target.buddyId != worker.buddyId || target.role != worker.role ||
+            target.label != worker.label || target.deviceId != worker.deviceId || target.deviceId != device?.id ||
+            target.agent != worker.agent || target.providerId != worker.providerId || target.model != worker.model ||
+            target.remoteAgent || target.remoteSession != worker.remoteSession ||
+            device == null && (!target.canDispatch || !worker.canDispatch) ||
+            device != null && (!target.modelReported || target.remoteSession == null || device !in targets())) {
+            throw TeamIssue(tr(R.string.task_team_target_changed))
+        }
         val previous = uncertain?.takeIf {
             it.lead == task.id && it.worker == target.sessionId && it.text == message
         }
         val attempt = previous ?: Attempt(task.id, target.sessionId, message, snapshot(row))
         uncertain = attempt
-        val unknown = "电脑未确认派发，请查看成员任务，避免重复发送"
+        val unknown = tr(R.string.task_team_dispatch_unconfirmed)
         val receipt = call("maker:worker:dispatch-ui-assignment",
             args(task.id, target.sessionId, message, attempt.snapshot, false), unknown) as? JSONObject
             ?: throw TeamIssue(unknown)

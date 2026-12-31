@@ -1,0 +1,16 @@
+<resources>
+    <string name="create_permission">任务权限</string>
+    <string name="create_default_permission">新任务默认权限</string>
+    <string name="create_follow">沿用上次</string>
+    <string name="create_auto">自动审批</string>
+    <string name="create_ask">请求审批</string>
+    <string name="create_edits">自动接受编辑</string>
+    <string name="create_plan">计划模式</string>
+    <string name="create_full">完全访问</string>
+    <string name="create_full_warning">完全访问允许模型在电脑上直接执行命令并修改文件，无需逐次审批。</string>
+    <string name="create_full_default_warning">之后的新任务会优先使用完全访问。模型可以直接执行命令并修改文件，无需逐次审批。</string>
+    <string name="create_full_allow">允许完全访问</string>
+    <string name="create_model">供应商与模型</string>
+    <string name="create_reselect">原模型或权限已不可用，请重新选择</string>
+    <string name="create_rewind_draft">已回退，修改的消息保留在草稿中</string>
+</resources>

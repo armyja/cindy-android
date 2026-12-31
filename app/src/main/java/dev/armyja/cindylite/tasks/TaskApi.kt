@@ -1,5 +1,8 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
+import dev.armyja.cindylite.uiLanguageTag
 import dev.armyja.cindylite.net.LinkError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -33,7 +36,7 @@ class TaskApi(private val rpc: TaskRpc) {
             .put("capabilities", JSONArray(capabilities))
         val result = rpc.invoke("device-link:subscribe", args(request))
         if (result is JSONObject && !result.optBoolean("ok", true)) {
-            throw IOException("电脑拒绝了实时更新请求")
+            throw IOException(tr(R.string.task_updates_rejected))
         }
     }
 
@@ -48,7 +51,7 @@ class TaskApi(private val rpc: TaskRpc) {
         val options = JSONObject().put("taskPage", true).put("fresh", true).put("includePinned", true)
         val result = rpc.invoke("local-db:sessions:list", args(80, "active", options))
         val rows = result as? JSONArray ?: (result as? JSONObject)?.optJSONArray("sessions")
-            ?: throw IOException("无法读取电脑返回的任务列表")
+            ?: throw IOException(tr(R.string.task_list_unreadable))
         rows.objects()
             .filter { it.isTaskSource() }
             .map { it.task() }
@@ -75,14 +78,14 @@ class TaskApi(private val rpc: TaskRpc) {
 
     suspend fun projects(): List<String> {
         val rows = rpc.invoke("local-db:recent-workdirs:list", JSONArray()) as? JSONArray
-            ?: throw IOException("无法读取电脑上的最近项目")
+            ?: throw IOException(tr(R.string.task_recent_projects_unreadable))
         return rows.objects().filter { it.optBoolean("exists", true) }
             .mapNotNull { it.string("path") }.distinct().toList()
     }
 
     private suspend fun session(id: String): JSONObject {
         val row = rpc.invoke("local-db:sessions:get", args(id)) as? JSONObject
-        if (row == null || row.string("id") != id) throw IOException("电脑上找不到该任务")
+        if (row == null || row.string("id") != id) throw IOException(tr(R.string.task_not_found))
         return row
     }
 
@@ -93,7 +96,7 @@ class TaskApi(private val rpc: TaskRpc) {
         val row = session(sessionId)
         if (!row.isTaskSource()) return null
         if (row.string("source") == null || row.string("status") == null)
-            throw IOException("无法确认会话是否为可见任务")
+            throw IOException(tr(R.string.task_visibility_unknown))
         return row.task()
     }
 
@@ -112,7 +115,7 @@ class TaskApi(private val rpc: TaskRpc) {
                 val opts = JSONObject().put("limit", limit).put("before", cursor)
                 val rows = try {
                     rpc.invoke("local-db:messages:list", args(sessionId, opts)) as? JSONArray
-                        ?: throw IOException("无法读取电脑返回的对话")
+                        ?: throw IOException(tr(R.string.task_conversation_unreadable))
                 } catch (e: LinkError) {
                     if (limit <= 1 || e.code != "PAYLOAD_TOO_LARGE") throw e
                     limit /= 2
@@ -141,6 +144,32 @@ class TaskApi(private val rpc: TaskRpc) {
     suspend fun toolDetails(sessionId: String, call: ToolCall): ToolCall =
         rpc.readToolDetails(sessionId, call)
 
+    private val revisions = MessageRevisions(rpc)
+
+    internal suspend fun forkMessage(task: Task, message: Message): Task =
+        revisions.fork(task, message) { checkRevisionSource(task, editing = false) }
+
+    internal suspend fun rewindMessage(task: Task, message: Message): Task =
+        revisions.rewind(task, message) { checkRevisionSource(task, editing = true) }
+
+    private suspend fun checkRevisionSource(task: Task, editing: Boolean) {
+        val row = session(task.id)
+        if (!row.isTaskSource() || row.string("status") != "active" || row.string("source") == null ||
+            row.string("remoteHostId") != null || row.string("agentDeviceId") != null) {
+            throw MessageActionIssue(R.string.selection_task_changed)
+        }
+        val current = row.task()
+        if (current.clearedAt != task.clearedAt || current.agent != task.agent ||
+            current.providerId != task.providerId || current.model != task.model) {
+            throw MessageActionIssue(R.string.selection_task_changed)
+        }
+        if (editing) {
+            if (current.running || current.needsInput) throw MessageActionIssue(R.string.selection_task_busy)
+            if (current.model.isBlank()) throw MessageActionIssue(R.string.selection_task_changed)
+            followUpKind(row)
+        }
+    }
+
     /** The desktop owns the session model, permission mode and resume key. Re-read them at
      * send time so switching an engine on another device does not revert it here. */
     suspend fun send(
@@ -152,11 +181,11 @@ class TaskApi(private val rpc: TaskRpc) {
         onQueue: ((QueueSnapshot) -> Unit)? = null
     ) {
         val files = attachments.toList()
-        require((text.isNotBlank() || files.isNotEmpty()) && clientId.isNotBlank()) { "消息不能为空" }
+        require((text.isNotBlank() || files.isNotEmpty()) && clientId.isNotBlank()) { tr(R.string.task_empty_message) }
         validateAttachments(files)
         val row = session(sessionId)
         if (row.string("status")?.let { it != "active" } == true) {
-            throw IOException("此任务已归档或删除，无法发送消息")
+            throw IOException(tr(R.string.task_archived_or_deleted))
         }
         val now = System.currentTimeMillis()
         val item = input(row, text.trim(), clientId, now, followUpKind(row))
@@ -168,10 +197,10 @@ class TaskApi(private val rpc: TaskRpc) {
         }
         suspend fun enqueue() = rpc.invoke("maker:input:enqueue", args(sessionId, item, opts))
         val result = if (files.isEmpty()) enqueue() else rpc.enqueueAttachments(files, item) { enqueue() }
-        val receipt = result as? JSONObject ?: throw IOException("未收到发送回执，请刷新任务查看")
+        val receipt = result as? JSONObject ?: throw IOException(tr(R.string.task_send_no_receipt))
         if (receipt.string("sessionId")?.let { it != sessionId } == true ||
             !receipt.optBoolean("accepted", true)
-        ) throw IOException("电脑未确认接收消息，请刷新任务查看")
+        ) throw IOException(tr(R.string.task_send_unconfirmed))
         // Some hosts acknowledge the send without a projection. A missing projection
         // must never turn a successful send into a retry.
         if (onQueue != null && receipt.has("pendingQueue")) {
@@ -197,7 +226,7 @@ class TaskApi(private val rpc: TaskRpc) {
         agent: String = "codex"
     ): Task {
         val prompt = text.trim()
-        require(prompt.isNotEmpty()) { "请输入任务内容" }
+        require(prompt.isNotEmpty()) { tr(R.string.task_prompt_required) }
         val kind = engine(template?.agent ?: agent)
         val profile = if (template == null) {
             rpc.invoke("maker:get-new-maker-defaults", args(kind)) as? JSONObject
@@ -206,7 +235,26 @@ class TaskApi(private val rpc: TaskRpc) {
                 .put("providerId", template.providerId)
         }
         val model = profile?.string("model")
-            ?: throw IOException("请先在电脑上的 Cindy 中为该引擎选择模型")
+            ?: throw IOException(tr(R.string.task_choose_model_first))
+        return submitCreation(prompt, workingDir, kind, model, profile.string("providerId"),
+            profile.string("effort"), "auto")
+    }
+
+    internal suspend fun create(
+        text: String, workingDir: String?, option: NewTaskOption, effort: String, permission: String
+    ): Task {
+        val prompt = text.trim()
+        require(prompt.isNotEmpty()) { tr(R.string.task_prompt_required) }
+        val route = option.model
+        validateNewTaskOption(rpc, option, effort, permission)
+        return submitCreation(prompt, workingDir, route.agent, route.model, route.providerId,
+            effort.takeIf { it.isNotEmpty() || route.agent == "acp" }, permission)
+    }
+
+    private suspend fun submitCreation(
+        prompt: String, workingDir: String?, kind: String, model: String, provider: String?,
+        effort: String?, permission: String
+    ): Task {
         val sessionId = uuid()
         val now = System.currentTimeMillis()
         val folder = workingDir?.trim()?.takeIf { it.isNotEmpty() }
@@ -214,17 +262,18 @@ class TaskApi(private val rpc: TaskRpc) {
             .put("id", sessionId)
             .put("agentKind", kind)
             .put("model", model)
-            .put("providerId", profile.string("providerId"))
-            .put("effort", profile.string("effort"))
-            .put("permissionMode", "auto")
+            .put("providerId", provider)
+            .put("effort", effort)
+            .put("permissionMode", permission)
             .put("fastMode", false)
             .put("workingDir", folder)
             .put("workspaceKind", if (folder == null) "dialogue" else "project")
-        request.put("firstMessage", input(request, prompt, uuid(), now))
+        val queueKind = if (kind == "acp") "claude-code" else engine(kind)
+        request.put("firstMessage", input(request, prompt, uuid(), now, queueKind))
         request.put("enqueueOpts", JSONObject().put("sendAtMs", now))
         val result = rpc.invoke("maker:session:create-and-enqueue", args(request)) as? JSONObject
         if (result?.string("sessionId") != sessionId || result.string("status") != "accepted") {
-            throw IOException("电脑未确认创建任务，请刷新任务列表查看")
+            throw IOException(tr(R.string.task_creation_unconfirmed))
         }
         val created = result.optJSONObject("session")?.takeIf { it.string("id") == sessionId }
         return (created ?: request).task().copy(
@@ -239,24 +288,24 @@ class TaskApi(private val rpc: TaskRpc) {
     private fun engine(kind: String?): String = when (kind) {
         "cc", "claude-code" -> "claude-code"
         "codex", "pi" -> kind
-        else -> throw IOException("此引擎暂不支持，请在官方客户端操作")
+        else -> throw IOException(tr(R.string.task_engine_unsupported))
     }
 
     private fun followUpKind(row: JSONObject): String {
         val kind = row.string("agentKind")
         if (kind != "acp") return engine(kind)
         if (!row.isTaskSource() || row.string("orcaRole") == "worker" || !row.isNull("orcaRemoteLead")) {
-            throw IOException("请从原会话或协同任务向此成员发送消息")
+            throw IOException(tr(R.string.task_worker_message_source))
         }
         val movesToPeer = listOf("agentSwitchIntent", "pluginEngineSwitchIntent").any { key ->
             val intent = row.optJSONObject(key) ?: return@any false
             intent.string("agentDeviceId") != null || intent.string("targetAgentDeviceId") != null
         }
         if (row.string("agentDeviceId") != null || row.string("remoteHostId") != null || movesToPeer) {
-            throw IOException("仅支持在当前电脑执行的插件任务，请在原执行电脑上继续")
+            throw IOException(tr(R.string.task_plugin_host_mismatch))
         }
         if (!isPluginProvider(row.string("providerId"))) {
-            throw IOException("无法确认此任务的插件引擎，请在电脑端检查")
+            throw IOException(tr(R.string.task_plugin_engine_unknown))
         }
         // Follow the mobile user-input protocol. The desktop resolves the actual ACP
         // engine from this session's database row. The explicit ACP enqueue type is
@@ -281,7 +330,7 @@ class TaskApi(private val rpc: TaskRpc) {
         queueKind: String = engine(row.string("agentKind"))
     ): JSONObject {
         val dir = row.string("workingDir").orEmpty()
-        val model = row.string("model") ?: throw IOException("该任务尚未设置模型")
+        val model = row.string("model") ?: throw IOException(tr(R.string.task_model_not_set))
         val effort = row.string("effort").orEmpty()
         val permission = row.string("permissionMode") ?: "ask"
         val speed = if (row.optBoolean("fastMode") && row.string("fastModeTier") == "ultrafast" ||
@@ -300,7 +349,7 @@ class TaskApi(private val rpc: TaskRpc) {
             .put("content", text).put("isStreaming", false)
             .put("createdAt", Instant.ofEpochMilli(now).toString())
         return JSONObject()
-            .put("clientId", clientId).put("text", text).put("uiLanguage", "zh-CN")
+            .put("clientId", clientId).put("text", text).put("uiLanguage", uiLanguageTag())
             .put("persistedContent", persisted.toString()).put("chatMessage", chat)
             .put("workingDir", dir).put("model", model).put("effort", effort)
             .put("permissionMode", permission).put("createOpts", createOpts)

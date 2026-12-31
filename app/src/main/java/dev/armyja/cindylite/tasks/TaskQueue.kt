@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -12,11 +14,25 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
 
+enum class QueueStatus(@androidx.annotation.StringRes val label: Int) {
+    SENDING(R.string.lite_sending),
+    AUTOMATIC(R.string.lite_automatic),
+    DESKTOP_ONLY(R.string.lite_desktop_only),
+    REFERENCE(R.string.lite_has_refs),
+    EDITING(R.string.lite_editing),
+    BLOCKED(R.string.lite_awaiting_desktop),
+    ACCOUNT(R.string.lite_awaiting_account),
+    HELD(R.string.lite_held),
+    PAUSED(R.string.lite_paused),
+    STEER_UNSUPPORTED(R.string.lite_no_steer),
+    PENDING(R.string.lite_queued)
+}
+
 data class QueuedInput(
     val sessionId: String,
     val clientId: String,
     val text: String,
-    val status: String,
+    val status: QueueStatus,
     val hasAttachments: Boolean,
     val canSteer: Boolean,
     val canCancel: Boolean,
@@ -60,7 +76,7 @@ class TaskQueue(private val rpc: TaskRpc) {
     }
 
     private suspend fun <T> write(block: suspend () -> T): T = withContext(Dispatchers.Default) {
-        if (!writing.tryLock()) throw IOException("正在更新排队消息，请稍候")
+        if (!writing.tryLock()) throw IOException(tr(R.string.lite_queue_busy))
         try { block() } finally { writing.unlock() }
     }
 
@@ -76,7 +92,7 @@ class TaskQueue(private val rpc: TaskRpc) {
         val options = before.options().put("removeFromQueue", true).put("touchUserSend", true)
         val args = JSONArray().put(sessionId).put(row).put(options)
         if (rpc.invoke("maker:input:steer", args) != true) {
-            throw IOException("电脑未确认插话，请刷新队列查看")
+            throw IOException(tr(R.string.lite_steer_unknown))
         }
     }
 
@@ -93,7 +109,7 @@ class TaskQueue(private val rpc: TaskRpc) {
         // A dispatch can win the race. Disappearance from pendingQueue alone proves nothing.
         if (item.clientId !in after.withdrawn || item.clientId in after.rows ||
             item.clientId in after.inFlight || after.data.opt("inputDeliveryCancelled") == false) {
-            throw IOException("消息可能已发出，电脑未确认撤回，请刷新查看")
+            throw IOException(tr(R.string.lite_cancel_unknown))
         }
         QueueWithdrawal(after.snapshot, current.text)
     }
@@ -122,7 +138,7 @@ class TaskQueue(private val rpc: TaskRpc) {
             if (locked.data.string("editLockId") != holder) changed()
             locked.checkHeld()
             val text = replacement()?.trim() ?: return@write null
-            if (text.isEmpty()) throw IOException("排队消息不能为空")
+            if (text.isEmpty()) throw IOException(tr(R.string.lite_queue_empty))
             if (text == item.text) return@write null
             val fresh = projection(sessionId)
             fresh.checkHeld()
@@ -132,7 +148,7 @@ class TaskQueue(private val rpc: TaskRpc) {
             val saved = updated.snapshot.entries.singleOrNull { it.clientId == id }
             if (saved?.text != text || saved.hasAttachments != item.hasAttachments ||
                 updated.rows[id]?.optJSONArray("files")?.toString() != fresh.rows[id]?.optJSONArray("files")?.toString()) {
-                throw IOException("电脑未确认编辑结果，请刷新队列查看")
+                throw IOException(tr(R.string.lite_edit_unknown))
             }
             text
         } finally {
@@ -140,7 +156,7 @@ class TaskQueue(private val rpc: TaskRpc) {
             // or a second controller changed the content. Never retry the text mutation.
             withContext(NonCancellable) {
                 withTimeoutOrNull(5_000) { lock(false) }
-                    ?: throw IOException("未确认结束编辑，请在电脑端查看队列")
+                    ?: throw IOException(tr(R.string.lite_unlock_unknown))
             }
         }
     }
@@ -151,13 +167,13 @@ class TaskQueue(private val rpc: TaskRpc) {
         val options = before.options().put("resumeExecution", true)
         val after = before.confirm(rpc.invoke("maker:input:resume", JSONArray().put(sessionId).put(options)))
         if (after.snapshot.paused || after.data.opt("queuePaused") != false) {
-            throw IOException("电脑未确认继续发送，请刷新队列查看")
+            throw IOException(tr(R.string.lite_resume_unknown))
         }
     }
 }
 
-private fun invalidQueue(): Nothing = throw IOException("电脑返回的排队消息无效")
-private fun changed(): Nothing = throw IOException("排队消息已变化，请刷新后再操作")
+private fun invalidQueue(): Nothing = throw IOException(tr(R.string.lite_queue_invalid))
+private fun changed(): Nothing = throw IOException(tr(R.string.lite_queue_changed))
 
 // Keep full wire data only for the duration of one operation, never in the visible queue.
 private class Projection(
@@ -258,17 +274,17 @@ private fun decode(sessionId: String, data: Any?): Projection {
             chat.opt("content") is String &&
             row.optJSONObject("createOpts") != null && row.opt("model") is String && row.opt("workingDir") is String
         val status = when {
-            sending -> "正在发送"
-            automatic -> "自动消息"
-            !hasContent -> "请在电脑上查看"
-            reference -> "含引用，请在电脑上操作"
-            id in editing -> "正在编辑"
-            blocked -> "等待电脑处理"
-            waiting -> "等待远程账号"
-            held -> "单条暂停"
-            paused -> "已暂停"
-            data.optBoolean("steerUnsupported") -> "当前引擎不支持插话"
-            else -> "排队中"
+            sending -> QueueStatus.SENDING
+            automatic -> QueueStatus.AUTOMATIC
+            !hasContent -> QueueStatus.DESKTOP_ONLY
+            reference -> QueueStatus.REFERENCE
+            id in editing -> QueueStatus.EDITING
+            blocked -> QueueStatus.BLOCKED
+            waiting -> QueueStatus.ACCOUNT
+            held -> QueueStatus.HELD
+            paused -> QueueStatus.PAUSED
+            data.optBoolean("steerUnsupported") -> QueueStatus.STEER_UNSUPPORTED
+            else -> QueueStatus.PENDING
         }
         // A client ID survives edits. Reject a stale confirmation even when only attachments changed.
         val stamp = MessageDigest.getInstance("SHA-256").digest(

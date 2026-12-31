@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.im
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -25,7 +27,8 @@ data class ChatLine(
     val createdAt: Long,
     val mine: Boolean,
     // The media endpoint confirms the MIME type. Captions alone are not authoritative.
-    val imageIds: List<String> = emptyList()
+    val imageIds: List<String> = emptyList(),
+    val mediaLabels: Map<String, String> = emptyMap()
 )
 
 /** Messages are oldest first. The opaque decimal cursor may exceed Long.MAX_VALUE. */
@@ -47,7 +50,7 @@ private fun JSONObject.time(key: String): Long? {
 }
 
 internal fun JSONObject.group(id: String) = ChatGroup(
-    id, field("name")?.trim() ?: "未命名群聊",
+    id, field("name")?.trim() ?: tr(R.string.lite_untitled_group),
     time("updated_at") ?: time("created_at") ?: 0L,
     optBoolean("archived") || field("dissolved_at") != null,
     field("description") ?: field("topic").orEmpty(), opt("chat_mode") == "topic"
@@ -76,6 +79,10 @@ internal fun JSONObject.checkRoom(roomId: String) {
     }
 }
 
+// The standard clients put a filename in caption, with actual message text
+// in a separate block. Some senders use this field for a description instead.
+private val filenameSuffix = Regex("""\.[a-zA-Z][a-zA-Z0-9]{0,11}$""")
+
 internal fun JSONObject.chatLine(self: String, roomId: String): ChatLine? {
     if (optBoolean("deleted") || !isNull("threadRootId") || opt("origin") == "system") return null
     checkRoom(roomId)
@@ -84,7 +91,8 @@ internal fun JSONObject.chatLine(self: String, roomId: String): ChatLine? {
     val kind = author.field("kind") ?: invalidResponse()
     val blocks = optJSONArray("content") ?: invalidResponse()
     val parts = ArrayList<String>()
-    val media = linkedSetOf<String>()
+    val media = linkedMapOf<String, String>()
+    val descriptions = linkedSetOf<String>()
     field("title")?.let { parts.add(it) }
     for (index in 0 until blocks.length()) {
         val block = blocks.optJSONObject(index) ?: invalidResponse()
@@ -92,8 +100,14 @@ internal fun JSONObject.chatLine(self: String, roomId: String): ChatLine? {
             "text" -> block.field("text")
             "media" -> {
                 block.checkRoom(roomId)
-                block.field("mediaId")?.takeIf(chatUuid::matches)?.let { media.add(it) }
-                "［附件 · " + (block.field("caption") ?: "文件") + "］"
+                val id = block.field("mediaId")?.takeIf(chatUuid::matches)
+                val caption = block.field("caption")?.trim()
+                val label = caption ?: tr(R.string.lite_file)
+                if (id == null) tr(R.string.lite_attachment_named, label) else {
+                    media.putIfAbsent(id, label)
+                    if (caption != null && !filenameSuffix.containsMatchIn(caption)) descriptions.add(caption)
+                    null
+                }
             }
             "card" -> when (block.opt("namespace")) {
                 "cindy.work-record", "cindy.quote", "cindy.local-history" -> null
@@ -101,19 +115,20 @@ internal fun JSONObject.chatLine(self: String, roomId: String): ChatLine? {
                     val notice = block.optJSONObject("data")
                     if (notice == null || notice.opt("requesterId") != self ||
                         notice.opt("reason") == "unbound") return null
-                    block.field("fallback") ?: "群助手暂时不可用"
+                    block.field("fallback") ?: tr(R.string.lite_group_assistant_unavailable)
                 }
-                else -> block.field("fallback") ?: "［请在官方客户端查看卡片］"
+                else -> block.field("fallback") ?: tr(R.string.lite_view_card)
             }
             else -> block.field("fallback")
         }
         if (text != null) parts.add(text)
     }
-    if (parts.isEmpty()) return null
+    descriptions.filterTo(parts) { caption -> parts.none { it.trim() == caption } }
+    if (parts.isEmpty() && media.isEmpty()) return null
     return ChatLine(
         field("id") ?: invalidResponse(), sequence(), authorId,
-        author.field("name") ?: if (kind == "bot") "伙伴" else "群成员",
+        author.field("name") ?: if (kind == "bot") tr(R.string.lite_buddy) else tr(R.string.lite_member),
         kind, parts.joinToString("\n"), time("createdAt") ?: invalidResponse(), authorId == self,
-        media.toList()
+        media.keys.toList(), media
     )
 }

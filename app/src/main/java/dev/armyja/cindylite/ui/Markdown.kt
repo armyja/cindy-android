@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.*
@@ -16,6 +17,8 @@ import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.TaskReference
 import dev.armyja.cindylite.tasks.parseTaskReference
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -23,9 +26,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 internal val LocalTaskJump = staticCompositionLocalOf<(TaskReference) -> Unit> { {} }
 
 internal sealed interface Block {
-    data class Prose(val value: String) : Block
-    data class Code(val value: String, val lang: String) : Block
-    data class Grid(val columns: List<String>, val rows: List<List<String>>, val align: List<TextAlign>) : Block
+    data class Prose(val value: String, val offset: Int = 0) : Block
+    data class Code(val value: String, val lang: String, val offset: Int = 0) : Block
+    data class Grid(val columns: List<String>, val rows: List<List<String>>, val align: List<TextAlign>,
+                    val offset: Int = 0) : Block
 }
 
 private val rule = Regex(":?-+:?")
@@ -92,18 +96,28 @@ internal fun tableBoundary(text: String, start: Int, end: Int): Int {
 internal fun markdownBlocks(text: String, startsInCode: Boolean): List<Block> = buildList {
     val lines = text.lines()
     var index = 0
+    var cursor = 0
+    var blockStart = 0
+    fun takeLine(): String {
+        val line = lines[index++]
+        cursor += line.length
+        if (text.getOrNull(cursor) == '\r') cursor++
+        if (text.getOrNull(cursor) == '\n') cursor++
+        return line
+    }
     var fenced = startsInCode
     var lang = ""
     val buffer = ArrayList<String>()
     fun flush() {
         if (buffer.isEmpty()) return
         val body = buffer.joinToString("\n")
-        if (fenced) add(Block.Code(body, lang))
-        else if (body.isNotBlank()) add(Block.Prose(body.trim('\n')))
+        if (fenced) add(Block.Code(body, lang, blockStart))
+        else if (body.isNotBlank()) add(Block.Prose(body.trim('\n'), blockStart))
         buffer.clear()
     }
     while (index < lines.size) {
-        val line = lines[index++]
+        val lineStart = cursor
+        val line = takeLine()
         if (line.trimStart().startsWith("```")) {
             flush()
             fenced = !fenced
@@ -115,7 +129,7 @@ internal fun markdownBlocks(text: String, startsInCode: Boolean): List<Block> = 
             val names = cells(line)
             if (split.size == names.size && names.isNotEmpty() && split.all(rule::matches)) {
                 flush()
-                index++
+                takeLine()
                 val alignment = split.map {
                     when {
                         it.startsWith(':') && it.endsWith(':') -> TextAlign.Center
@@ -125,12 +139,16 @@ internal fun markdownBlocks(text: String, startsInCode: Boolean): List<Block> = 
                 }
                 val rows = mutableListOf<List<String>>()
                 while (index < lines.size && '|' in lines[index] && !lines[index].trimStart().startsWith("```")) {
-                    val fields = cells(lines[index++])
+                    val fields = cells(takeLine())
                     rows.add(fields.take(names.size))
                 }
-                add(Block.Grid(names, rows, alignment))
+                add(Block.Grid(names, rows, alignment, lineStart))
                 continue
             }
+        }
+        if (buffer.isEmpty()) {
+            if (!fenced && line.isEmpty()) continue
+            blockStart = lineStart
         }
         buffer.add(line)
     }
@@ -143,7 +161,7 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
     val uri = LocalUriHandler.current
     val ctx = LocalContext.current
     val jump = rememberUpdatedState(LocalTaskJump.current)
-    return remember(value, insideCell, colors, uri, ctx, startsInCode) {
+    return remember(value, insideCell, colors, uri, ctx, startsInCode, LocalConfiguration.current.locales) {
         buildAnnotatedString {
             val link = TextLinkStyles(SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline))
             val code = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, background = colors.surfaceContainerHigh)
@@ -166,7 +184,7 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
                                 val target = ref.copy(label = title)
                                 withLink(LinkAnnotation.Clickable(url, link) { jump.value(target) }) {
                                     append(if (ref.messageId == null) "↳ " else "❝ ")
-                                    append(title ?: if (ref.messageId != null) "消息" else "任务 · " + ref.sessionId.take(8))
+                                    append(title ?: if (ref.messageId != null) tr(R.string.chat_message) else tr(R.string.chat_link_task, ref.sessionId.take(8)))
                                 }
                                 if (bare != null) append(bare, url.length, bare.length)
                             }
@@ -177,7 +195,7 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
                             else withLink(LinkAnnotation.Url(url.toString(), link) {
                                 try { uri.openUri(url.toString()) }
                                 catch (_: IllegalArgumentException) {
-                                    Toast.makeText(ctx, "无法打开链接", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(ctx, tr(R.string.chat_link_error), Toast.LENGTH_SHORT).show()
                                 }
                             }) { append(groups[3]!!.value) }
                         }
@@ -244,18 +262,28 @@ internal fun CellMarkdown(value: String, align: TextAlign, header: Boolean) {
 }
 
 @Composable
-internal fun MarkdownBody(source: String, startsInCode: Boolean, error: Boolean) {
+internal fun MarkdownBody(source: String, startsInCode: Boolean, error: Boolean, select: (Int) -> Unit) {
     val blocks = remember(source, startsInCode) { markdownBlocks(source, startsInCode) }
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         for (block in blocks) when (block) {
-            is Block.Prose -> Text(styledText(block.value, false), color = if (error) colors.error else colors.onSurface,
-                fontSize = 15.sp, lineHeight = 22.sp, letterSpacing = 0.sp)
-            is Block.Grid -> MarkdownTable(block.columns, block.rows, block.align)
+            is Block.Prose -> {
+                val hit = remember { MessageHit() }
+                Text(styledText(block.value, false), onTextLayout = hit,
+                    modifier = Modifier.messagePress { select(block.offset + hit.offset(it, block.value)) },
+                    color = if (error) colors.error else colors.onSurface,
+                    fontSize = 15.sp, lineHeight = 22.sp, letterSpacing = 0.sp)
+            }
+            is Block.Grid -> Box(Modifier.messagePress { select(block.offset) }) {
+                MarkdownTable(block.columns, block.rows, block.align)
+            }
             is Block.Code -> Column(Modifier.fillMaxWidth()
                 .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp)).padding(10.dp)) {
+                val hit = remember { MessageHit() }
                 if (block.lang.isNotBlank()) Text(block.lang, color = colors.primary, style = MaterialTheme.typography.labelSmall)
-                Text(block.value, Modifier.horizontalScroll(rememberScrollState()), fontFamily = FontFamily.Monospace,
+                Text(block.value, Modifier.horizontalScroll(rememberScrollState())
+                    .messagePress { select(block.offset + hit.offset(it, block.value)) },
+                    onTextLayout = hit, fontFamily = FontFamily.Monospace,
                     fontSize = 13.sp, lineHeight = 19.sp, color = colors.onSurface)
             }
         }

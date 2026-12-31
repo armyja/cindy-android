@@ -18,12 +18,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.tasks.ToolCall
 import dev.armyja.cindylite.tasks.ToolKind
@@ -40,7 +43,7 @@ internal fun ToolEntry(call: ToolCall, active: Boolean, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val failed = call.result?.failed == true
     val running = active && call.result == null
-    val label = remember(call.name, call.input) { call.label() }
+    val label = remember(call.name, call.input, LocalConfiguration.current.locales) { call.label() }
     val tint = when {
         failed -> colors.error
         running -> colors.primary
@@ -59,14 +62,14 @@ internal fun ToolEntry(call: ToolCall, active: Boolean, open: () -> Unit) {
         ToolKind.PLUGIN -> Icons.Rounded.Extension
         ToolKind.OTHER -> Icons.Rounded.Build
     }
-    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "查看工具详情", onClick = open)
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = tr(R.string.chat_tool_view), onClick = open)
         .heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(icon, null, Modifier.size(16.dp), tint = tint)
         Text(label.title(running), Modifier.weight(1f), fontSize = 13.sp, color = tint,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (failed) Text("执行出错", style = MaterialTheme.typography.labelSmall, color = tint)
-        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "查看工具详情", Modifier.size(17.dp), tint = tint)
+        if (failed) Text(tr(R.string.chat_failed), style = MaterialTheme.typography.labelSmall, color = tint)
+        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, tr(R.string.chat_tool_view), Modifier.size(17.dp), tint = tint)
     }
 }
 
@@ -101,26 +104,27 @@ internal fun ToolDetailSheet(call: ToolCall, vm: LiteModel?, connected: Boolean,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Terminal, "工具详情", tint = colors.primary)
+            Icon(Icons.Rounded.Terminal, tr(R.string.chat_tool_details), tint = colors.primary)
             Spacer(Modifier.width(10.dp))
             Text(call.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (vm != null && connected && !reading && (failed || output == null))
-                IconButton({ attempt++ }) { Icon(Icons.Rounded.Refresh, "重新读取详情") }
-            IconButton(close) { Icon(Icons.Rounded.Close, "关闭工具详情") }
+                IconButton({ attempt++ }) { Icon(Icons.Rounded.Refresh, tr(R.string.chat_tool_refresh)) }
+            IconButton(close) { Icon(Icons.Rounded.Close, tr(R.string.chat_tool_close)) }
         }
-        if (reading || failed) Text(if (failed) "未能补全详情，可重试" else "正在读取工具详情…",
+        if (reading || failed) Text(if (failed) tr(R.string.chat_tool_error) else tr(R.string.chat_tool_loading),
             Modifier.padding(horizontal = 18.dp), style = MaterialTheme.typography.bodySmall,
             color = colors.onSurfaceVariant)
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp)) {
-            section("请求参数", detail.input, inputLines, detail.inputPartial, "未提供参数")
-            section("执行结果", output?.text, outputLines, output?.partial == true,
-                if (output == null) "暂无返回结果" else "没有文本输出", output?.failed == true)
+            section(tr(R.string.chat_tool_input), detail.input, inputLines, detail.inputPartial, tr(R.string.chat_tool_no_input))
+            section(tr(R.string.chat_tool_result), output?.text, outputLines, output?.partial == true,
+                if (output == null) tr(R.string.chat_tool_wait) else tr(R.string.chat_tool_empty), output?.failed == true)
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 private fun LazyListScope.section(
     title: String, raw: String?, lines: List<String>, partial: Boolean, empty: String, failed: Boolean = false
 ) {
@@ -128,10 +132,11 @@ private fun LazyListScope.section(
         val colors = MaterialTheme.colorScheme
         val ctx = LocalContext.current
         Row(Modifier.fillMaxWidth().heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
-            if (failed) Text("  执行出错", color = colors.error, fontSize = 12.sp)
-            if (partial) Text("  仅部分内容", color = colors.onSurfaceVariant, fontSize = 12.sp)
-            Spacer(Modifier.weight(1f))
+            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+                if (failed) Text(tr(R.string.chat_failed), color = colors.error, fontSize = 12.sp)
+                if (partial) Text(tr(R.string.chat_tool_partial), color = colors.onSurfaceVariant, fontSize = 12.sp)
+            }
             if (!raw.isNullOrEmpty()) IconButton({
                 val ok = runCatching {
                     val clip = ClipData.newPlainText(title, raw)
@@ -141,9 +146,9 @@ private fun LazyListScope.section(
                     checkNotNull(ctx.getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
                 }.isSuccess
                 if (!ok || Build.VERSION.SDK_INT < 33) Toast.makeText(ctx,
-                    if (ok) "已复制" else "复制失败", Toast.LENGTH_SHORT).show()
+                    if (ok) tr(R.string.chat_copied) else tr(R.string.chat_tool_copy_error), Toast.LENGTH_SHORT).show()
             }, Modifier.size(40.dp)) {
-                Icon(Icons.Rounded.ContentCopy, "复制$title", Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                Icon(Icons.Rounded.ContentCopy, tr(R.string.chat_tool_copy, title), Modifier.size(16.dp), tint = colors.onSurfaceVariant)
             }
         }
     }

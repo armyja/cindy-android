@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.im
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.TaskAttachment
 import dev.armyja.cindylite.tasks.validateAttachments
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -87,15 +89,41 @@ private val imageTypes = setOf("image/jpeg", "image/png", "image/gif", "image/we
     "image/bmp", "image/avif", "image/heic", "image/heif")
 
 /** Resolve each object through the authenticated conversation, never through message text. */
-suspend fun ChatApi.readImage(roomId: String, mediaId: String): TaskAttachment =
-    readImageVia(roomId, mediaId, imageUploads)
+suspend fun ChatApi.readImage(roomId: String, mediaId: String, thumbnail: Boolean = true): TaskAttachment =
+    readImageVia(roomId, mediaId, imageUploads, thumbnail)
 
 internal suspend fun ChatApi.readImageVia(
-    roomId: String, mediaId: String, storage: OkHttpClient
+    roomId: String, mediaId: String, storage: OkHttpClient, thumbnail: Boolean = false
 ): TaskAttachment {
     val owner = owner()
     if (!chatUuid.matches(roomId) || !chatUuid.matches(mediaId)) throw ChatError(0, "INVALID_CHAT_REQUEST")
-    val media = request(owner, "/conversations/$roomId/media/$mediaId") as? JSONObject ?: invalidResponse()
+    val path = "/conversations/$roomId/media/$mediaId"
+    if (thumbnail) {
+        val preview = try {
+            request(owner, "$path?variant=thumbnail") as? JSONObject ?: invalidResponse()
+        } catch (error: ChatError) {
+            // Older servers may not implement the thumbnail variant. Never bypass
+            // a refusal, rate limit or an owner change by doing a second request.
+            if (error.status !in setOf(400, 404, 406, 422, 501)) throw error
+            null
+        }
+        if (preview != null) {
+            try {
+                return downloadImage(owner, roomId, mediaId, preview, storage)
+            } catch (error: IOException) {
+                // Without this explicit marker we already received the original.
+                if (error is ChatError || preview.opt("variant") != "thumbnail") throw error
+                checkOwner(owner)
+            }
+        }
+    }
+    val media = request(owner, path) as? JSONObject ?: invalidResponse()
+    return downloadImage(owner, roomId, mediaId, media, storage)
+}
+
+private suspend fun ChatApi.downloadImage(
+    owner: String, roomId: String, mediaId: String, media: JSONObject, storage: OkHttpClient
+): TaskAttachment {
     media.checkRoom(roomId)
     if (media.has("id") && media.opt("id") != mediaId ||
         media.has("mediaId") && media.opt("mediaId") != mediaId) invalidResponse()
@@ -105,9 +133,9 @@ internal suspend fun ChatApi.readImageVia(
         else -> null
     } ?: invalidResponse()
     if (size <= 0) invalidResponse()
-    if (size > TaskAttachment.MAX_BYTES) throw IOException("图片超过 8 MiB，无法预览")
-    val type = (media.opt("type") as? String)?.trim()?.lowercase() ?: invalidResponse()
-    if (type !in imageTypes) throw IOException("此附件不支持图片预览")
+    if (size > TaskAttachment.MAX_BYTES) throw IOException(tr(R.string.lite_image_size))
+    val type = (media.opt("type") as? String)?.imageMime() ?: invalidResponse()
+    if (type !in imageTypes) throw IOException(tr(R.string.lite_image_unsupported))
     val name = (media.opt("name") as? String)?.trim()?.takeIf { it.isNotBlank() &&
         it.toByteArray().size <= TaskAttachment.MAX_NAME_BYTES &&
         it.none { c -> c.isISOControl() || c.category == CharCategory.FORMAT || c in "/\\:" }
@@ -122,6 +150,11 @@ internal suspend fun ChatApi.readImageVia(
     return image
 }
 
+private fun String.imageMime(): String = when (val mime = substringBefore(';').trim().lowercase()) {
+    "image/jpg" -> "image/jpeg"
+    else -> mime
+}
+
 private suspend fun OkHttpClient.download(url: HttpUrl, type: String, size: Int): ByteArray =
     suspendCancellableCoroutine { pending ->
         val request = Request.Builder().url(url).get()
@@ -130,7 +163,7 @@ private suspend fun OkHttpClient.download(url: HttpUrl, type: String, size: Int)
         pending.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                pending.resumeWithException(IOException("图片读取失败，请检查网络"))
+                pending.resumeWithException(IOException(tr(R.string.lite_image_read_error)))
             }
 
             override fun onResponse(call: Call, response: Response) {
@@ -138,7 +171,7 @@ private suspend fun OkHttpClient.download(url: HttpUrl, type: String, size: Int)
                     val bytes = response.use {
                         if (it.code != 200) invalidResponse()
                         val body = it.body ?: invalidResponse()
-                        val mime = body.contentType()?.let { value -> "${value.type}/${value.subtype}" }
+                        val mime = body.contentType()?.let { value -> "${value.type}/${value.subtype}".imageMime() }
                         if (mime != null && mime != type && mime != "application/octet-stream") invalidResponse()
                         if (body.contentLength() !in listOf(-1L, size.toLong())) invalidResponse()
                         val source = body.source()
@@ -150,7 +183,7 @@ private suspend fun OkHttpClient.download(url: HttpUrl, type: String, size: Int)
                     pending.resume(bytes)
                 } catch (_: IOException) {
                     // Never expose a signed URL or query string from the storage SDK.
-                    pending.resumeWithException(IOException("图片读取失败，请刷新后重试"))
+                    pending.resumeWithException(IOException(tr(R.string.lite_image_read_retry)))
                 }
             }
         })
@@ -180,12 +213,12 @@ private suspend fun OkHttpClient.upload(url: HttpUrl, type: String, bytes: ByteA
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 // IOException from object storage may contain the signed URL.
-                pending.resumeWithException(IOException("图片上传失败，请检查网络"))
+                pending.resumeWithException(IOException(tr(R.string.lite_image_upload_error)))
             }
 
             override fun onResponse(call: Call, response: Response) {
                 if (response.use { it.isSuccessful }) pending.resume(Unit)
-                else pending.resumeWithException(IOException("图片上传未成功，请重新选择图片"))
+                else pending.resumeWithException(IOException(tr(R.string.lite_image_upload_retry)))
             }
         })
     }
@@ -212,6 +245,6 @@ private fun TaskAttachment.checkedImageType(): String {
             .any { signature("ftyp$it", 4) }
         else -> false
     }
-    if (!matches) throw IOException("图片格式不支持或文件类型不匹配，请尝试 JPEG 或 PNG")
+    if (!matches) throw IOException(tr(R.string.lite_image_format))
     return type
 }

@@ -16,9 +16,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import dev.armyja.cindylite.ChatVisit
+import dev.armyja.cindylite.Tab
+import dev.armyja.cindylite.ui.Dock
+import dev.armyja.cindylite.ui.dockClearance
 import dev.armyja.cindylite.tasks.Message
 import dev.armyja.cindylite.tasks.QueuedInput
+import dev.armyja.cindylite.tasks.QueueStatus
 import dev.armyja.cindylite.tasks.Task
+import dev.armyja.cindylite.tasks.TaskAttachment
+import dev.armyja.cindylite.ui.CloudMedia
+import dev.armyja.cindylite.ui.TurnActivitySlot
+import dev.armyja.cindylite.ui.TurnReadout
+import dev.armyja.cindylite.ui.formatDuration
 import dev.armyja.cindylite.tasks.TaskAction
 import dev.armyja.cindylite.tasks.ToolCall
 import dev.armyja.cindylite.tasks.ToolResult
@@ -42,20 +51,118 @@ class ChatBenchmarkActivity : ComponentActivity() {
         val links = intent.getBooleanExtra("links", false)
         val controls = intent.getBooleanExtra("controls", false)
         val paging = intent.getBooleanExtra("paging", false)
-        val streaming = intent.getBooleanExtra("streaming", !paging)
+        val toolAnchor = intent.getBooleanExtra("toolAnchor", false)
+        val streaming = intent.getBooleanExtra("streaming", !paging && !toolAnchor)
+        val light = intent.getBooleanExtra("light", false)
         setContent {
-            LiteTheme {
+            LiteTheme(dark = !light) {
                 Surface(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                     var run by remember { mutableIntStateOf(0) }
                     key(run) {
                         if (links) LinkedConversation { run++ }
                         else if (controls) OfflineControls { run++ }
                         else if (paging) PagingConversation(streaming, onReset = { run++ })
+                        else if (toolAnchor) ToolConversation(streaming, onReset = { run++ })
+                        else if (intent.getBooleanExtra("media", false)) MediaSample()
+                        else if (intent.getBooleanExtra("dock", false)) DockSample()
                         else Conversation(streaming, onReset = { run++ })
                     }
                 }
             }
         }
+    }
+
+    @Composable
+    private fun DockSample() {
+        var selected by remember { mutableStateOf(Tab.TASKS) }
+        Box(Modifier.fillMaxSize()) {
+            androidx.compose.foundation.lazy.LazyColumn(contentPadding = PaddingValues(bottom = dockClearance)) {
+                items(36) { index ->
+                    Surface(Modifier.fillMaxWidth().height(48.dp),
+                        color = if (index % 2 == 0) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.secondaryContainer) {
+                        Text("${selected.name} · ${index + 1}", Modifier.padding(12.dp))
+                    }
+                }
+            }
+            Dock(selected, 1, true, Modifier.align(Alignment.BottomCenter)) { selected = it }
+        }
+    }
+
+    // --ez media true exercises the same decoder, dialog and lazy row without a cloud account.
+    @Composable
+    private fun MediaSample() {
+        var loaded by remember { mutableStateOf(false) }
+        val bytes = remember {
+            val bitmap = android.graphics.Bitmap.createBitmap(192, 128, android.graphics.Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(0xff295fe0.toInt())
+            val buffer = java.io.ByteArrayOutputStream()
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, buffer)
+            bitmap.recycle()
+            buffer.toByteArray()
+        }
+        Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.Bottom) {
+            Text("Above")
+            CloudMedia(listOf("photo"), emptyMap(), loaded, true) { _, _ ->
+                TaskAttachment("sample.png", "image/png", bytes)
+            }
+            CloudMedia(listOf("one", "two", "file"), mapOf("file" to "sample.pdf"), loaded, false) { id, _ ->
+                if (id == "file") null else TaskAttachment("photo.png", "image/png", bytes)
+            }
+            TurnActivitySlot {
+                if (loaded) TurnReadout(formatDuration(72_000), 32.5, Modifier.fillMaxWidth())
+            }
+            Button(onClick = { loaded = !loaded }) { Text("Toggle") }
+        }
+    }
+
+    // --ez toolAnchor true [--ei toolCount 512] [--ez light true] [--ez streaming true]
+    // A long run and a short one share the viewport. Both have real, inspectable calls.
+    @Composable
+    private fun ToolConversation(streaming: Boolean, onReset: () -> Unit) {
+        val count = intent.getIntExtra("toolCount", 28).coerceIn(3, 4096)
+        val now = 1_735_689_600_000L
+        val history = remember(count) {
+            buildList {
+                repeat(30) { add(Message("older-$it", "assistant", "上文第 ${it + 1} 条", now - 31_000 + it * 1000)) }
+                fun group(prefix: String, size: Int, start: Long) {
+                    repeat(size) { index ->
+                        val number = index + 1
+                        val id = "$prefix-$number"
+                        val name = "$id.md"
+                        val time = start + index * 1_000L
+                        val failed = number == 2 || size > 10 && number == size - 1
+                        val result = if (number == size) null else ToolResult("result-$id",
+                            if (failed) "文件不存在" else "已读取 $name", failed = failed, createdAt = time + 200)
+                        val tool = ToolCall("tool-$id", "use-$id", "Read", """{"path":"$name"}""", result = result)
+                        add(Message(tool.rowId, "system", "", time, tool = tool))
+                    }
+                }
+                add(Message("start", "user", "第一组 · $count 次调用", now - 1_000))
+                group("alpha", count, now)
+                val second = now + count * 1_000L
+                add(Message("between", "assistant", "第一组结束。下面是第二组。", second))
+                group("beta", 4, second + 1_000)
+                add(Message("done", "assistant", "第二组结束。", second + 5_000))
+                add(Message("bottom", "user", "底部位置标记", second + 6_000))
+                add(Message("reply", "assistant", "已完成两组检查。", second + 7_000))
+            }
+        }
+        var live by remember { mutableStateOf("") }
+        LaunchedEffect(streaming) {
+            if (!streaming) return@LaunchedEffect
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                delay(5_000)
+                repeat(120) { live += "持续接收模拟回复。"; delay(250) }
+            }
+        }
+        ChatScreen(
+            task = Task("tool-anchor", "工具标题定位 · $count + 4", null, "codex", "离线样本",
+                history.last().createdAt, streaming, ""),
+            messages = history, live = live, draft = "", connected = true, sending = false,
+            loading = false, hasOlder = false, readOnly = true, readOnlyHint = "离线工具记录测试",
+            onBack = { finish() }, onRefresh = onReset, onDraft = {}, onSend = {}, onStop = {}, onOlder = {}
+        )
     }
 
     // --ez links true: scroll away from the end, open a numbered link, then go back.
@@ -223,9 +330,9 @@ private fun OfflineControls(reset: () -> Unit) {
     var event by remember { mutableStateOf("右滑置顶，左滑标记完成，长按打开菜单") }
     var entries by remember {
         mutableStateOf(listOf(
-            QueuedInput("demo", "a", "补充进展摘要", "排队中", false, true, true, canEdit = true),
-            QueuedInput("demo", "b", "核对附件里的清单", "排队中", true, true, true, canEdit = true),
-            QueuedInput("demo", "c", "最后整理报告", "排队中", false, true, true, canEdit = true)
+            QueuedInput("demo", "a", "补充进展摘要", QueueStatus.PENDING, false, true, true, canEdit = true),
+            QueuedInput("demo", "b", "核对附件里的清单", QueueStatus.PENDING, true, true, true, canEdit = true),
+            QueuedInput("demo", "c", "最后整理报告", QueueStatus.PENDING, false, true, true, canEdit = true)
         ))
     }
     val colors = MaterialTheme.colorScheme

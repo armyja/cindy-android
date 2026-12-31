@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.LocalizedTest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
@@ -9,7 +10,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
 
-class TaskQueueTest {
+class TaskQueueTest : LocalizedTest() {
     private fun item(id: String = "q", text: String = "保留这段文字") = JSONObject()
         .put("clientId", id).put("text", "[engine context] $text")
         .put("persistedContent", JSONObject().put("text", text).toString())

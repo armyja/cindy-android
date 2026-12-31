@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.auth
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -18,28 +20,28 @@ class AuthException internal constructor(
     internal val status: Int = 0,
     internal val retrySeconds: Long? = null
 ) : IOException(when (code) {
-    "INVALID_QR" -> "请扫描电脑上 Cindy 国际版的登录二维码。"
-    "WRONG_REGION" -> "该二维码属于国内版，请使用 Cindy 国际版。"
-    "QR_LOGIN_DENIED" -> "电脑已拒绝这次登录。"
+    "INVALID_QR" -> tr(R.string.lite_qr_invalid)
+    "WRONG_REGION" -> tr(R.string.lite_qr_region)
+    "QR_LOGIN_DENIED" -> tr(R.string.lite_qr_denied)
     "INVALID_QR_LOGIN", "QR_LOGIN_EXPIRED", "QR_LOGIN_STATE_CONFLICT" ->
-        "二维码已失效，请在电脑刷新后重新扫码。"
-    "INVALID_EMAIL" -> "请检查邮箱地址。"
-    "INVALID_CODE" -> "请检查验证码，或重新发送。"
-    "SIGNUP" -> "请先在 Cindy 国际版电脑端注册后再登录。"
+        tr(R.string.lite_qr_expired)
+    "INVALID_EMAIL" -> tr(R.string.lite_email_invalid)
+    "INVALID_CODE" -> tr(R.string.lite_code_invalid)
+    "SIGNUP" -> tr(R.string.lite_register_first)
     "ACCOUNT_SELECTION", "SSO_LOGIN_REQUIRED", "ADDITIONAL_VERIFICATION" ->
-        "请先在电脑端选择账号并完成验证，再用手机扫码登录。"
-    "CAPTCHA_CANCELLED" -> "已取消安全验证。"
+        tr(R.string.lite_select_account)
+    "CAPTCHA_CANCELLED" -> tr(R.string.lite_captcha_canceled)
     "CAPTCHA_REQUIRED", "CAPTCHA_INVALID", "CAPTCHA_UNAVAILABLE" ->
-        "安全验证未完成，请重试或用电脑扫码登录。"
-    "GOOGLE_TIMEOUT" -> "等待 Google 授权超时，请重新登录或扫码登录。"
-    "GOOGLE_BROWSER" -> "无法打开浏览器，请检查浏览器设置或扫码登录。"
-    "GOOGLE_CALLBACK" -> "无法接收 Google 登录结果，请重试或扫码登录。"
-    "GOOGLE_DENIED" -> "未取得 Google 授权，请重试或扫码登录。"
-    "NETWORK" -> "暂时无法连接国际版登录服务，请检查网络后重试。"
-    "RATE_LIMITED" -> retrySeconds?.let { "请求过于频繁，请在 ${it} 秒后重试。" } ?: "请求过于频繁，请稍后重试。"
-    "STORAGE" -> "无法读写登录记录，请解锁设备后重试或重新登录。"
-    "CANCELLED" -> "已取消登录。"
-    else -> "登录服务暂时不可用，请稍后重试。"
+        tr(R.string.lite_captcha_failed)
+    "GOOGLE_TIMEOUT" -> tr(R.string.lite_google_timeout)
+    "GOOGLE_BROWSER" -> tr(R.string.lite_browser_failed)
+    "GOOGLE_CALLBACK" -> tr(R.string.lite_callback_failed)
+    "GOOGLE_DENIED" -> tr(R.string.lite_google_denied)
+    "NETWORK" -> tr(R.string.lite_signin_network)
+    "RATE_LIMITED" -> retrySeconds?.let { tr(R.string.lite_retry_seconds, it) } ?: tr(R.string.lite_rate_limited)
+    "STORAGE" -> tr(R.string.lite_auth_storage)
+    "CANCELLED" -> tr(R.string.lite_signin_canceled)
+    else -> tr(R.string.lite_signin_failed)
 })
 
 internal fun JSONObject.requiredText(name: String): String =

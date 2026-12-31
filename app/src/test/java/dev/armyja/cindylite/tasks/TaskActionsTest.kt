@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.net.LinkError
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
@@ -8,7 +9,7 @@ import org.junit.Test
 import java.io.IOException
 import java.time.Instant
 
-class TaskActionsTest {
+class TaskActionsTest : LocalizedTest() {
     private val time = "2026-12-15T03:04:05.123Z"
     private val marked = "2026-12-15T03:04:06.456Z"
     private val base = JSONObject("""{

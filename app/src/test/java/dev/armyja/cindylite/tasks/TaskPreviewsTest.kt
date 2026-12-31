@@ -1,10 +1,11 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.LocalizedTest
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
-class TaskPreviewsTest {
+class TaskPreviewsTest : LocalizedTest() {
     private val task = Task("s", "title", null, "codex", "model", 42, false, "", activityAt = 41)
     private val key = RecentHistory.Key("owner", "device", task.id)
 

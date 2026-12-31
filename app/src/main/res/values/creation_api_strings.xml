@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="creation_api_unavailable">未能读取可用于新建任务的模型，请检查电脑端的服务商和插件设置</string>
+    <string name="creation_api_changed">所选模型、服务商、权限或推理强度已不可用，请刷新后重新选择</string>
+</resources>

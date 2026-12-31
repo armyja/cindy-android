@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -37,17 +39,17 @@ class TaskModes(private val rpc: TaskRpc) {
 
     private suspend fun session(task: Task): JSONObject {
         val row = rpc.invoke("local-db:sessions:get", JSONArray().put(task.id)) as? JSONObject
-            ?: throw Failure("电脑上找不到当前任务")
+            ?: throw Failure(tr(R.string.task_current_missing))
         if (row.string("id") != task.id || row.string("source") == "bot" ||
             row.optString("status", "active") != "active" || row.string("orcaRole") == "worker" ||
             row.string("agentDeviceId") != null || row.string("remoteHostId") != null ||
             !row.isNull("agentSwitchIntent") || !row.isNull("pluginEngineSwitchIntent")) {
-            throw Failure("当前任务不支持在手机上调整模式")
+            throw Failure(tr(R.string.task_mode_unsupported))
         }
         val remote = row.task()
         if (remote.agent !in setOf("codex", "claude-code", "pi") || remote.agent != task.agent ||
             remote.model != task.model || remote.providerId != task.providerId) {
-            throw Failure("任务配置已变化，请刷新后重试")
+            throw Failure(tr(R.string.task_settings_changed))
         }
         return row
     }
@@ -67,11 +69,11 @@ class TaskModes(private val rpc: TaskRpc) {
         val status = row?.string("status")
         if (row == null || row.string("sessionId") != id || status == null ||
             status !in setOf("active", "paused", "blocked", "complete", "budgetLimited", "usageLimited")) {
-            throw Failure("无法确认当前任务的目标状态")
+            throw Failure(tr(R.string.task_goal_unknown))
         }
         fun number(key: String) = (row.opt(key) as? Number)?.toLong()?.takeIf { it >= 0 }
-        fun required(key: String) = number(key) ?: throw Failure("电脑返回的目标信息不完整")
-        return Goal(id, required("startedAt"), row.string("objective") ?: throw Failure("缺少目标内容"),
+        fun required(key: String) = number(key) ?: throw Failure(tr(R.string.task_goal_incomplete))
+        return Goal(id, required("startedAt"), row.string("objective") ?: throw Failure(tr(R.string.task_goal_missing)),
             status, required("turnsUsed"), required("tokensUsed"), number("maxTurns"),
             number("budgetTokens"), row.string("lastReason"))
     }
@@ -92,33 +94,33 @@ class TaskModes(private val rpc: TaskRpc) {
 
     internal suspend fun setPlan(task: Task, enabled: Boolean) = writes.withLock {
         val before = session(task)
-        val old = readPlan(task, before) ?: throw Failure("当前引擎不支持独立切换计划模式")
+        val old = readPlan(task, before) ?: throw Failure(tr(R.string.task_plan_unsupported))
         if (old == enabled) return@withLock
         val result = rpc.invoke("maker:set-plan-mode", JSONArray().put(task.id).put(enabled))
         val saved = session(task)
         if (result == false || (result as? JSONObject)?.opt("ok") == false ||
             saved.opt("planModeEnabled") != enabled || saved.string("permissionMode") != before.string("permissionMode")) {
-            throw Failure("无法确认计划模式已切换，请刷新后查看")
+            throw Failure(tr(R.string.task_plan_unconfirmed))
         }
     }
 
     internal suspend fun start(task: Task, objective: String, limits: Limits?): Goal = writes.withLock {
         val text = objective.trim()
-        if (text.isEmpty()) throw Failure("请填写目标")
+        if (text.isEmpty()) throw Failure(tr(R.string.task_goal_required))
         val input = JSONObject().put("sessionId", task.id).put("objective", text)
         if (limits != null) {
             if (listOfNotNull(limits.maxTurns, limits.budgetTokens, limits.noProgressLimit).any { it < 1 }) {
-                throw Failure("目标上限必须为正整数")
+                throw Failure(tr(R.string.task_goal_invalid_limit))
             }
             input.put("limits", JSONObject().put("maxTurns", limits.maxTurns ?: JSONObject.NULL)
                 .put("budgetTokens", limits.budgetTokens ?: JSONObject.NULL)
                 .put("noProgressLimit", limits.noProgressLimit ?: JSONObject.NULL))
         }
         session(task)
-        if (readGoal(task.id) != null) throw Failure("当前任务已有目标，请重新查看")
+        if (readGoal(task.id) != null) throw Failure(tr(R.string.task_goal_exists))
         applyGoal("maker:goal:set", input)
         readGoal(task.id)?.takeIf { it.objective == text }
-            ?: throw Failure("未能确认目标是否已启动，请重新查看")
+            ?: throw Failure(tr(R.string.task_goal_start_unconfirmed))
     }
 
     internal suspend fun change(task: Task, expected: Goal, action: Action): Goal? = writes.withLock {
@@ -126,29 +128,29 @@ class TaskModes(private val rpc: TaskRpc) {
         val current = readGoal(task.id)
         if (current == null || current.sessionId != expected.sessionId || current.startedAt != expected.startedAt ||
             current.objective != expected.objective || current.status != expected.status) {
-            throw Failure("目标已变化，请重新查看")
+            throw Failure(tr(R.string.task_goal_changed))
         }
         val channel = when (action) {
-            Action.PAUSE -> if (current.canPause) "maker:goal:pause" else throw Failure("当前目标无法暂停")
-            Action.RESUME -> if (current.canResume) "maker:goal:resume" else throw Failure("当前目标无法继续")
+            Action.PAUSE -> if (current.canPause) "maker:goal:pause" else throw Failure(tr(R.string.task_goal_cannot_pause))
+            Action.RESUME -> if (current.canResume) "maker:goal:resume" else throw Failure(tr(R.string.task_goal_cannot_resume))
             Action.CLEAR -> "maker:goal:clear"
         }
         applyGoal(channel, task.id)
         val saved = readGoal(task.id)
         if (saved != null && (saved.startedAt != current.startedAt || saved.objective != current.objective)) {
-            throw Failure("目标已变化，请重新查看")
+            throw Failure(tr(R.string.task_goal_changed))
         }
         val confirmed = when (action) {
             Action.CLEAR -> saved == null
             Action.PAUSE -> saved?.status == "paused"
             Action.RESUME -> saved != null && saved.status in setOf("active", "complete")
         }
-        if (!confirmed) throw Failure("未能确认目标状态，请重新查看")
+        if (!confirmed) throw Failure(tr(R.string.task_goal_state_unconfirmed))
         saved
     }
 
     private suspend fun applyGoal(channel: String, argument: Any) {
         val receipt = rpc.invoke(channel, JSONArray().put(argument)) as? JSONObject
-        if (receipt?.opt("ok") != true) throw Failure("电脑未确认操作，请重新查看目标")
+        if (receipt?.opt("ok") != true) throw Failure(tr(R.string.task_goal_action_unconfirmed))
     }
 }

@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.LocalizedTest
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -7,7 +8,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
 
-class TaskModesTest {
+class TaskModesTest : LocalizedTest() {
     private val row = JSONObject("""{"id":"task","agentKind":"codex","model":"model","permissionMode":"ask",
         "status":"active","planModeEnabled":false}""")
     private val task = row.task()

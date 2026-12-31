@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.net.LinkError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
@@ -10,7 +11,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
-class TaskTitleTest {
+class TaskTitleTest : LocalizedTest() {
     private val task = Task("one", "原标题", null, "codex", "model", 3, true, "对话内容")
     private fun session(title: String = task.title) = JSONObject().put("id", task.id).put("title", title)
         .put("source", "desktop").put("status", "active")

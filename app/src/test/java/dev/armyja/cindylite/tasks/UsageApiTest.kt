@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.net.LinkError
 import dev.armyja.cindylite.net.LoginRequired
@@ -11,7 +12,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
 
-class UsageApiTest {
+class UsageApiTest : LocalizedTest() {
     private val a = Computer("a", "A", "linux", true, true, false)
     private val b = a.copy(id = "b", name = "B")
 

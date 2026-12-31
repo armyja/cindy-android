@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.auth
 
+import dev.armyja.cindylite.uiLanguageTag
 import android.content.Context
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
@@ -129,7 +130,7 @@ class CindyAuth internal constructor(
         if (address.length > 254 || !address.matches(Regex("""[^@\s]+@[^@\s]+\.[^@\s]+"""))) {
             throw AuthException("INVALID_EMAIL")
         }
-        return JSONObject().put("email", address).put("locale", "zh-CN")
+        return JSONObject().put("email", address).put("locale", uiLanguageTag())
     }
 
     private suspend fun checkCurrent(generation: Long) {

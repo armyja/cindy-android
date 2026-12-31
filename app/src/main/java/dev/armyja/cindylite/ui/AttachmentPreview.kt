@@ -35,6 +35,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.TaskAttachment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -95,38 +97,45 @@ private fun preview(bytes: ByteArray, maxEdge: Int): Preview? {
 }
 
 @Composable
-internal fun AttachmentPreview(file: TaskAttachment, onRemove: (() -> Unit)? = null) {
+internal fun AttachmentPreview(file: TaskAttachment, onRemove: (() -> Unit)? = null,
+                               edge: androidx.compose.ui.unit.Dp = 72.dp,
+                               original: (suspend () -> TaskAttachment?)? = null) {
     var expanded by remember(file.bytes) { mutableStateOf(false) }
-    val thumbnail = preview(file.bytes, 320)
+    val thumbnail = preview(file.bytes, if (original == null) 320 else 512)
     val photo = thumbnail?.image
     val shape = RoundedCornerShape(13.dp)
     val colors = MaterialTheme.colorScheme
-    Box(Modifier.size(72.dp).clip(shape).background(colors.surfaceContainerHigh)
+    Box(Modifier.size(edge).clip(shape).background(colors.surfaceContainerHigh)
         .border(1.dp, colors.outlineVariant.copy(alpha = .6f), shape)) {
-        Box(Modifier.fillMaxSize().clickable(enabled = photo != null, onClickLabel = "查看大图") {
+        Box(Modifier.fillMaxSize().clickable(enabled = photo != null, onClickLabel = tr(R.string.wb_view_full)) {
             expanded = true
         }, contentAlignment = Alignment.Center) {
             when {
-                photo != null -> Image(photo, "待发送图片，${file.name}", Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop)
-                thumbnail == null -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                photo != null -> Image(photo, if (original == null) tr(R.string.wb_image_pending, file.name)
+                    else tr(R.string.wb_chat_image, file.name), Modifier.fillMaxSize(),
+                    contentScale = if (original == null) ContentScale.Crop else ContentScale.Fit)
+                thumbnail == null -> Unit
                 else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Rounded.BrokenImage, file.name, Modifier.size(21.dp), tint = colors.onSurfaceVariant)
-                    Text("无法预览", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    Text(tr(R.string.wb_preview_failed), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                 }
             }
         }
         if (onRemove != null) IconButton(onClick = onRemove, modifier = Modifier.align(Alignment.TopEnd).size(34.dp)) {
-            Icon(Icons.Rounded.Close, "移除图片，${file.name}", Modifier.size(23.dp)
+            Icon(Icons.Rounded.Close, tr(R.string.wb_image_remove, file.name), Modifier.size(23.dp)
                 .background(Color.Black.copy(alpha = .65f), CircleShape).padding(4.dp), tint = Color.White)
         }
     }
-    if (expanded && photo != null) PreviewDialog(file, photo) { expanded = false }
+    if (expanded && photo != null) PreviewDialog(file, photo, original) { expanded = false }
 }
 
 @Composable
-private fun PreviewDialog(file: TaskAttachment, thumb: ImageBitmap, dismiss: () -> Unit) {
-    val full = preview(file.bytes, 2048)
+private fun PreviewDialog(file: TaskAttachment, thumb: ImageBitmap,
+                          original: (suspend () -> TaskAttachment?)?, dismiss: () -> Unit) {
+    val full by produceState<Preview?>(null, file.bytes) {
+        val source = if (original == null) file else original()
+        value = withContext(previewDecoder) { Preview(source?.let { decodePreview(it.bytes, 2048) }) }
+    }
     val photo = full?.image ?: thumb
     val zoom = remember(file.bytes) { PreviewZoom() }
     val enlarged by remember(zoom) { derivedStateOf { zoom.scale > 1f } }
@@ -134,12 +143,12 @@ private fun PreviewDialog(file: TaskAttachment, thumb: ImageBitmap, dismiss: () 
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Column(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.safeDrawing)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = dismiss) { Icon(Icons.Rounded.Close, "关闭预览", tint = Color.White) }
+                IconButton(onClick = dismiss) { Icon(Icons.Rounded.Close, tr(R.string.wb_close_preview), tint = Color.White) }
                 Text(file.name, Modifier.weight(1f), color = Color.White, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                 IconButton(onClick = { zoom.toggle(photo) }) {
                     Icon(if (enlarged) Icons.Rounded.ZoomOut else Icons.Rounded.ZoomIn,
-                        if (enlarged) "还原大小" else "放大图片", tint = Color.White)
+                        if (enlarged) tr(R.string.wb_zoom_reset) else tr(R.string.wb_zoom_in), tint = Color.White)
                 }
             }
             val latest by rememberUpdatedState(photo)
@@ -157,11 +166,8 @@ private fun PreviewDialog(file: TaskAttachment, thumb: ImageBitmap, dismiss: () 
                     translationX = zoom.offset.x
                     translationY = zoom.offset.y
                 }, contentScale = ContentScale.Fit)
-                if (full == null) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter), color = Color.White,
-                        trackColor = Color.White.copy(alpha = .18f))
-                } else if (full.image == null) {
-                    Text("只能显示缩略图", Modifier.align(Alignment.BottomCenter).padding(12.dp),
+                if (full != null && full?.image == null) {
+                    Text(tr(R.string.wb_thumbnail_only), Modifier.align(Alignment.BottomCenter).padding(12.dp),
                         color = Color.White, style = MaterialTheme.typography.bodySmall)
                 }
             }

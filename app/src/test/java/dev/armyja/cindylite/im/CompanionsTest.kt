@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.im
 
+import dev.armyja.cindylite.LocalizedTest
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -7,7 +8,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
 
-class CompanionsTest {
+class CompanionsTest : LocalizedTest() {
     private val first = "aaaaaaaa-1234-4567-89ab-aaaaaaaaaaaa"
     private val second = "bbbbbbbb-1234-4567-89ab-bbbbbbbbbbbb"
     private val room = "cccccccc-1234-4567-89ab-cccccccccccc"

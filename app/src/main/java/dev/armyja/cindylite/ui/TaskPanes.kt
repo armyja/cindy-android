@@ -1,0 +1,112 @@
+package dev.armyja.cindylite.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import dev.armyja.cindylite.LiteModel
+import dev.armyja.cindylite.Page
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.Tab
+import dev.armyja.cindylite.net.Computer
+import dev.armyja.cindylite.tr
+
+/** Never send task-list commands to a live chat or a linked conversation. */
+internal fun LiteModel.allowPaneSwitch(): Boolean {
+    if (page != Page.CHAT) return page == Page.TASKS
+    if (canSwitchTask) return true
+    notices.trySend(tr(if (attachments.isNotEmpty()) R.string.panes_attachments else R.string.lite_confirm_wait))
+    return false
+}
+
+internal inline fun LiteModel.fromTaskList(target: Computer? = null, action: () -> Unit) {
+    if (!allowPaneSwitch()) return
+    if (target != null && computers.singleOrNull { it.id == target.id && it.enabled && it.online } == null) {
+        notices.trySend(tr(R.string.lite_source_unavailable))
+        return
+    }
+    if (page == Page.CHAT) back()
+    if (page == Page.TASKS) action()
+}
+
+@Composable
+internal fun TaskPanes(
+    vm: LiteModel,
+    list: @Composable (dual: Boolean) -> Unit,
+    detail: @Composable (back: () -> Unit) -> Unit
+) {
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        // Use the available window width, and exclude short landscape phone windows.
+        val configuration = LocalConfiguration.current
+        val wide = maxWidth >= 840.dp && configuration.smallestScreenWidthDp >= 600
+        val chatting = vm.page == Page.CHAT
+        val listing = vm.page == Page.TASKS
+        val dual = wide && vm.tab == Tab.TASKS && (listing || chatting && !vm.inTaskLink && !vm.readingBuddy)
+        val listWidth = (maxWidth * .36f).coerceIn(340.dp, 432.dp)
+        var confirmLeave by remember(vm.visit) { mutableStateOf(false) }
+        val back: () -> Unit = {
+            if (dual && chatting && !vm.sending && vm.attachments.isNotEmpty()) confirmLeave = true
+            else vm.back()
+        }
+        BackHandler(chatting || vm.page == Page.CREATE || vm.page == Page.ROOM ||
+            (listing && vm.tab != Tab.TASKS), onBack = back)
+
+        Row(Modifier.widthIn(max = if (dual) 1440.dp else 760.dp).fillMaxSize()) {
+            // Keep the list at one composition site so opening a task preserves all filters.
+            if (listing || dual) {
+                val width = if (dual) Modifier.width(listWidth)
+                    else Modifier.fillMaxWidth()
+                Column(width.fillMaxHeight().clipToBounds()) {
+                    if (listing && vm.tab == Tab.TASKS && vm.computer != null) {
+                        vm.issue?.let { Issue(it, vm::refresh) }
+                    }
+                    list(dual)
+                }
+            }
+            if (dual) VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            if (dual || !listing) {
+                Column(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
+                    if (!listing && vm.computer != null && vm.page != Page.ROOM) {
+                        vm.issue?.let { Issue(it, vm::refresh) }
+                    }
+                    if (listing) EmptyDetail() else detail(back)
+                }
+            }
+        }
+        if (confirmLeave && chatting && vm.attachments.isNotEmpty()) {
+            AlertDialog(
+                onDismissRequest = { confirmLeave = false },
+                title = { Text(tr(R.string.panes_discard_title)) },
+                text = { Text(tr(R.string.panes_discard_note)) },
+                dismissButton = {
+                    TextButton(onClick = { confirmLeave = false }) { Text(tr(R.string.wb_cancel)) }
+                },
+                confirmButton = {
+                    TextButton(onClick = { confirmLeave = false; vm.back() }) {
+                        Text(tr(R.string.panes_discard), color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyDetail() {
+    Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            val colors = MaterialTheme.colorScheme
+            Icon(Icons.Rounded.Forum, null, Modifier.size(40.dp), tint = colors.outline)
+            Text(tr(R.string.panes_select), style = MaterialTheme.typography.titleMedium,
+                color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+        }
+    }
+}

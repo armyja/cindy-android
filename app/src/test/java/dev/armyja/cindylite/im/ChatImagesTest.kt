@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.im
 
+import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.tasks.TaskAttachment
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
@@ -17,7 +18,7 @@ import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 
-class ChatImagesTest {
+class ChatImagesTest : LocalizedTest() {
     private val room = UUID.randomUUID().toString()
     private val media = UUID.randomUUID().toString()
     private val human = UUID.randomUUID().toString()
@@ -32,6 +33,9 @@ class ChatImagesTest {
     private fun metadata() = JSONObject().put("name", png.name).put("type", png.mime)
         .put("size", png.bytes.size.toString()).put("url", signed)
     private var download = metadata()
+    private var thumbnail = metadata().put("variant", "thumbnail").put("url", "https://oss.cindy.app/preview")
+    private var thumbnailStatus = 200
+    private var previewStatus = 200
     private var file = png.bytes
     private var downloadStatus = 200
     private var contentType = png.mime
@@ -49,7 +53,8 @@ class ChatImagesTest {
         when (request.url.pathSegments.last()) {
             "me" -> request.reply(200, JSONObject().put("actor", JSONObject().put("id", human).put("kind", "human")))
             "media" -> request.reply(200, JSONObject().put("id", media).put("uploadUrl", location))
-            media -> request.reply(200, download)
+            media -> if (request.url.queryParameter("variant") == "thumbnail")
+                request.reply(thumbnailStatus, thumbnail) else request.reply(200, download)
             "complete" -> request.reply(204, "")
             "messages" -> request.reply(201, request.json().put("id", UUID.randomUUID().toString())
                 .put("seq", "5").put("authorId", human).put("createdAt", "2026-03-01T04:00:00Z")
@@ -64,7 +69,8 @@ class ChatImagesTest {
         if (switchOwner) account = "other"
         if (request.method == "GET") {
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-                .code(downloadStatus).message("fixture").body(file.toResponseBody(contentType.toMediaType()))
+                .code(if (request.url.encodedPath == "/preview") previewStatus else downloadStatus)
+                .message("fixture").body(file.toResponseBody(contentType.toMediaType()))
                 .build()
         } else request.reply(putStatus, "")
     }.build()
@@ -73,7 +79,8 @@ class ChatImagesTest {
         val line = api.sendImageVia(room, png, "图片说明", storage)
         assertTrue(line.mine)
         assertEquals(listOf(media), line.imageIds)
-        assertTrue(line.text.contains("图片说明"))
+        assertEquals("图片说明", line.text)
+        assertEquals(mapOf(media to png.name), line.mediaLabels)
         assertEquals(listOf("GET", "POST", "PUT", "POST", "POST"), seen.map { it.method })
         val requests = seen.toList()
         assertEquals("/v1/conversations/$room/media", requests[1].url.encodedPath)
@@ -91,6 +98,55 @@ class ChatImagesTest {
         val message = requests[4].json()
         assertFalse(message.toString().contains("not-real"))
         assertEquals(media, message.getJSONArray("content").getJSONObject(1).getString("mediaId"))
+    }
+
+    @Test fun thumbnailCanRenderWithoutFetchingAnOversizedOriginal() = runBlocking {
+        download = metadata().put("size", TaskAttachment.MAX_BYTES + 1)
+        val picture = api.readImageVia(room, media, storage, thumbnail = true)
+        assertArrayEquals(png.bytes, picture.bytes)
+        assertEquals(2, seen.size)
+        assertEquals("variant=thumbnail", seen.first().url.query)
+        assertEquals("/preview", seen.last().url.encodedPath)
+        assertNull(seen.last().header("Authorization"))
+        assertTrue(runCatching { api.readImageVia(room, media, storage, thumbnail = false) }.isFailure)
+        assertNull(seen.last().url.query)
+        assertEquals(3, seen.size)
+    }
+
+    @Test fun absentOrBrokenThumbnailFallsBackToTheAuthorizedOriginalAtMostOnce() = runBlocking {
+        thumbnailStatus = 404
+        assertArrayEquals(png.bytes, api.readImageVia(room, media, storage, thumbnail = true).bytes)
+        assertEquals(listOf("variant=thumbnail", null, "signature=fixture-only"), seen.map { it.url.query })
+        seen.clear()
+        thumbnailStatus = 200
+        previewStatus = 403
+        assertArrayEquals(png.bytes, api.readImageVia(room, media, storage, thumbnail = true).bytes)
+        assertEquals(listOf("chat.cindy.app", "oss.cindy.app", "chat.cindy.app", "oss.cindy.app"),
+            seen.map { it.url.host })
+        seen.clear()
+        thumbnail = metadata() // The server already provided the original.
+        downloadStatus = 403
+        assertTrue(runCatching { api.readImageVia(room, media, storage, thumbnail = true) }.isFailure)
+        assertEquals(2, seen.size)
+    }
+
+    @Test fun deniedInvalidOrCrossAccountPreviewDoesNotFallBack() = runBlocking {
+        for (status in listOf(403, 429)) {
+            thumbnailStatus = status
+            assertTrue(runCatching { api.readImageVia(room, media, storage, thumbnail = true) }.isFailure)
+        }
+        thumbnailStatus = 200
+        val valid = thumbnail
+        thumbnail = metadata().put("variant", "thumbnail").put("url", "https://untrusted.invalid/image.png")
+        assertTrue(runCatching { api.readImageVia(room, media, storage, thumbnail = true) }.isFailure)
+        assertEquals(3, seen.size)
+        assertTrue(seen.all { it.url.host == "chat.cindy.app" && it.url.query == "variant=thumbnail" })
+        seen.clear()
+        thumbnail = valid
+        switchOwner = true
+        val result = runCatching { api.readImageVia(room, media, storage, thumbnail = true) }.exceptionOrNull()
+        assertEquals("OWNER_CHANGED", (result as ChatError).code)
+        assertEquals(2, seen.size)
     }
 
     @Test fun readsMetadataFromTheRoomAndDownloadsWithoutChatCredentials() = runBlocking {

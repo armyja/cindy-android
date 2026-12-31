@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.net.LinkError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -74,7 +76,7 @@ internal fun providerIconInfo(providerId: String, providerName: String, logoKind
     return ProviderIconInfo(kind, png, ((hash xor (hash ushr 16)) and Int.MAX_VALUE) % 360)
 }
 
-private fun List<ModelOption>.withProviderBadges(): List<ModelOption> {
+internal fun List<ModelOption>.withProviderBadges(): List<ModelOption> {
     val icons = mutableMapOf<String, ProviderIconInfo>()
     val occupied = mutableSetOf<Int>()
     val brands = mutableMapOf<String, Int>()
@@ -118,28 +120,28 @@ class ModelOptions(private val rpc: TaskRpc) {
         throw e
     } catch (e: Exception) {
         val reason = when ((e as? LinkError)?.code) {
-            "TIMEOUT", "INVOKE_TIMEOUT" -> "电脑响应超时，请检查网络后重试"
-            "DEVICE_OFFLINE", "LINK_NOT_OPEN", "NOT_CONNECTED" -> "电脑已断开，请重新连接"
-            "CHANNEL_NOT_ALLOWED", "VERSION_MISMATCH", "UNSUPPORTED_CAPABILITY" -> "电脑端不支持此操作，请更新 Cindy"
-            "PAYLOAD_TOO_LARGE" -> "电脑返回的列表过大"
-            "PERMISSION_DENIED", "REMOTE_DISABLED", "ACCESS_REVOKED" -> "请检查电脑端的远程控制权限"
-            "INVALID_PARAMS" -> "请求与电脑端版本不兼容"
-            "NOT_FOUND" -> "电脑上未找到所需数据"
-            "RATE_LIMITED" -> "请求过于频繁，请稍后重试"
+            "TIMEOUT", "INVOKE_TIMEOUT" -> tr(R.string.task_model_host_timeout)
+            "DEVICE_OFFLINE", "LINK_NOT_OPEN", "NOT_CONNECTED" -> tr(R.string.task_model_host_disconnected)
+            "CHANNEL_NOT_ALLOWED", "VERSION_MISMATCH", "UNSUPPORTED_CAPABILITY" -> tr(R.string.task_model_host_unsupported)
+            "PAYLOAD_TOO_LARGE" -> tr(R.string.task_model_list_too_large)
+            "PERMISSION_DENIED", "REMOTE_DISABLED", "ACCESS_REVOKED" -> tr(R.string.task_model_access_denied)
+            "INVALID_PARAMS" -> tr(R.string.task_model_request_incompatible)
+            "NOT_FOUND" -> tr(R.string.task_model_missing_data)
+            "RATE_LIMITED" -> tr(R.string.task_model_rate_limit)
             else -> when (e) {
-                is LinkError -> "电脑未能完成请求，请稍后重试"
-                is java.net.SocketTimeoutException -> "网络请求超时"
-                is IOException -> "网络连接异常，请检查网络后重试"
-                else -> "电脑返回的数据格式不兼容"
+                is LinkError -> tr(R.string.task_model_request_failed)
+                is java.net.SocketTimeoutException -> tr(R.string.task_model_network_timeout)
+                is IOException -> tr(R.string.task_model_network_error)
+                else -> tr(R.string.task_model_data_incompatible)
             }
         }
-        throw ModelIssue("读取${label}失败，$reason")
+        throw ModelIssue(tr(R.string.task_model_load_failed, label, reason))
     }
 
     private suspend fun session(id: String): JSONObject {
-        val row = read("任务", "local-db:sessions:get", JSONArray().put(id)) as? JSONObject
-            ?: throw ModelIssue("电脑返回的任务格式不兼容")
-        if (row.string("id") != id) throw ModelIssue("找不到当前任务")
+        val row = read(tr(R.string.task_model_item_task), "local-db:sessions:get", JSONArray().put(id)) as? JSONObject
+            ?: throw ModelIssue(tr(R.string.task_model_task_incompatible))
+        if (row.string("id") != id) throw ModelIssue(tr(R.string.task_model_task_missing))
         return row
     }
 
@@ -147,7 +149,7 @@ class ModelOptions(private val rpc: TaskRpc) {
         val task = row.task()
         if (task.id != expected.id || task.agent != expected.agent || task.providerId != expected.providerId ||
             task.model != expected.model || task.effort != expected.effort) {
-            throw ModelIssue("电脑上的模型设置已变化，请刷新后重试")
+            throw ModelIssue(tr(R.string.task_model_settings_changed))
         }
         val supportedAgent = if (task.agent == "acp") isLocalPlugin(task.providerId)
             else task.agent in builtinAgents && task.providerId?.startsWith("acp-plugin:") != true
@@ -155,7 +157,7 @@ class ModelOptions(private val rpc: TaskRpc) {
             row.string("source") == "bot" || row.string("source") == "review" ||
             row.string("agentDeviceId") != null || row.string("remoteHostId") != null ||
             !row.isNull("modelGroupBinding") || !row.isNull("sharedTaskId") || row.optBoolean("isSharedTask")) {
-            throw ModelIssue("此任务的模型由其他设备、引擎或模型组管理，请在电脑上调整")
+            throw ModelIssue(tr(R.string.task_model_managed_elsewhere))
         }
     }
 
@@ -168,17 +170,17 @@ class ModelOptions(private val rpc: TaskRpc) {
         val task = row.task()
         fun read(raw: Any?, pluginProjection: Boolean = false): Pending? {
             if (raw == null || raw === JSONObject.NULL) return null
-            val intent = raw as? JSONObject ?: throw ModelIssue("无法确认电脑上的待生效设置")
+            val intent = raw as? JSONObject ?: throw ModelIssue(tr(R.string.task_model_pending_unknown))
             val agent = intent.string("targetAgentKind") ?: if (pluginProjection) "acp"
-                else throw ModelIssue("无法确认电脑上的待生效引擎")
-            val model = intent.string("model") ?: throw ModelIssue("无法确认电脑上的待生效模型")
+                else throw ModelIssue(tr(R.string.task_model_pending_engine_unknown))
+            val model = intent.string("model") ?: throw ModelIssue(tr(R.string.task_model_pending_model_unknown))
             val implicit = intent.isNull("providerId")
             val provider = if (implicit) catalog.defaults[agent to model] else intent.string("providerId")
             if (provider == null || catalog.find(agent, provider, model) == null || pluginProjection && agent != "acp" ||
                 intent.string("sessionId")?.let { it != task.id } == true ||
                 !intent.isNull("agentDeviceId") || !intent.isNull("targetAgentDeviceId") ||
                 !intent.isNull("preparation")) {
-                throw ModelIssue("电脑上已有其他模型或设备切换，请先在电脑上确认")
+                throw ModelIssue(tr(R.string.task_model_switch_in_progress))
             }
             return Pending(agent, model, provider, implicit, intent.string("effort"), when {
                 agent == "acp" && intent.isNull("fastMode") -> false
@@ -188,12 +190,12 @@ class ModelOptions(private val rpc: TaskRpc) {
         }
         val general = read(row.opt("agentSwitchIntent"))
         val plugin = read(row.opt("pluginEngineSwitchIntent"), pluginProjection = true)
-        if (plugin != null && general != null && plugin != general) throw ModelIssue("电脑上的待生效设置已变化，请刷新")
+        if (plugin != null && general != null && plugin != general) throw ModelIssue(tr(R.string.task_model_pending_changed))
         val projected = general ?: plugin
         if (catalog.capabilities.opt("supportsSessionAgentSwitch") != true) return projected
         // A running session may still expose the old model in sessions:get.
-        val fresh = read(this.read("待生效设置", "maker:get-session-agent-switch-intent", JSONArray().put(task.id)))
-        if (projected != null && projected != fresh) throw ModelIssue("电脑上的待生效设置已变化，请刷新")
+        val fresh = read(this.read(tr(R.string.task_model_item_pending), "maker:get-session-agent-switch-intent", JSONArray().put(task.id)))
+        if (projected != null && projected != fresh) throw ModelIssue(tr(R.string.task_model_pending_changed))
         return fresh
     }
 
@@ -216,24 +218,23 @@ class ModelOptions(private val rpc: TaskRpc) {
     }
 
     private suspend fun providers(retained: Task? = null): JSONObject {
-        val options = JSONObject().put("capabilities", JSONArray().put("provider-logo-kinds-v2")
-            .put("provider-picker-v1").put("mobile-bound-byok-picker-v1"))
+        val options = pickerCapabilities()
         if (retained != null) {
             options.put("retainedModel", JSONObject().put("agent", retained.agent)
                 .put("providerId", retained.providerId ?: JSONObject.NULL).put("modelId", retained.model))
         }
-        val data = read("服务商列表", "maker:provider:list", JSONArray().put(options)) as? JSONObject
-        if (data?.optJSONArray("providers") == null) throw ModelIssue("电脑返回的服务商列表格式不兼容")
+        val data = read(tr(R.string.task_model_item_providers), "maker:provider:list", JSONArray().put(options)) as? JSONObject
+        if (data?.optJSONArray("providers") == null) throw ModelIssue(tr(R.string.task_model_providers_incompatible))
         if (data.optJSONObject("providerContinuity")?.optBoolean("stale") == true)
-            throw ModelIssue("电脑上的服务商列表已过期，请稍后重试")
+            throw ModelIssue(tr(R.string.task_model_providers_outdated))
         return data
     }
 
     private suspend fun capabilities(agent: String): JSONObject {
-        val caps = read("引擎能力", "maker:get-capabilities", JSONArray().put(agent)) as? JSONObject
-            ?: throw ModelIssue("电脑返回的引擎能力格式不兼容")
+        val caps = read(tr(R.string.task_model_item_capabilities), "maker:get-capabilities", JSONArray().put(agent)) as? JSONObject
+            ?: throw ModelIssue(tr(R.string.task_model_capabilities_incompatible))
         if (caps.optJSONObject("providerContinuity")?.optBoolean("stale") == true)
-            throw ModelIssue("电脑上的模型列表已过期，请稍后重试")
+            throw ModelIssue(tr(R.string.task_model_list_outdated))
         return caps
     }
 
@@ -248,7 +249,7 @@ class ModelOptions(private val rpc: TaskRpc) {
                 failure = e
             }
         }
-        throw failure ?: ModelIssue("无法确认电脑端引擎能力")
+        throw failure ?: ModelIssue(tr(R.string.task_model_capabilities_unknown))
     }
 
     private suspend fun catalog(task: Task, mode: String?): Catalog = withContext(Dispatchers.Default) {
@@ -257,7 +258,7 @@ class ModelOptions(private val rpc: TaskRpc) {
             val canSwitch = request.await().opt("supportsSessionAgentSwitch") == true
             if (!canSwitch && task.agent != "acp") return@async emptyList<Entry>()
             val raw = try {
-                read("插件引擎", "maker:list-plugin-engines", JSONArray()) as? JSONArray
+                read(tr(R.string.task_model_item_plugins), "maker:list-plugin-engines", JSONArray()) as? JSONArray
             } catch (_: ModelIssue) {
                 // Older hosts can still serve the built-in provider catalog.
                 null
@@ -316,20 +317,20 @@ class ModelOptions(private val rpc: TaskRpc) {
             }
         }
         val currentProvider = task.providerId ?: defaults[task.agent to task.model]
-            ?: throw ModelIssue("无法确定当前模型的服务商")
+            ?: throw ModelIssue(tr(R.string.task_model_provider_unknown))
         val current = providers[task.agent]?.keys?.singleOrNull { it.string("id") == currentProvider }
         if (task.agent != "acp" && current == null) {
             val raw = all.firstOrNull { it.string("id") == currentProvider }
             throw ModelIssue(when {
-                raw == null -> "电脑返回的列表中没有当前服务商，请检查电脑端模型配置"
-                !raw.optBoolean("connected") -> "当前服务商未连接，请在电脑端重新登录"
-                raw.optBoolean("suspended") || raw.optBoolean("removed") -> "当前服务商已停用，请在电脑端检查"
-                raw.optJSONObject("routing")?.optJSONObject(task.agent) == null -> "当前服务商缺少此引擎的路由信息"
-                else -> "当前服务商已停用此引擎，请在电脑端检查"
+                raw == null -> tr(R.string.task_model_provider_missing)
+                !raw.optBoolean("connected") -> tr(R.string.task_model_provider_offline)
+                raw.optBoolean("suspended") || raw.optBoolean("removed") -> tr(R.string.task_model_provider_disabled)
+                raw.optJSONObject("routing")?.optJSONObject(task.agent) == null -> tr(R.string.task_model_route_missing)
+                else -> tr(R.string.task_model_engine_disabled)
             })
         }
         if (current != null && current.optJSONObject("models")?.optJSONArray(task.agent) == null)
-            throw ModelIssue("电脑未返回当前引擎的模型列表")
+            throw ModelIssue(tr(R.string.task_model_list_missing))
         val visibility = data.optJSONObject("modelVisibilityOverrides")
         fun entries(agent: String, provider: JSONObject, models: List<JSONObject>): List<Entry> {
             val providerId = provider.getString("id")
@@ -356,34 +357,34 @@ class ModelOptions(private val rpc: TaskRpc) {
         val entries = providers.flatMap { (agent, routes) ->
             routes.flatMap { (provider, models) -> entries(agent, provider, models) }
         } + plugins.await()
-        if (entries.isEmpty()) throw ModelIssue("电脑端没有可用的聊天模型")
+        if (entries.isEmpty()) throw ModelIssue(tr(R.string.task_model_no_chat))
         Catalog(entries, caps, currentProvider, defaults)
     }
 
     suspend fun select(task: Task, choice: ModelOption, effort: String): ModelSelection = lock.withLock {
         val opened = sheet
         if (opened == null || opened.options.none { it === choice } || task.id != opened.task.id)
-            throw ModelIssue("任务或连接已变化，请重新选择模型")
+            throw ModelIssue(tr(R.string.task_model_reselect))
         choice.unavailable?.let { throw ModelIssue(it) }
         val catalog = catalog(task, opened.mode)
-        if (catalog.currentProvider != opened.provider) throw ModelIssue("电脑上的默认服务商已变化，请重新选择")
+        if (catalog.currentProvider != opened.provider) throw ModelIssue(tr(R.string.task_model_default_changed))
         val selected = catalog.find(choice.agent, choice.providerId, choice.model)
-            ?: throw ModelIssue("此模型已不可用，请重新选择")
+            ?: throw ModelIssue(tr(R.string.task_model_unavailable))
         selected.option.unavailable?.let { throw ModelIssue(it) }
         val levels = selected.option.efforts
         if (effort !in levels && !(effort.isEmpty() && (levels.isEmpty() || choice.agent == "acp")))
-            throw ModelIssue("此模型不支持所选推理强度")
+            throw ModelIssue(tr(R.string.task_model_effort_unsupported))
         val crossEngine = task.agent != choice.agent
         val targetCaps = if (crossEngine && choice.agent != "acp") capabilities(choice.agent) else catalog.capabilities
         if (task.agent == "acp" && crossEngine && targetCaps.has("permissionModes") && !targetCaps.allowsMode(opened.mode))
-            throw ModelIssue("目标引擎不支持当前任务的权限模式")
+            throw ModelIssue(tr(R.string.task_model_permission_unsupported))
         // Re-read after potentially slow catalog requests and before committing a selection.
         val row = session(task.id)
         verify(row, task)
         verify(row, opened.task)
         val staged = pending(row, catalog)
         if (staged != opened.pending || row.string("permissionMode") != opened.mode || speed(row) != opened.speed)
-            throw ModelIssue("电脑上的任务设置已变化，请重新选择")
+            throw ModelIssue(tr(R.string.task_model_task_changed_reselect))
         currentCoroutineContext().ensureActive()
         sheet = null
         val args = JSONArray().put(task.id)
@@ -400,7 +401,7 @@ class ModelOptions(private val rpc: TaskRpc) {
         } else {
             val caps = catalog.capabilities
             if (!crossEngine && caps.opt("supportsModelWindowSwitchGuard") != true)
-                throw ModelIssue("请更新电脑端 Cindy 以支持安全切换模型")
+                throw ModelIssue(tr(R.string.task_model_upgrade_required))
             // Never enable accelerated billing on another engine based on the source engine's setting.
             val existingSpeed = staged?.takeIf { it.agent == choice.agent }?.speed
                 ?: if (crossEngine) false else opened.speed
@@ -413,7 +414,7 @@ class ModelOptions(private val rpc: TaskRpc) {
             val level = effort.takeIf(String::isNotEmpty) ?: JSONObject.NULL
             val needsSwitch = crossEngine || (staged != null && staged.agent != task.agent)
             val supportsSwitch = caps.opt("supportsSessionAgentSwitch") == true
-            if (needsSwitch && !supportsSwitch) throw ModelIssue("电脑端不支持切换任务引擎")
+            if (needsSwitch && !supportsSwitch) throw ModelIssue(tr(R.string.task_model_switch_unsupported))
             if (needsSwitch || supportsSwitch && (caps.opt("supportsRemoteModelWindowRebuild") == true ||
                     row.string("orcaRole") != null)) {
                 rpc.invoke("maker:switch-session-agent", args.put(choice.agent).put(choice.model)
@@ -445,7 +446,7 @@ class ModelOptions(private val rpc: TaskRpc) {
                 queued.provider != choice.providerId || switchingRoute && queued.implicit ||
                 effort.isNotEmpty() && queued.effort != effort)) ||
             saved.string("permissionMode") != row.string("permissionMode")) {
-            throw ModelIssue("未能确认模型设置，请刷新任务查看电脑端结果")
+            throw ModelIssue(tr(R.string.task_model_unconfirmed))
         }
         ModelSelection(updated, deferred)
     }
@@ -455,7 +456,7 @@ class ModelOptions(private val rpc: TaskRpc) {
         val fast = if (!switching && choice.model == task.model) opened.speed else false
         if (switching || opened.pending != null) {
             if (catalog.capabilities.opt("supportsSessionAgentSwitch") != true)
-                throw ModelIssue("电脑端不支持切换任务引擎")
+                throw ModelIssue(tr(R.string.task_model_switch_unsupported))
             val result = rpc.invoke("maker:switch-session-agent", JSONArray().put(task.id).put("acp")
                 .put(choice.model).put(choice.providerId).put(effort).put(fast))
             if (switching) return result
@@ -465,12 +466,12 @@ class ModelOptions(private val rpc: TaskRpc) {
             if ((result as? JSONObject)?.optBoolean("deferred") == true) return result
             val saved = session(task.id)
             if (saved.string("permissionMode") != opened.mode || pending(saved, catalog) != null)
-                throw ModelIssue("待生效的模型设置已变化，请刷新")
+                throw ModelIssue(tr(R.string.task_model_selection_changed))
             val updated = saved.task()
             if (updated.agent == "acp" && updated.providerId == choice.providerId && updated.model == choice.model &&
                 (effort.isEmpty() || updated.effort == effort)) return result
             verify(saved, task)
-            if (speed(saved) != opened.speed) throw ModelIssue("电脑上的任务设置已变化，请刷新")
+            if (speed(saved) != opened.speed) throw ModelIssue(tr(R.string.task_model_task_changed))
             currentCoroutineContext().ensureActive()
         }
         val selection = JSONObject().put("effort", effort.takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
@@ -480,10 +481,10 @@ class ModelOptions(private val rpc: TaskRpc) {
     }
 
     private fun verifyReceipt(result: Any?, id: String, choice: ModelOption, keepImplicit: Boolean) {
-        if (result == false) throw ModelIssue("设置未生效，请刷新后重试")
+        if (result == false) throw ModelIssue(tr(R.string.task_model_not_applied))
         if (result !is JSONObject) return
         if (result.has("contextWindowConfirmationRequired") || result.has("contextTokensForConfirmation"))
-            throw ModelIssue("需要在电脑端确认上下文窗口调整")
+            throw ModelIssue(tr(R.string.task_model_context_confirmation))
         if (result.optBoolean("superseded") || result.optBoolean("sameEngineSuperseded") ||
             result.optBoolean("ignored") || !result.optBoolean("ok", true) ||
             result.string("sessionId")?.let { it != id } == true ||
@@ -492,15 +493,17 @@ class ModelOptions(private val rpc: TaskRpc) {
             result.string("model")?.let { it != choice.model } == true ||
             result.has("providerId") && !(keepImplicit && result.isNull("providerId")) &&
                 result.string("providerId") != choice.providerId)
-            throw ModelIssue("设置未生效，请刷新后重试")
+            throw ModelIssue(tr(R.string.task_model_not_applied))
     }
 }
 
-private val builtinAgents = listOf("claude-code", "codex", "pi")
+internal val builtinAgents = listOf("claude-code", "codex", "pi")
+internal fun pickerCapabilities(): JSONObject = JSONObject().put("capabilities",
+    JSONArray().put("provider-logo-kinds-v2").put("provider-picker-v1").put("mobile-bound-byok-picker-v1"))
 private val nonChatGroups = setOf("image", "video", "audio", "tts", "stt", "realtime", "embedding",
     "decision", "rerank", "compression", "other")
 
-private fun JSONObject.selectableChatModel(provider: JSONObject): Boolean {
+internal fun JSONObject.selectableChatModel(provider: JSONObject): Boolean {
     val id = string("id") ?: return false
     if (optBoolean("disabled") || string("status") == "retired" ||
         string("availability") == "requires_payment") return false

@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.net.LinkError
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,7 +20,7 @@ suspend fun TaskRpc.changeTask(task: Task, action: TaskAction): Task {
             task.activityAt?.let { Instant.ofEpochMilli(it).toString() } ?: JSONObject.NULL)
         TaskAction.REOPEN -> {
             val handled = task.inboxHandledAt?.takeIf { task.manuallyCompleted }
-                ?: throw IOException("任务已更新，请刷新后再操作")
+                ?: throw IOException(tr(R.string.task_action_task_updated))
             patch.put("inboxHandled", JSONObject().put("reopen", Instant.ofEpochMilli(handled).toString()))
         }
     }
@@ -26,12 +28,12 @@ suspend fun TaskRpc.changeTask(task: Task, action: TaskAction): Task {
         invoke("local-db:sessions:patch-meta", JSONArray().put(task.id).put(patch)) as? JSONObject
     } catch (e: LinkError) {
         when (e.code) {
-            "PRECONDITION_FAILED" -> throw IOException("任务状态已变化，请刷新后再操作", e)
-            "INVALID_PARAMS" -> throw IOException("电脑端不支持这项操作，请更新 Cindy", e)
+            "PRECONDITION_FAILED" -> throw IOException(tr(R.string.task_action_state_changed), e)
+            "INVALID_PARAMS" -> throw IOException(tr(R.string.task_action_unsupported), e)
             else -> throw e
         }
     }
-    fun unconfirmed(): Nothing = throw IOException("电脑未确认任务状态，请刷新查看")
+    fun unconfirmed(): Nothing = throw IOException(tr(R.string.task_action_unconfirmed))
     if (reply == null || reply.string("id") != task.id ||
         reply.string("status")?.let { it != "active" } == true) unconfirmed()
     // Preserve the list's preview, buddy and attention overlays, which are absent on a patch reply.

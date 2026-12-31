@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.agentnet
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.net.Computer
 import okhttp3.Request
 import org.json.JSONArray
@@ -23,7 +25,7 @@ internal fun agentBase64(bytes: ByteArray): String =
     Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 
 internal fun checkTrust(valid: Boolean) {
-    if (!valid) throw IOException("AgentNet 设备证书或身份校验失败，已停止连接")
+    if (!valid) throw IOException(tr(R.string.lite_agent_identity_error))
 }
 
 internal fun encodedBytes(value: String, count: Int): Boolean = runCatching {
@@ -57,7 +59,7 @@ internal class AgentCertificate(
 )
 
 private fun JSONObject.checkedId(name: String): String =
-    (opt(name) as? String)?.takeIf(identifier::matches) ?: throw IOException("AgentNet 设备标识无效")
+    (opt(name) as? String)?.takeIf(identifier::matches) ?: throw IOException(tr(R.string.lite_agent_id))
 
 private fun JSONObject.millis(name: String): Long {
     val value = opt(name)
@@ -72,7 +74,7 @@ internal class AgentProof(
     private val command: (String, JSONObject) -> Any?
 ) {
     private val identity = command("identity", JSONObject()) as? JSONObject
-        ?: throw IOException("无法读取 AgentNet 本机身份")
+        ?: throw IOException(tr(R.string.lite_agent_local_identity))
     private val signing = identity.optString("signingKey")
     private val transport = identity.optString("transportKey")
 
@@ -84,7 +86,7 @@ internal class AgentProof(
 
     private fun sign(text: String): String {
         val result = command("sign", JSONObject().put("text", text)) as? String
-        return result?.takeIf { encodedBytes(it, 64) } ?: throw IOException("AgentNet 身份签名失败")
+        return result?.takeIf { encodedBytes(it, 64) } ?: throw IOException(tr(R.string.lite_agent_sign))
     }
 
     fun enrollment(name: String): JSONObject {
@@ -121,7 +123,7 @@ internal class AgentProof(
     fun local(value: JSONObject, now: Long, previous: AgentCertificate? = null, stored: Boolean = false): AgentCertificate {
         val root = value.optString("rootPublicKey")
         if (previous != null) checkTrust(root == previous.root)
-        val json = value.optJSONObject("certificate") ?: throw IOException("未收到 AgentNet 设备证书")
+        val json = value.optJSONObject("certificate") ?: throw IOException(tr(R.string.lite_agent_certificate))
         val cert = verify(root, json, now)
         checkTrust(cert.deviceId == device && cert.signingKey == signing && cert.transportKey == transport)
         if (previous != null) checkTrust(previous.networkId == cert.networkId && cert.issuedAt >= previous.issuedAt)
@@ -133,7 +135,7 @@ internal class AgentProof(
         checkTrust(path == "$AGENT_PATH/directory" || path == "$AGENT_PATH/ws")
         checkTrust(now < local.expiresAt && now >= local.issuedAt - 30_000)
         val random = command("random", JSONObject()) as? String
-        if (random == null || !encodedBytes(random, 32)) throw IOException("无法生成 AgentNet 请求标识")
+        if (random == null || !encodedBytes(random, 32)) throw IOException(tr(R.string.lite_agent_request))
         val nonce = random.take(24)
         val signed = sign(wire("cindy-agent-net/request/2", "GET", path, agentBase64(digest("")), now, nonce))
         val proof = JSONObject().put("at", now).put("nonce", nonce).put("signature", signed)
@@ -156,21 +158,21 @@ internal class AgentProof(
             when (message.opt("type")) {
                 "hello" -> checkTrust(message.opt("deviceId") == device && message.opt("protocolVersion") == 2)
                 "directory" -> Unit
-                else -> throw IOException("无法识别 AgentNet 设备列表更新")
+                else -> throw IOException(tr(R.string.lite_agent_directory_update))
             }
         }
         // Ignore all guest grants. Only a current, root-signed certificate within
         // this account can supply a desktop key. Revoked devices disappear here.
-        val rows = message.optJSONArray("devices") ?: throw IOException("AgentNet 未返回设备列表")
+        val rows = message.optJSONArray("devices") ?: throw IOException(tr(R.string.lite_agent_directory))
         checkTrust(rows.length() <= 256)
         val seenIds = HashSet<String>()
         val seenKeys = HashSet<String>()
         val computers = mutableListOf<AgentPeer>()
         val phones = mutableListOf<Computer>()
         for (index in 0 until rows.length()) {
-            val row = rows.optJSONObject(index) ?: throw IOException("AgentNet 设备信息无效")
+            val row = rows.optJSONObject(index) ?: throw IOException(tr(R.string.lite_agent_device))
             val cert = verify(local.root, row.optJSONObject("certificate")
-                ?: throw IOException("缺少 AgentNet 设备证书"), now)
+                ?: throw IOException(tr(R.string.lite_agent_missing_certificate)), now)
             checkTrust(cert.networkId == local.networkId && seenIds.add(cert.deviceId))
             if (cert.deviceId == device) {
                 checkTrust(cert.transportKey == transport && cert.signingKey == signing && cert.expiresAt > now)
@@ -184,13 +186,13 @@ internal class AgentProof(
             val platform = (row.opt("platform") as? String).orEmpty().trim().lowercase()
             val mobile = platform in mobilePlatforms
             val name = (row.opt("name") as? String)?.trim().orEmpty()
-                .ifBlank { (row.opt("selfName") as? String).orEmpty().ifBlank { platform.ifBlank { "电脑" } } }
+                .ifBlank { (row.opt("selfName") as? String).orEmpty().ifBlank { platform.ifBlank { tr(R.string.lite_computer) } } }
             val computer = Computer(cert.deviceId, name, platform, row.opt("online") == true,
                 !mobile && row.opt("remoteControlEnabled") == true, row.opt("busy") == true)
             if (mobile) phones.add(computer)
             else computers.add(AgentPeer(computer, cert.transportKey, cert.expiresAt))
         }
-        if (device !in seenIds) throw IOException("此设备已从 AgentNet 账号中移除，请在电脑上检查设备授权")
+        if (device !in seenIds) throw IOException(tr(R.string.lite_agent_removed))
         return AgentDirectory(
             peers = computers.sortedByDescending { it.computer.online && it.computer.enabled },
             phones = phones.sortedByDescending { it.online }

@@ -36,17 +36,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.armyja.cindylite.*
+import dev.armyja.cindylite.BuildConfig
+import dev.armyja.cindylite.ConversationTarget
+import dev.armyja.cindylite.LiteModel
+import dev.armyja.cindylite.Page
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.Tab
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.pendingCount
+import dev.armyja.cindylite.tr
 
 private val c @Composable get() = MaterialTheme.colorScheme
-private val headings = listOf("伙伴", "任务", "我的")
+private val headings = listOf(R.string.wb_buddies, R.string.wb_tasks, R.string.wb_profile)
 private val glyphs = listOf(Icons.Rounded.Groups, Icons.Rounded.Forum, Icons.Rounded.Person)
 private val tile = RoundedCornerShape(16.dp)
+// The capsule floats over the content. Only the end of each list clears its touch area.
+internal val dockClearance = 68.dp
 
 @Composable
-fun Workbench(vm: LiteModel, scroll: LazyListState) {
+fun Workbench(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
     val state = rememberSaveableStateHolder()
     val focus = vm.tab
     var settings by rememberSaveable { mutableStateOf(false) }
@@ -54,42 +62,42 @@ fun Workbench(vm: LiteModel, scroll: LazyListState) {
         PageArrival(forward = true) { Settings(vm) { settings = false } }
         return
     }
-    Column(Modifier.fillMaxSize()) {
-        Box(Modifier.weight(1f)) {
-            val target = focus
-            state.SaveableStateProvider(target.name) {
-                Column(Modifier.fillMaxSize()) {
-                    when {
-                        target == Tab.PROFILE -> Profile(vm) { settings = true }
-                        target == Tab.PEOPLE -> People(vm)
-                        else -> {
+    Box(Modifier.fillMaxSize()) {
+        val boards = vm.boards
+        val pending = remember(boards) { boards.sumOf { it.pendingCount() } }
+        state.SaveableStateProvider(focus.name) {
+            Column(Modifier.fillMaxSize()) {
+                when {
+                    focus == Tab.PROFILE -> Profile(vm) { settings = true }
+                    focus == Tab.PEOPLE -> People(vm)
+                    else -> {
+                        if (vm.page == Page.TASKS) {
                             if (vm.allDevices) vm.collectionIssue?.let { Issue(it, vm::refresh) }
                             vm.inboxError?.let { Issue(it, vm::refresh) }
-                            TaskBoard(vm, scroll)
                         }
+                        TaskBoard(vm, scroll, dual)
                     }
                 }
             }
         }
-        Dock(vm)
+        Dock(focus, pending, vm.animate, Modifier.align(Alignment.BottomCenter)) { page ->
+            vm.fromTaskList { vm.navigate(page) }
+        }
     }
 }
 
 @Composable
-private fun Dock(vm: LiteModel) {
-    val active = vm.tab
+internal fun Dock(active: Tab, pending: Int, animate: Boolean, modifier: Modifier = Modifier, navigate: (Tab) -> Unit) {
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1f else -1f
-    val boards = vm.boards
-    val pending = remember(boards) { boards.sumOf { it.pendingCount() } }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
+    Row(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Surface(Modifier.weight(1f), color = c.surfaceContainerHigh, shape = CircleShape,
             border = BorderStroke(1.dp, c.outlineVariant)) {
             BoxWithConstraints(Modifier.fillMaxWidth().padding(3.dp)) {
                 val width = maxWidth / Tab.entries.size
                 val position = animateFloatAsState(active.ordinal.toFloat(),
-                    if (vm.animate) spring(dampingRatio = 1f, stiffness = 950f) else snap(),
-                    label = "切换栏目")
+                    if (animate) spring(dampingRatio = 1f, stiffness = 950f) else snap(),
+                    label = "Dock selection")
                 Box(Modifier.size(width, 48.dp).graphicsLayer {
                     translationX = direction * position.value * size.width
                 }.background(c.background, CircleShape))
@@ -99,13 +107,13 @@ private fun Dock(vm: LiteModel) {
                         val tint = if (current) c.primary else c.onSurfaceVariant
                         val touches = remember { MutableInteractionSource() }
                         val pressed by touches.collectIsPressedAsState()
-                        val scale = animateFloatAsState(if (pressed && vm.animate) .94f else 1f,
-                            if (vm.animate) spring(dampingRatio = .90f, stiffness = if (pressed) 1250f else 640f)
-                            else snap(), label = "按下栏目")
+                        val scale = animateFloatAsState(if (pressed && animate) .94f else 1f,
+                            if (animate) spring(dampingRatio = .90f, stiffness = if (pressed) 1250f else 640f)
+                            else snap(), label = "Dock press")
                         Column(Modifier.weight(1f).height(48.dp).clip(CircleShape)
                             .semantics { selected = current }
                             .clickable(interactionSource = touches, indication = null, role = Role.Tab) {
-                                if (!current) vm.navigate(page)
+                                if (!current) navigate(page)
                             }.graphicsLayer { scaleX = scale.value; scaleY = scale.value },
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center) {
@@ -114,7 +122,7 @@ private fun Dock(vm: LiteModel) {
                                 if (page == Tab.TASKS && !current && pending > 0) Box(Modifier.align(Alignment.TopEnd)
                                     .offset(x = 4.dp).size(7.dp).background(c.tertiary, CircleShape))
                             }
-                            Text(headings[i], color = tint, fontSize = 10.sp, lineHeight = 15.sp,
+                            Text(tr(headings[i]), color = tint, fontSize = 10.sp, lineHeight = 15.sp,
                                 fontWeight = FontWeight.Medium, maxLines = 1)
                         }
                     }
@@ -154,9 +162,9 @@ private fun Line(icon: ImageVector, title: String, detail: String, onClick: (() 
         Icon(icon, null, Modifier.size(21.dp), tint = c.onSurfaceVariant)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall,
-                color = c.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                color = c.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
         trailing()
     }
@@ -174,26 +182,26 @@ private fun Devices(vm: LiteModel, back: () -> Unit, open: (Computer) -> Unit) {
     BackHandler(onBack = back)
     Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 2.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回设置") }
-        Text("设备", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr(R.string.wb_back_settings)) }
+        Text(tr(R.string.wb_devices), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
     }
     vm.devicesIssue?.let { Issue(it, vm::refreshComputers) }
     PullToRefreshBox(isRefreshing = vm.devicesLoading, onRefresh = vm::refreshComputers) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)) {
             if (vm.computers.isEmpty() && !vm.devicesLoading && vm.devicesIssue == null) item {
-                EmptyPanel(Icons.Rounded.Computer, "还没有可用的电脑",
-                    "请在电脑上登录同一国际版账号，开启同账号设备控制。如需切换连接方式，请前往「我的 → 设置」。")
+                EmptyPanel(Icons.Rounded.Computer, tr(R.string.wb_devices_empty),
+                    tr(R.string.wb_devices_hint))
             }
             for (online in listOf(true, false)) {
                 val group = vm.computers.filter { it.online == online }
                 if (group.isEmpty()) continue
-                item { Label((if (online) "在线" else "离线") + "  ·  " + group.size) }
+                item { Label((if (online) tr(R.string.wb_online) else tr(R.string.wb_offline)) + "  ·  " + group.size) }
                 itemsIndexed(group, key = { _, pc -> pc.id }, contentType = { _, _ -> "computer" }) { i, pc ->
                     DeviceRow(pc, vm.connected && vm.computer?.id == pc.id, i, group.size) { open(pc) }
                 }
             }
             if (vm.phones.isNotEmpty()) {
-                item { Label("其他移动设备  ·  " + vm.phones.size) }
+                item { Label(tr(R.string.wb_other_mobile) + "  ·  " + vm.phones.size) }
                 itemsIndexed(vm.phones, key = { _, phone -> phone.id }, contentType = { _, _ -> "phone" }) { i, phone ->
                     DeviceRow(phone, false, i, vm.phones.size, null)
                 }
@@ -222,43 +230,46 @@ private fun Settings(vm: LiteModel, back: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 2.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回我的") }
-            Text("设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr(R.string.wb_back_profile)) }
+            Text(tr(R.string.wb_settings), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         }
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-            Label("连接")
+            Label(tr(R.string.wb_connections))
             Surface(shape = tile) {
                 Column {
-                    Line(Icons.Rounded.Devices, "设备", "", {
+                    Line(Icons.Rounded.Devices, tr(R.string.wb_devices), "", {
                         showDevices = true
                         vm.refreshComputers()
                     }) {
                         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.onSurfaceVariant)
                     }
-                    Line(Icons.Rounded.SwapHoriz, "连接方式", "", { picker = true }) {
+                    Line(Icons.Rounded.SwapHoriz, tr(R.string.wb_connection_type), "", { picker = true }) {
                         Text(if (vm.encrypted) "AgentNet" else "Device Link",
                             color = c.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.onSurfaceVariant)
                     }
                 }
             }
-            Label("外观与交互")
+            NewTaskPermissionPreference(vm)
+            Label(tr(R.string.wb_appearance))
             Surface(shape = tile) {
                 Column {
-                    Preference(Icons.Rounded.DarkMode, "深色外观", vm.dark, vm::theme)
-                    Preference(Icons.AutoMirrored.Rounded.ViewList, "紧凑任务列表", vm.compact, vm::density)
-                    Preference(Icons.Rounded.Animation, "切换动效", vm.animate, vm::motion)
+                    Preference(Icons.Rounded.DarkMode, tr(R.string.wb_dark_mode), vm.dark, vm::theme)
+                    Preference(Icons.AutoMirrored.Rounded.ViewList, tr(R.string.wb_compact_list), vm.compact, vm::density)
+                    Preference(Icons.Rounded.Animation, tr(R.string.wb_motion), vm.animate, vm::motion)
+                    HorizontalDivider(Modifier.padding(start = 48.dp), color = c.outlineVariant)
+                    LanguagePreference()
                 }
             }
         }
     }
     if (picker) ModalBottomSheet(onDismissRequest = { picker = false }, containerColor = c.surface) {
-        Text("连接方式", Modifier.padding(20.dp, 4.dp), style = MaterialTheme.typography.titleLarge,
+        Text(tr(R.string.wb_connection_type), Modifier.padding(20.dp, 4.dp), style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold)
         listOf(true, false).forEach { secure ->
             Line(if (secure) Icons.Rounded.Lock else Icons.Rounded.Link,
                 if (secure) "AgentNet" else "Device Link",
-                if (secure) "默认方式，使用设备证书和端到端加密中继" else "兼容连接，仅使用 TLS 加密",
+                if (secure) tr(R.string.wb_agentnet_description) else tr(R.string.wb_device_link_description),
                 {
                     picker = false
                     if (secure != vm.encrypted) {
@@ -266,10 +277,10 @@ private fun Settings(vm: LiteModel, back: () -> Unit) {
                         back()
                     }
                 }) {
-                if (secure == vm.encrypted) Icon(Icons.Rounded.Check, "已选择", tint = c.primary)
+                if (secure == vm.encrypted) Icon(Icons.Rounded.Check, tr(R.string.wb_selected), tint = c.primary)
             }
         }
-        if (vm.computer != null) Text("切换会断开当前电脑，已启动的任务将继续运行。",
+        if (vm.computer != null) Text(tr(R.string.wb_switch_warning),
             Modifier.padding(20.dp, 8.dp), color = c.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(18.dp))
     }
@@ -289,11 +300,11 @@ private fun DeviceRow(pc: Computer, current: Boolean, index: Int, count: Int, cl
     }
     val mobile = click == null
     val status = when {
-        mobile -> if (pc.online) "在线" else "离线"
+        mobile -> if (pc.online) tr(R.string.wb_online) else tr(R.string.wb_offline)
         !pc.online -> ""
-        !pc.enabled -> "未授权"
-        current -> "当前"
-        pc.busy -> "运行中"
+        !pc.enabled -> tr(R.string.wb_unauthorized)
+        current -> tr(R.string.wb_current)
+        pc.busy -> tr(R.string.wb_running)
         else -> ""
     }
     val color = when {
@@ -313,7 +324,7 @@ private fun DeviceRow(pc: Computer, current: Boolean, index: Int, count: Int, cl
         if (status.isNotEmpty()) Text(status, color = color, style = MaterialTheme.typography.labelMedium)
         if (!mobile && pc.online && pc.enabled) {
             Icon(if (current) Icons.Rounded.Check else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                if (current) "当前电脑" else "连接", Modifier.size(16.dp), tint = color)
+                if (current) tr(R.string.wb_current_computer) else tr(R.string.wb_connect), Modifier.size(16.dp), tint = color)
         }
     }
 }
@@ -346,17 +357,17 @@ private fun People(vm: LiteModel) {
     var folded by rememberSaveable { mutableIntStateOf(0) }
     val refresh = { cloud.refreshRoster(); vm.refreshPeople() }
     val loading = vm.buddyLoading || cloud.rosterLoading || (vm.allDevices && vm.loading)
-    Heading("伙伴")
+    Heading(tr(R.string.wb_buddies))
     (cloud.rosterError ?: vm.buddyError)?.let { Issue(it, refresh) }
     PullToRefreshBox(isRefreshing = false, onRefresh = refresh) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(14.dp, 0.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = dockClearance)) {
             item {
-                RosterHeader("伙伴", count, folded and 1 != 0) { folded = folded xor 1 }
+                RosterHeader(tr(R.string.wb_buddies), count, folded and 1 != 0) { folded = folded xor 1 }
             }
             if (folded and 1 == 0) {
                 itemsIndexed(actors, key = { _, actor -> "cloud/" + actor.id }) { i, actor ->
                     val home = vm.computers.firstOrNull { it.id == actor.homeDeviceId }
-                    RosterRow(i, count, actor.name, home?.name ?: "云端", false, actor.avatar) {
+                    RosterRow(i, count, actor.name, home?.name ?: tr(R.string.wb_cloud), false, actor.avatar) {
                         vm.openRoom(ConversationTarget(actor = actor))
                     }
                 }
@@ -366,17 +377,17 @@ private fun People(vm: LiteModel) {
                         listOf(pc.name, buddy.detail).filter { it.isNotBlank() }.joinToString(" · "), false, buddy.avatar, go)
                 }
                 if (!loading && count == 0 && cloud.rosterError == null && vm.buddyError == null) item {
-                    RosterEmpty(if (vm.computer == null && !vm.allDevices) "暂无云端伙伴，连接电脑后可查看本地伙伴" else "暂无伙伴")
+                    RosterEmpty(if (vm.computer == null && !vm.allDevices) tr(R.string.wb_no_cloud_buddies) else tr(R.string.wb_no_buddies))
                 }
             }
-            item { RosterHeader("群聊", groups.size, folded and 2 != 0) { folded = folded xor 2 } }
+            item { RosterHeader(tr(R.string.wb_groups), groups.size, folded and 2 != 0) { folded = folded xor 2 } }
             if (folded and 2 == 0) {
                 itemsIndexed(groups, key = { _, group -> "room/" + group.id }) { i, group ->
                     RosterRow(i, groups.size, group.name, group.description, true) {
                         vm.openRoom(ConversationTarget(group = group))
                     }
                 }
-                if (!loading && groups.isEmpty() && cloud.rosterError == null) item { RosterEmpty("暂无群聊") }
+                if (!loading && groups.isEmpty() && cloud.rosterError == null) item { RosterEmpty(tr(R.string.wb_no_groups)) }
             }
         }
     }
@@ -389,7 +400,7 @@ private fun RosterHeader(name: String, count: Int, folded: Boolean, toggle: () -
         Text("$name  ·  $count", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
             color = c.onSurfaceVariant)
         Icon(if (folded) Icons.AutoMirrored.Rounded.KeyboardArrowRight else Icons.Rounded.ExpandMore,
-            if (folded) "展开" else "收起", Modifier.size(17.dp), tint = c.onSurfaceVariant)
+            if (folded) tr(R.string.wb_expand) else tr(R.string.wb_collapse), Modifier.size(17.dp), tint = c.onSurfaceVariant)
     }
 }
 
@@ -405,7 +416,7 @@ private fun RosterRow(index: Int, size: Int, title: String, detail: String, grou
                 color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (open != null) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            if (group) "打开群聊" else "打开伙伴会话", Modifier.size(16.dp), tint = c.onSurfaceVariant)
+            if (group) tr(R.string.wb_open_group) else tr(R.string.wb_open_buddy), Modifier.size(16.dp), tint = c.onSurfaceVariant)
     }
 }
 
@@ -418,37 +429,37 @@ private fun RosterEmpty(text: String) {
 @Composable
 private fun Profile(vm: LiteModel, settings: () -> Unit) {
     var confirm by remember { mutableStateOf(false) }
-    Heading("我的")
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+    Heading(tr(R.string.wb_profile))
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = dockClearance)) {
         Surface(shape = tile) {
-            Line(Icons.Rounded.AccountCircle, vm.account, "Cindy 国际版")
+            Line(Icons.Rounded.AccountCircle, vm.account, tr(R.string.wb_global))
         }
         UsagePanel(vm)
-        Label("应用")
+        Label(tr(R.string.wb_app))
         Surface(shape = tile) {
             Column {
-                Line(Icons.Rounded.Settings, "设置", "", settings) {
+                Line(Icons.Rounded.Settings, tr(R.string.wb_settings), "", settings) {
                     Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.onSurfaceVariant)
                 }
                 HorizontalDivider(Modifier.padding(start = 50.dp), color = c.outlineVariant)
-                Line(Icons.Rounded.PhoneAndroid, "本机", "${Build.MODEL}  ·  Android ${Build.VERSION.RELEASE}")
+                Line(Icons.Rounded.PhoneAndroid, tr(R.string.wb_this_device), "${Build.MODEL}  ·  Android ${Build.VERSION.RELEASE}")
             }
         }
-        Label("关于")
+        Label(tr(R.string.wb_about))
         Surface(shape = tile) {
-            Line(Icons.Rounded.Info, "Cindy Lite  ${BuildConfig.VERSION_NAME}", "独立开发的非官方客户端 · Apache 2.0")
+            Line(Icons.Rounded.Info, "Cindy Lite  ${BuildConfig.VERSION_NAME}", tr(R.string.wb_about_license))
         }
         Spacer(Modifier.height(8.dp))
         TextButton(onClick = { confirm = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
             Icon(Icons.AutoMirrored.Rounded.Logout, null, Modifier.size(17.dp), tint = c.onSurfaceVariant)
             Spacer(Modifier.width(8.dp))
-            Text("退出登录", color = c.onSurfaceVariant)
+            Text(tr(R.string.wb_sign_out), color = c.onSurfaceVariant)
         }
     }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("退出 Cindy Lite？") },
-        text = { Text("清除本机登录会话，保留加密的设备身份。电脑上的任务会继续运行。") },
-        confirmButton = { TextButton(onClick = { confirm = false; vm.logout() }) { Text("退出登录") } },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } })
+    if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text(tr(R.string.wb_sign_out_title)) },
+        text = { Text(tr(R.string.wb_sign_out_hint)) },
+        confirmButton = { TextButton(onClick = { confirm = false; vm.logout() }) { Text(tr(R.string.wb_sign_out)) } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text(tr(R.string.wb_cancel)) } })
 }
 
 @Composable

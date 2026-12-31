@@ -35,6 +35,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 
 internal val LocalTablePreview = staticCompositionLocalOf { false }
 private const val PreviewRows = 6
@@ -68,7 +70,7 @@ internal fun MarkdownTable(
             ) {
                 Icon(Icons.Rounded.TableChart, null, Modifier.size(18.dp), tint = colors.primary)
                 IconButton(onClick = { fullScreen = true }, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Rounded.OpenInFull, "全屏查看表格", Modifier.size(18.dp), tint = colors.primary)
+                    Icon(Icons.Rounded.OpenInFull, tr(R.string.chat_table_fullscreen), Modifier.size(18.dp), tint = colors.primary)
                 }
             }
             CompositionLocalProvider(LocalTablePreview provides !expanded) {
@@ -89,7 +91,7 @@ internal fun MarkdownTable(
                     horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(if (expanded) "收起" else "展开", color = colors.primary,
+                    Text(if (expanded) tr(R.string.chat_collapse) else tr(R.string.chat_expand), color = colors.primary,
                         style = MaterialTheme.typography.labelMedium)
                     Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                         null, Modifier.size(17.dp), tint = colors.primary)
@@ -121,14 +123,14 @@ private fun TableDialog(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(end = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = close) { Icon(Icons.Rounded.Close, "关闭表格") }
+                    IconButton(onClick = close) { Icon(Icons.Rounded.Close, tr(R.string.chat_table_close)) }
                     Spacer(Modifier.weight(1f))
                     if (!cardsOnly) {
                         Row(
                             Modifier.clip(RoundedCornerShape(14.dp)).background(colors.surfaceVariant)
                                 .padding(3.dp).selectableGroup()
                         ) {
-                            listOf("表格", "逐行").forEachIndexed { index, title ->
+                            listOf(tr(R.string.chat_table_grid), tr(R.string.chat_table_rows)).forEachIndexed { index, title ->
                                 val selected = cards == (index == 1)
                                 Box(
                                     Modifier.clip(RoundedCornerShape(11.dp))
@@ -240,11 +242,11 @@ private fun TableCards(
             val values = rows[index]
             Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = colors.surface) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("第 ${index + 1} 行", color = colors.primary,
+                    Text(tr(R.string.chat_table_row, index + 1), color = colors.primary,
                         style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                     headers.forEachIndexed { column, field ->
                         HorizontalDivider(Modifier.padding(vertical = 10.dp), color = colors.outlineVariant)
-                        CellMarkdown(field.ifBlank { "第 ${column + 1} 列" }, TextAlign.Start, true)
+                        CellMarkdown(field.ifBlank { tr(R.string.chat_table_column, column + 1) }, TextAlign.Start, true)
                         Spacer(Modifier.height(4.dp))
                         CellMarkdown(values.getOrNull(column).orEmpty().ifBlank { "—" }, TextAlign.Start, false)
                     }

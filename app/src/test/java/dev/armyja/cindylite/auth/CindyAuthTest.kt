@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.auth
 
+import dev.armyja.cindylite.LocalizedTest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -24,7 +25,7 @@ import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-class CindyAuthTest {
+class CindyAuthTest : LocalizedTest() {
     private class MemoryVault(var refresh: String? = null) : SessionVault {
         override val deviceId = "f4edb54e-c805-459a-87d4-276978943c91"
         override fun read() = refresh

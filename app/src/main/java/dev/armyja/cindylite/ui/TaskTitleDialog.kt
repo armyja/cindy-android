@@ -18,6 +18,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.net.LinkError
 import dev.armyja.cindylite.net.LoginRequired
 import dev.armyja.cindylite.tasks.TASK_TITLE_LIMIT
@@ -36,6 +38,7 @@ private enum class TitleAction { GENERATE, SAVE }
 
 private fun selectedTitle(text: String) = TextFieldValue(text, selection = TextRange(0, text.length))
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TaskTitleDialog(task: Task, rpc: TaskRpc, onSaved: (String) -> Unit, dismiss: () -> Unit) {
     key(task.id, rpc) {
@@ -91,7 +94,7 @@ internal fun TaskTitleDialog(task: Task, rpc: TaskRpc, onSaved: (String) -> Unit
         AlertDialog(
             onDismissRequest = { if (action != TitleAction.SAVE) close() },
             containerColor = colors.surface,
-            title = { Text("修改任务标题") },
+            title = { Text(tr(R.string.chat_edit_title)) },
             text = {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                     OutlinedTextField(
@@ -106,56 +109,57 @@ internal fun TaskTitleDialog(task: Task, rpc: TaskRpc, onSaved: (String) -> Unit
                         singleLine = true,
                         readOnly = action != null,
                         isError = invalid,
-                        placeholder = { Text("输入任务标题") },
+                        placeholder = { Text(tr(R.string.chat_title_prompt)) },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { runRequest(TitleAction.SAVE) })
                     )
                     LaunchedEffect(focus) { focus.requestFocus() }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { runRequest(TitleAction.GENERATE) },
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = { runRequest(TitleAction.GENERATE) }, modifier = Modifier.weight(1f, fill = false),
                             enabled = action == null && conflict == null) {
                             if (generating) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                             else Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(17.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (generating) "正在生成…" else "AI 生成")
+                            Text(if (generating) tr(R.string.chat_title_generating) else tr(R.string.chat_title_generate))
                         }
-                        Spacer(Modifier.weight(1f))
-                        Text("${draft.text.length}/$TASK_TITLE_LIMIT", style = MaterialTheme.typography.labelMedium,
+                        Text("${draft.text.length}/$TASK_TITLE_LIMIT", Modifier.padding(start = 6.dp),
+                            style = MaterialTheme.typography.labelMedium,
                             color = if (invalid) colors.error else colors.onSurfaceVariant)
                     }
                     val changed = conflict
                     if (changed != null) {
-                        Text("其他设备已改名为「$changed」", color = colors.error,
+                        Text(tr(R.string.chat_title_conflict, changed), color = colors.error,
                             maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                        Row {
+                        FlowRow {
                             TextButton(onClick = {
                                 original = original.copy(title = changed)
                                 draft = selectedTitle(changed)
                                 conflict = null
                                 focus.requestFocus()
-                            }) { Text("载入新标题") }
+                            }) { Text(tr(R.string.chat_title_load)) }
                             TextButton(onClick = {
                                 original = original.copy(title = changed)
                                 conflict = null
                                 focus.requestFocus()
-                            }) { Text("保留草稿") }
+                            }) { Text(tr(R.string.chat_title_keep)) }
                         }
                     } else {
-                        val error = problem ?: if (invalid) "请输入不超过 $TASK_TITLE_LIMIT 个字符的单行标题" else null
-                        Text(error ?: "电脑会根据任务对话生成建议，保存后生效。",
+                        val error = problem ?: if (invalid) tr(R.string.chat_title_invalid, TASK_TITLE_LIMIT) else null
+                        Text(error ?: tr(R.string.chat_title_hint),
                             style = MaterialTheme.typography.bodySmall,
                             color = if (error == null) colors.onSurfaceVariant else colors.error)
                     }
                 }
             },
-            dismissButton = { TextButton(onClick = { close() }, enabled = !saving) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { close() }, enabled = !saving) { Text(tr(R.string.chat_cancel)) } },
             confirmButton = {
                 Button(onClick = { runRequest(TitleAction.SAVE) }, enabled = canSave) {
                     if (saving) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(6.dp))
                     }
-                    Text(if (saving) "保存中…" else "保存")
+                    Text(if (saving) tr(R.string.chat_title_saving) else tr(R.string.chat_title_save))
                 }
             }
         )
@@ -163,16 +167,16 @@ internal fun TaskTitleDialog(task: Task, rpc: TaskRpc, onSaved: (String) -> Unit
 }
 
 private fun titleError(error: Exception, action: TitleAction): String {
-    if (error is TaskTitleIssue) return error.message ?: "请刷新任务后重试"
-    if (error is LoginRequired) return "登录已过期，请重新登录"
+    if (error is TaskTitleIssue) return error.message ?: tr(R.string.chat_title_refresh)
+    if (error is LoginRequired) return tr(R.string.chat_title_login)
     val generating = action == TitleAction.GENERATE
     return when ((error as? LinkError)?.code) {
         "CHANNEL_NOT_ALLOWED", "VERSION_MISMATCH", "UNSUPPORTED_CAPABILITY" ->
-            if (generating) "电脑端暂不支持生成标题，可手动编辑" else "电脑端暂不支持改名"
-        "DEVICE_OFFLINE", "LINK_NOT_OPEN", "NOT_CONNECTED" -> "电脑已断开，请重新连接"
-        "NOT_FOUND" -> "找不到当前任务，请刷新"
-        "PERMISSION_DENIED", "ACCESS_REVOKED", "REMOTE_DISABLED" -> "当前连接没有这项操作的权限"
-        else -> if (generating) "生成失败，请检查电脑端的辅助模型或手动编辑"
-            else "未能确认保存结果，请刷新任务查看"
+            if (generating) tr(R.string.chat_title_ai_unsupported) else tr(R.string.chat_title_unsupported)
+        "DEVICE_OFFLINE", "LINK_NOT_OPEN", "NOT_CONNECTED" -> tr(R.string.chat_title_disconnected)
+        "NOT_FOUND" -> tr(R.string.chat_title_missing)
+        "PERMISSION_DENIED", "ACCESS_REVOKED", "REMOTE_DISABLED" -> tr(R.string.chat_title_denied)
+        else -> if (generating) tr(R.string.chat_title_ai_error)
+            else tr(R.string.chat_title_unconfirmed)
     }
 }

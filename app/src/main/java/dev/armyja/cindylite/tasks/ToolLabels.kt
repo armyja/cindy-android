@@ -1,11 +1,13 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import org.json.JSONObject
 
 internal enum class ToolKind { COMMAND, READ, EDIT, DIRECTORY, SEARCH, WEB, PLAN, TEAM, WAIT, PLUGIN, OTHER }
 
 internal data class ToolLabel(val kind: ToolKind, val action: String) {
-    fun title(active: Boolean) = if (active) "正在$action" else action
+    fun title(active: Boolean) = if (active) tr(R.string.tool_active, action) else action
 }
 
 private val fileName = Regex("""[\p{L}\p{N}_][\p{L}\p{N}._+ -]{0,47}\.[a-zA-Z0-9]{1,10}""")
@@ -32,49 +34,48 @@ internal fun ToolCall.label(): ToolLabel {
         val raw = input?.takeIf { it.length <= 4096 && it.trimStart().startsWith('{') } ?: return null
         return runCatching { JSONObject(raw) }.getOrNull()
     }
-    fun file(action: String, source: JSONObject? = fields()): ToolLabel {
-        val kind = if (action == "读取") ToolKind.READ else ToolKind.EDIT
-        val target = source.safeFile()?.let { " $it" } ?: "文件"
-        return ToolLabel(kind, action + target)
+    fun file(kind: ToolKind, generic: Int, named: Int, source: JSONObject? = fields()): ToolLabel {
+        val file = source.safeFile()
+        return ToolLabel(kind, if (file == null) tr(generic) else tr(named, file))
     }
     return when (key) {
         "bash", "exec", "shell", "execcommand", "shellcommand", "runcommand", "runshellcommand",
-        "runterminalcmd", "powershell", "运行命令", "执行命令" -> ToolLabel(ToolKind.COMMAND, "运行命令")
-        "writestdin", "commandstatus" -> ToolLabel(ToolKind.COMMAND, "查看命令输出")
-        "read", "readfile", "viewfile", "openfile", "notebookread", "读取文件" -> file("读取")
+        "runterminalcmd", "powershell", "运行命令", "执行命令" -> ToolLabel(ToolKind.COMMAND, tr(R.string.tool_command))
+        "writestdin", "commandstatus" -> ToolLabel(ToolKind.COMMAND, tr(R.string.tool_output))
+        "read", "readfile", "viewfile", "openfile", "notebookread", "读取文件" -> file(ToolKind.READ, R.string.tool_read, R.string.tool_read_name)
         "edit", "multiedit", "editfile", "notebookedit", "replace", "replacefilecontent",
-        "multireplacefilecontent", "applypatch", "编辑文件" -> file("编辑")
-        "write", "writefile", "writetofile", "写入文件" -> file("写入")
-        "createfile" -> file("创建")
-        "deletefile" -> file("删除")
+        "multireplacefilecontent", "applypatch", "编辑文件" -> file(ToolKind.EDIT, R.string.tool_edit, R.string.tool_edit_name)
+        "write", "writefile", "writetofile", "写入文件" -> file(ToolKind.EDIT, R.string.tool_write, R.string.tool_write_name)
+        "createfile" -> file(ToolKind.EDIT, R.string.tool_create, R.string.tool_create_name)
+        "deletefile" -> file(ToolKind.EDIT, R.string.tool_delete, R.string.tool_delete_name)
         "filechange" -> {
             val changes = fields()?.optJSONArray("changes")
             val change = changes?.takeIf { it.length() == 1 }?.optJSONObject(0)
             when (change?.optJSONObject("kind")?.string("type")) {
-                "add" -> file("创建", change)
-                "delete" -> file("删除", change)
-                else -> file("编辑", change)
+                "add" -> file(ToolKind.EDIT, R.string.tool_create, R.string.tool_create_name, change)
+                "delete" -> file(ToolKind.EDIT, R.string.tool_delete, R.string.tool_delete_name, change)
+                else -> file(ToolKind.EDIT, R.string.tool_edit, R.string.tool_edit_name, change)
             }
         }
-        "ls", "listdir", "listdirectory", "listfiles" -> ToolLabel(ToolKind.DIRECTORY, "查看目录")
-        "glob", "find", "findfiles", "findbyname" -> ToolLabel(ToolKind.SEARCH, "查找文件")
+        "ls", "listdir", "listdirectory", "listfiles" -> ToolLabel(ToolKind.DIRECTORY, tr(R.string.tool_dir))
+        "glob", "find", "findfiles", "findbyname" -> ToolLabel(ToolKind.SEARCH, tr(R.string.tool_find))
         "grep", "grepsearch", "searchfilecontent", "searchfiles", "codesearch" ->
-            ToolLabel(ToolKind.SEARCH, "搜索文件内容")
-        "websearch", "searchweb", "googlesearch" -> ToolLabel(ToolKind.WEB, "搜索网页")
-        "webfetch", "fetchurl", "readurlcontent", "openurl" -> ToolLabel(ToolKind.WEB, "读取网页")
-        "todowrite", "writetodos", "updateplan" -> ToolLabel(ToolKind.PLAN, "更新计划")
-        "askuser", "askuserquestion", "requestuserinput" -> ToolLabel(ToolKind.TEAM, "向你提问")
-        "task", "agent", "spawnagent", "createworker", "createworkers" -> ToolLabel(ToolKind.TEAM, "分派任务")
-        "sendmessage", "sendtoworker" -> ToolLabel(ToolKind.TEAM, "发送消息")
-        "waitagent", "wait" -> ToolLabel(ToolKind.WAIT, "等待结果")
-        "sleep" -> ToolLabel(ToolKind.WAIT, "等待")
-        "skill" -> ToolLabel(ToolKind.PLUGIN, "使用技能")
-        "ghostcall", "calltool" -> ToolLabel(ToolKind.PLUGIN, "调用插件")
-        "listtools", "toolsearch" -> ToolLabel(ToolKind.SEARCH, "查找工具")
+            ToolLabel(ToolKind.SEARCH, tr(R.string.tool_search))
+        "websearch", "searchweb", "googlesearch" -> ToolLabel(ToolKind.WEB, tr(R.string.tool_web_search))
+        "webfetch", "fetchurl", "readurlcontent", "openurl" -> ToolLabel(ToolKind.WEB, tr(R.string.tool_web_open))
+        "todowrite", "writetodos", "updateplan" -> ToolLabel(ToolKind.PLAN, tr(R.string.tool_plan))
+        "askuser", "askuserquestion", "requestuserinput" -> ToolLabel(ToolKind.TEAM, tr(R.string.tool_ask))
+        "task", "agent", "spawnagent", "createworker", "createworkers" -> ToolLabel(ToolKind.TEAM, tr(R.string.tool_delegate))
+        "sendmessage", "sendtoworker" -> ToolLabel(ToolKind.TEAM, tr(R.string.tool_send))
+        "waitagent", "wait" -> ToolLabel(ToolKind.WAIT, tr(R.string.tool_result))
+        "sleep" -> ToolLabel(ToolKind.WAIT, tr(R.string.tool_wait))
+        "skill" -> ToolLabel(ToolKind.PLUGIN, tr(R.string.tool_skill))
+        "ghostcall", "calltool" -> ToolLabel(ToolKind.PLUGIN, tr(R.string.tool_plugin))
+        "listtools", "toolsearch" -> ToolLabel(ToolKind.SEARCH, tr(R.string.tool_lookup))
         else -> when {
-            name.startsWith("mcp:") || name.startsWith("mcp__") -> ToolLabel(ToolKind.PLUGIN, "调用外部工具")
-            name.startsWith("collab:") -> ToolLabel(ToolKind.TEAM, "协调任务")
-            else -> ToolLabel(ToolKind.OTHER, "调用工具")
+            name.startsWith("mcp:") || name.startsWith("mcp__") -> ToolLabel(ToolKind.PLUGIN, tr(R.string.tool_external))
+            name.startsWith("collab:") -> ToolLabel(ToolKind.TEAM, tr(R.string.tool_collab))
+            else -> ToolLabel(ToolKind.OTHER, tr(R.string.tool_other))
         }
     }
 }

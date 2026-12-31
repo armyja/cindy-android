@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.net.LinkError
 import dev.armyja.cindylite.net.LoginRequired
 import kotlinx.coroutines.CancellationException
@@ -14,7 +15,7 @@ import org.junit.Test
 import java.io.IOException
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-class WorkspaceApiTest {
+class WorkspaceApiTest : LocalizedTest() {
     private val task = Task("child", "同名", null, "codex", "model", 1L, false, "")
     private val bot = Buddy("A", "同名", "", "room-A", "🦊")
 

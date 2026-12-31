@@ -1,11 +1,12 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.LocalizedTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-class ToolLabelsTest {
+class ToolLabelsTest : LocalizedTest() {
     private fun label(name: String, input: String? = null) = ToolCall("row", "u", name, input).label()
 
     @Test fun usesSafeBasenamesAcrossEngines() {

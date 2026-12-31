@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -50,7 +52,10 @@ data class Message(
     val clientId: String = "",
     val author: String? = null,
     val tool: ToolCall? = null,
-    val imageIds: List<String> = emptyList()
+    val imageIds: List<String> = emptyList(),
+    val canFork: Boolean = false,
+    val canEdit: Boolean = false,
+    val mediaLabels: Map<String, String> = emptyMap()
 )
 
 // JSONObject.optString may return the literal string "null" for a JSON null on Android.
@@ -91,8 +96,8 @@ internal fun JSONObject.task(): Task {
     val creatorName = creator?.takeIf { buddyId != null && it.string("botId") == buddyId }
         ?.string("botName")
     return Task(
-        id = string("id") ?: throw IOException("电脑返回的任务缺少编号"),
-        title = string("title") ?: "未命名任务",
+        id = string("id") ?: throw IOException(tr(R.string.lite_missing_task_id)),
+        title = string("title") ?: tr(R.string.task_untitled),
         workingDir = if (string("workspaceKind") == "dialogue") null else string("workingDir"),
         agent = if (agent == "cc") "claude-code" else agent.orEmpty(),
         model = string("model").orEmpty(),
@@ -129,18 +134,41 @@ internal fun JSONObject.message(): Message? {
     val tool = if (role == "tool_use") toolCall() else null
     val body = when (role) {
         "user", "assistant" -> extractText(content)
-        "tool_use" -> tool?.let { "使用工具 · " + it.name.take(80) }
-        "error" -> extractText(content) ?: "执行出错，请在电脑上查看详情"
+        "tool_use" -> tool?.let { tr(R.string.lite_tool_prefix, it.name.take(80)) }
+        "error" -> extractText(content) ?: tr(R.string.lite_execution_failed)
         "ask_user", "plan_review" -> {
             val prompt = fields?.string("question") ?: fields?.optJSONArray("questions")
                 ?.objects()?.mapNotNull { it.string("question") }?.joinToString("\n")
-            listOfNotNull(prompt, "请在 Cindy 官方客户端查看并处理此请求").joinToString("\n")
+            listOfNotNull(prompt, tr(R.string.lite_open_official)).joinToString("\n")
         }
         else -> null
     }?.takeIf { it.isNotBlank() } ?: return null
     val displayRole = if (role == "user" || role == "assistant" || role == "error") role else "system"
-    return Message(id, displayRole, body, millis("createdAt") ?: 0, string("clientId").orEmpty(), tool = tool)
+    val client = string("clientId").orEmpty()
+    val own = role == "user" && client.isNotBlank() && !id.startsWith("pending/") &&
+        !client.startsWith("question-reply:") && !client.startsWith("remote-exec-bg:") &&
+        !client.startsWith("plugin-task:") && !client.startsWith("input-handoff-result:") &&
+        !client.startsWith("bot-authorization-resume:") &&
+        !body.startsWith("[UI_ACTION_TRIGGER]") && !optBoolean("isStreaming") && isNull("rewindAt") &&
+        (content is String || fields?.string("text") == body) &&
+        (isNull("agentMeta") || meta != null && meta.isOwnerInput())
+    return Message(id, displayRole, body, millis("createdAt") ?: 0, client, tool = tool,
+        canFork = own, canEdit = own && (fields == null || fields.isPlainInput()))
 }
+
+// A user row may also be automation, a forwarded instruction or another member.
+private fun JSONObject.isOwnerInput(): Boolean =
+    !optBoolean("remoteContentTruncated") && !optBoolean("synthetic") && !optBoolean("autoResume") &&
+        (isNull("origin") || optJSONObject("origin")?.string("kind") == "desktop") &&
+        isNull("sourcePlugin") && isNull("imSource") && isNull("hookSource") && isNull("sharedTaskAuthor") &&
+        isNull("originalSyntheticTrigger") && isNull("peerInbox") && isNull("channelGuestInput") &&
+        isNull("botTaskCoordination") && isNull("feishuGuestScope") &&
+        isNull("queuedBatchHeadClientId") && isNull("systemCardType")
+
+// Resending plain text must not silently drop attachments, quotes or special commands.
+private fun JSONObject.isPlainInput(): Boolean = !optBoolean("quotesEncoded") && isNull("replyQuote") &&
+    listOf("files", "images", "attachments", "sessionReferences", "agentReferences",
+        "slashCommandRanges", "pastedTextRanges").all { isNull(it) || optJSONArray(it)?.length() == 0 }
 
 // Only render visible chat blocks. Arbitrary nested objects may contain tool inputs, raw
 // files or reasoning, none of which should become chat text via a JSON dump.
@@ -157,8 +185,8 @@ private fun extractText(value: Any?, depth: Int = 0): String? {
                 ?: extractText(value.opt("content"), depth + 1)
                 ?: if ((value.optJSONArray("images")?.length() ?: 0) > 0 ||
                     (value.optJSONArray("files")?.length() ?: 0) > 0
-                ) "［附件］" else null
-            "image", "input_image", "image_url" -> "［图片］"
+                ) tr(R.string.lite_attachment) else null
+            "image", "input_image", "image_url" -> tr(R.string.lite_image)
             else -> null
         }
         else -> null

@@ -1,0 +1,4 @@
+<resources>
+    <string name="tool_marks_running">工具调用 %1$d 次，成功 %2$d 次，失败 %3$d 次，进行中 %4$d 次</string>
+    <string name="tool_marks_result">工具调用 %1$d 次，成功 %2$d 次，失败 %3$d 次，结果待确认 %4$d 次</string>
+</resources>

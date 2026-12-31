@@ -1,0 +1,7 @@
+<resources>
+    <string name="panes_select">Select a task to view the conversation</string>
+    <string name="panes_attachments">Send or remove the attachments before switching tasks.</string>
+    <string name="panes_discard_title">Discard unsent attachments?</string>
+    <string name="panes_discard_note">Going back keeps the text draft and removes unsent attachments.</string>
+    <string name="panes_discard">Remove and go back</string>
+</resources>

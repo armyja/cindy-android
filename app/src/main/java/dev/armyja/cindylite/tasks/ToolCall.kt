@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -88,10 +90,10 @@ internal suspend fun TaskRpc.readToolDetails(sessionId: String, call: ToolCall):
         suspend fun around(rowId: String, radius: Int = 0): List<JSONObject> {
             val args = JSONArray().put(sessionId).put(rowId).put(JSONObject().put("radius", radius))
             val rows = invoke("local-db:messages:around", args) as? JSONArray
-                ?: throw IOException("无法读取工具详情")
+                ?: throw IOException(tr(R.string.lite_tool_details_failed))
             return rows.objects().filter { it.string("sessionId") == sessionId && it.topLevel() }.toList()
         }
-        fun invalid(): Nothing = throw IOException("工具记录已变化，请刷新任务")
+        fun invalid(): Nothing = throw IOException(tr(R.string.lite_tool_changed))
         var updated = call
         // A result may have landed on the other side of a paginated history boundary.
         val search = call.result == null && call.useId != null

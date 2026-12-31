@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.im
 
+import dev.armyja.cindylite.LocalizedTest
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -14,7 +15,7 @@ import org.junit.Test
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 
-class ChatApiTest {
+class ChatApiTest : LocalizedTest() {
     private fun id(n: Int) = UUID(0, n.toLong()).toString()
     private val self = id(700)
     private val room = id(600)
@@ -98,12 +99,39 @@ class ChatApiTest {
         val messages = api.history(room).messages
         assertEquals(2, messages.size)
         assertTrue(messages.first().mine)
+        assertEquals("", messages.first().text)
         assertEquals("bot", messages.last().kind)
-        messages.forEach { assertEquals(listOf(id(44)), it.imageIds) }
+        messages.forEach {
+            assertEquals(listOf(id(44)), it.imageIds)
+            assertEquals(mapOf(id(44) to "image.png"), it.mediaLabels)
+            assertFalse(it.text.contains("image.png"))
+        }
+        // Both malformed media blocks retain a safe text fallback.
+        assertEquals(3, messages.last().text.lines().size)
         assertEquals(2, requests.size)
         assertTrue(requests.all { it.url.host == "chat.cindy.app" })
         replies.add(200 to JSONArray().put(fromBuddy.put("conversationId", id(12))))
         assertTrue(runCatching { api.history(room) }.exceptionOrNull() is ChatError)
+    }
+
+    @Test fun mediaDescriptionsSurviveWithoutDuplicatingTextOrTurningNamesIntoMessages() {
+        fun picture(n: Int, caption: String?) = JSONObject().put("type", "media")
+            .put("mediaId", id(n)).put("caption", caption)
+        val blocks = JSONArray().put(picture(7, "这张是旧版本"))
+            .put(picture(8, "新版本，按钮在右边"))
+            .put(JSONObject().put("type", "text").put("text", "这张是旧版本"))
+            .put(picture(9, "周末拍摄 2027.01.JPEG"))
+            .put(picture(10, null))
+        val message = checkNotNull(row(5).put("content", blocks).chatLine(self, room))
+        assertEquals("这张是旧版本\n新版本，按钮在右边", message.text)
+        assertEquals(listOf(id(7), id(8), id(9), id(10)), message.imageIds)
+        assertEquals("新版本，按钮在右边", message.mediaLabels[id(8)])
+        assertEquals("周末拍摄 2027.01.JPEG", message.mediaLabels[id(9)])
+        assertTrue(message.mediaLabels.getValue(id(10)).isNotBlank())
+        val otherRoom = picture(11, "photo.png").put("conversationId", id(333))
+        assertThrows(ChatError::class.java) {
+            row(4).put("content", JSONArray().put(otherRoom)).chatLine(self, room)
+        }
     }
 
     @Test fun textSendKeepsOperationIdentityOnExplicitTokenRefresh() = runBlocking {

@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.agentnet
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import android.content.Context
 import android.os.Build
 import dev.armyja.cindylite.auth.CindyAuth
@@ -130,14 +132,14 @@ internal fun Throwable.enrollmentRevoked(): Boolean = this is RelayFailure &&
 
 private class RelayFailure(val status: Int, val code: String) : IOException(when (code) {
     "DEVICE_REVOKED", "DEVICE_REENROLLMENT_REQUIRES_APPROVAL" ->
-        "此手机的 AgentNet 授权已失效，请在电脑上检查设备授权"
-    "DEVICE_LIMIT" -> "账号的 AgentNet 设备数量已达上限"
-    "PROOF_INVALID" -> "AgentNet 身份验证失败，请检查手机的自动日期和时间"
-    "CERTIFICATE_INVALID", "NETWORK_MISMATCH" -> "AgentNet 设备证书无效，请检查账号和设备授权"
+        tr(R.string.lite_agent_expired)
+    "DEVICE_LIMIT" -> tr(R.string.lite_agent_limit)
+    "PROOF_INVALID" -> tr(R.string.lite_agent_proof)
+    "CERTIFICATE_INVALID", "NETWORK_MISMATCH" -> tr(R.string.lite_agent_bad_certificate)
     else -> when (status) {
-        401, 403 -> "AgentNet 未授权，请检查账号和设备授权"
-        429 -> "AgentNet 请求频繁，请稍后重试"
-        else -> "AgentNet 服务暂时不可用（HTTP $status）"
+        401, 403 -> tr(R.string.lite_agent_denied)
+        429 -> tr(R.string.lite_agent_rate)
+        else -> tr(R.string.lite_agent_service, status)
     }
 })
 
@@ -200,7 +202,7 @@ internal class AgentEnrollment(
             }
             return proof.directory(rows, local, System.currentTimeMillis(), webSocket = false)
         }
-        throw IOException("无法验证 AgentNet 设备列表")
+        throw IOException(tr(R.string.lite_agent_untrusted))
     }
 
     private suspend fun execute(request: Request): JSONObject {
@@ -222,14 +224,14 @@ internal class AgentEnrollment(
                 if (!response.isSuccessful) {
                     throw RelayFailure(response.code, value?.optJSONObject("error")?.optString("code").orEmpty())
                 }
-                value ?: throw IOException("AgentNet 设备服务返回了无效数据")
+                value ?: throw IOException(tr(R.string.lite_agent_invalid))
             }
         } catch (error: RelayFailure) {
             throw error
         } catch (error: LoginRequired) {
             throw error
         } catch (_: IOException) {
-            throw IOException("无法连接国际版 AgentNet 设备服务，请检查网络后重试")
+            throw IOException(tr(R.string.lite_agent_network))
         }
         guard()
         currentCoroutineContext().ensureActive()

@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.net
 
+import dev.armyja.cindylite.LocalizedTest
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import okhttp3.OkHttpClient
@@ -19,7 +20,7 @@ import java.util.Base64
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPOutputStream
 
-class DeviceLinkTest {
+class DeviceLinkTest : LocalizedTest() {
     @get:Rule val server = MockWebServer()
     private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).build()
     private val link by lazy {

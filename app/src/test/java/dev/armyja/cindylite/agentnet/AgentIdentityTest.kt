@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.agentnet
 
+import dev.armyja.cindylite.LocalizedTest
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -19,7 +20,7 @@ import java.security.SecureRandom
 import java.security.Signature
 import java.util.Base64
 
-class AgentIdentityTest {
+class AgentIdentityTest : LocalizedTest() {
     private val root = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
     private val phone = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
     private val laptop = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()

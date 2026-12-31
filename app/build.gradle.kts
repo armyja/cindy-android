@@ -13,8 +13,8 @@ android {
         applicationId = "dev.armyja.cindylite"
         minSdk = 28
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.3.2"
+        versionCode = 7
+        versionName = "0.4.1"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -92,6 +92,7 @@ tasks.named("preBuild") { dependsOn(licenseAssets) }
 
 // Enable the encrypted tunnel integration test when a host JNI build is available.
 tasks.withType<Test>().configureEach {
+    inputs.files(fileTree("src/main/res") { include("values*/*.xml") })
     providers.environmentVariable("LITE_NATIVE_TEST_DIR").orNull?.let { dir ->
         systemProperty("java.library.path", dir)
         inputs.files(fileTree(dir) { include("liblite_agentnet.*") })

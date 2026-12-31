@@ -45,6 +45,14 @@ private val night = darkColorScheme(
 internal val LocalMotion = staticCompositionLocalOf { true }
 
 @Composable
+internal fun sendButtonColors() = IconButtonDefaults.filledIconButtonColors(
+    containerColor = light.primary,
+    contentColor = Color.White,
+    disabledContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = .08f),
+    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .65f)
+)
+
+@Composable
 fun LiteTheme(dark: Boolean = true, motion: Boolean = true, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalMotion provides motion) {
         MaterialTheme(colorScheme = if (dark) night else light, content = content)

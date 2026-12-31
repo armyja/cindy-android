@@ -15,7 +15,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import dev.armyja.cindylite.auth.awaitEmailCaptcha
@@ -23,6 +22,10 @@ import dev.armyja.cindylite.ui.*
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(newBase.withLanguage())
+    }
+
     private val vm by viewModels<LiteModel>()
     override fun onStart() { super.onStart(); vm.onForeground(true) }
     override fun onStop() { vm.onForeground(false); super.onStop() }
@@ -47,15 +50,14 @@ class MainActivity : ComponentActivity() {
                 val taskScroll = key(vm.scopeId) { rememberLazyListState() }
 
                 LaunchedEffect(vm) { for (text in vm.notices) snack.showSnackbar(text) }
-                BackHandler(vm.page in listOf(Page.CHAT, Page.CREATE, Page.ROOM) ||
-                    (vm.page == Page.TASKS && vm.tab != Tab.TASKS)) { vm.back() }
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
-                        Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-                            if (vm.computer != null && vm.issue != null && vm.page != Page.ROOM && (vm.page != Page.TASKS || vm.tab == Tab.TASKS)) {
-                                Issue(vm.issue.orEmpty(), vm::refresh)
-                            }
-                            CompositionLocalProvider(LocalTaskJump provides vm::jump) {
+                        CompositionLocalProvider(LocalTaskJump provides vm::jump) {
+                            TaskPanes(vm, list = { dual ->
+                                boards.SaveableStateProvider("workbench") {
+                                    PageArrival(forward = false) { Workbench(vm, taskScroll, dual) }
+                                }
+                            }) { back ->
                                 when (vm.page) {
                                     Page.START -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
                                     Page.LOGIN -> LoginScreen(
@@ -69,7 +71,7 @@ class MainActivity : ComponentActivity() {
                                         onScan = {
                                             scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                                                 .setOrientationLocked(false).setBeepEnabled(false)
-                                                .setPrompt("请扫描电脑上 Cindy 国际版的登录二维码"))
+                                                .setPrompt(tr(R.string.lite_scan_prompt)))
                                         },
                                         onEmailCode = { email -> scope.launch {
                                             vm.code(email) { awaitEmailCaptcha(this@MainActivity) }
@@ -77,15 +79,13 @@ class MainActivity : ComponentActivity() {
                                         onEmailLogin = vm::email,
                                         onCancel = if (vm.signingOut) null else vm::cancelLogin
                                     )
-                                    Page.TASKS -> boards.SaveableStateProvider("workbench") {
-                                        PageArrival(forward = false) { Workbench(vm, taskScroll) }
-                                    }
+                                    Page.TASKS -> Unit
                                     Page.ROOM -> ChatArrival(vm.visit) { ConversationScreen(vm) }
                                     Page.CREATE -> PageArrival(forward = true) { Column { CreateTask(vm) } }
                                     Page.CHAT -> vm.selected?.let { task ->
                                         ChatArrival(vm.visit) {
                                             ChatScreen(task, vm.messages, vm.live, vm.draft, vm.connected && !vm.verifyingLink, vm.sending,
-                                                vm.loading, vm.hasOlder, vm::editDraft, vm::back, vm::refresh,
+                                                vm.loading, vm.hasOlder, vm::editDraft, back, vm::refresh,
                                                 { vm.refreshHistory(older = true) }, vm::send, vm::stop,
                                                 vm.computer?.name.orEmpty(), readOnly = vm.readingBuddy, taskController = vm)
                                         }

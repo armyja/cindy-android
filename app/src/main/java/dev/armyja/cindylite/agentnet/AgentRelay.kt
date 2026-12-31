@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.agentnet
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.BuildConfig
 import dev.armyja.cindylite.net.LinkError
 import kotlinx.coroutines.*
@@ -45,7 +47,7 @@ internal class AgentRelay(
                 "hello" -> if (accepted || msg.optInt("protocolVersion") != 2 ||
                     msg.optString("deviceId") != account.deviceId) throw LinkError("VERSION_MISMATCH")
                 "directory" -> if (!accepted) throw LinkError("VERSION_MISMATCH")
-                else -> throw IOException("AgentNet 返回了未知的控制消息")
+                else -> throw IOException(tr(R.string.lite_agent_control))
             }
             val selected = account.verifiedPeers(msg).singleOrNull { it.computer.id == peerId }
                 ?: throw LinkError("ACCESS_REVOKED")
@@ -95,7 +97,7 @@ internal class AgentRelay(
     }
 
     private fun checkExpiry() {
-        if (System.currentTimeMillis() >= expires) throw IOException("AgentNet 设备证书已过期，请刷新设备列表")
+        if (System.currentTimeMillis() >= expires) throw IOException(tr(R.string.lite_agent_device_expired))
     }
 
     fun send(frame: String) {
@@ -109,7 +111,7 @@ internal class AgentRelay(
         fail(when (code) {
             4410 -> LinkError("ACCESS_REVOKED")
             4429 -> LinkError("RATE_LIMITED")
-            4408 -> IOException("AgentNet 证书已过期，请刷新设备列表")
+            4408 -> IOException(tr(R.string.lite_agent_cert_expired))
             else -> LinkError("NOT_CONNECTED")
         })
     }
@@ -118,7 +120,7 @@ internal class AgentRelay(
         if (!closed.get()) fail(when (response?.code) {
             401, 403 -> LinkError("ACCESS_REVOKED")
             429 -> LinkError("RATE_LIMITED")
-            else -> IOException("AgentNet 中继无法连接，请检查网络")
+            else -> IOException(tr(R.string.lite_agent_relay))
         })
     }
 

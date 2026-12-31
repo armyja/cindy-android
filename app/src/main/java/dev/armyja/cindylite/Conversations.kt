@@ -75,18 +75,18 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
                             val result = api.companions()
                             ensureActive()
                             actors = result
-                        preload(result.map { it.avatar })
-                        } catch (_: Exception) { ensureActive(); unavailable.add("云端伙伴") }
+                            preload(result.map { it.avatar })
+                        } catch (_: Exception) { ensureActive(); unavailable.add(tr(R.string.lite_cloud_buddies)) }
                     }
                     launch {
                         try {
                             val result = api.groups()
                             ensureActive()
                             groups = result.filterNot { it.archived }.distinctBy { it.id }.sortedByDescending { it.updatedAt }
-                        } catch (_: Exception) { ensureActive(); unavailable.add("群聊") }
+                        } catch (_: Exception) { ensureActive(); unavailable.add(tr(R.string.lite_groups)) }
                     }
                 }
-                if (unavailable.isNotEmpty()) rosterError = unavailable.joinToString("和") + "加载失败，请下拉重试"
+                if (unavailable.isNotEmpty()) rosterError = tr(R.string.lite_roster_failure, unavailable.joinToString(tr(R.string.lite_separator)))
             } finally { if (isActive) rosterLoading = false }
         }
     }
@@ -160,8 +160,9 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
                     messages = emptyList()
                     ready = false
                     recent.clear()
+                    pictures.clear()
                 }
-                error = (e as? ChatError)?.message ?: "无法读取会话，请检查网络或群聊权限"
+                error = (e as? ChatError)?.message ?: tr(R.string.lite_read_chat_failed)
             } finally {
                 if (isActive) {
                     historyBusy = false
@@ -172,23 +173,27 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
     }
 
     private fun ChatLine.message() = Message(id, if (mine) "user" else "assistant", text, createdAt,
-        author = if (mine) null else author.ifBlank { target?.name ?: "伙伴" }, imageIds = imageIds)
+        author = if (mine) null else author.ifBlank { target?.name ?: tr(R.string.lite_buddy) },
+        imageIds = imageIds, mediaLabels = mediaLabels)
 
-    internal suspend fun preview(mediaId: String): TaskAttachment? {
+    internal suspend fun preview(mediaId: String, thumbnail: Boolean): TaskAttachment? {
         val current = target ?: return null
         fun visible() = target === current && messages.any { mediaId in it.imageIds }
         if (!visible()) return null
         val scopeKey = key(current)
-        pictures[scopeKey, mediaId].firstOrNull()?.let { return it }
+        val cacheId = if (thumbnail) "thumb/$mediaId" else mediaId
+        fun cached() = pictures[scopeKey, mediaId].firstOrNull()
+            ?: if (thumbnail) pictures[scopeKey, cacheId].firstOrNull() else null
+        cached()?.let { return it }
         val room = roomId ?: return null
         return downloads.withPermit {
             if (room != roomId || !visible()) return@withPermit null
-            pictures[scopeKey, mediaId].firstOrNull()?.let { return@withPermit it }
-            val file = try { api.readImage(room, mediaId) }
+            cached()?.let { return@withPermit it }
+            val file = try { api.readImage(room, mediaId, thumbnail) }
             catch (_: Exception) { currentCoroutineContext().ensureActive(); return@withPermit null }
             currentCoroutineContext().ensureActive()
             if (room != roomId || !visible()) return@withPermit null
-            pictures.put(scopeKey, mediaId, listOf(file))
+            pictures.put(scopeKey, cacheId, listOf(file))
             file
         }
     }
@@ -200,7 +205,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
         val picture = image
         if (sending || !ready || current.readOnly || value.isBlank() && picture == null) return
         if (value.codePointCount(0, value.length) > 8_000) {
-            sendError = "消息不能超过 8,000 个字符"
+            sendError = tr(R.string.lite_message_length)
             return
         }
         reader?.cancel()
@@ -220,7 +225,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
                 refresh(quiet = true)
             } catch (_: Exception) {
                 ensureActive()
-                sendError = "未确认发送结果。请先刷新对话，避免重复发送。"
+                sendError = tr(R.string.lite_send_unknown)
             } finally { if (isActive) sending = false }
         }
     }

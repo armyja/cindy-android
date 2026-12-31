@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.ui
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -29,6 +31,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.armyja.cindylite.tasks.QueueStatus
 import dev.armyja.cindylite.tasks.QueuedInput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -82,10 +85,10 @@ internal fun QueuePanel(
                     Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.PauseCircle, null, Modifier.size(17.dp), tint = colors.tertiary)
-                        Text("队列已暂停", Modifier.weight(1f).padding(start = 6.dp), maxLines = 1,
+                        Text(tr(R.string.lite_queue_paused), Modifier.weight(1f).padding(start = 6.dp), maxLines = 1,
                             overflow = TextOverflow.Ellipsis, color = colors.tertiary,
                             style = MaterialTheme.typography.labelMedium)
-                        TextButton(onClick = onResume, enabled = !busy) { Text("继续发送", maxLines = 1) }
+                        TextButton(onClick = onResume, enabled = !busy) { Text(tr(R.string.lite_resume), maxLines = 1) }
                     }
                 }
                 items(entries.size, key = { offset -> "input/" + entries[entries.lastIndex - offset].clientId }) { offset ->
@@ -105,13 +108,13 @@ internal fun QueuePanel(
         } else {
             AlertDialog(
                 onDismissRequest = { confirming = null },
-                title = { Text("取消发送这条消息？") },
-                text = { Text("取消后只会将文字放回草稿，附件无法恢复。若要重发，请重新添加附件。") },
-                dismissButton = { TextButton({ confirming = null }) { Text("保留消息") } },
+                title = { Text(tr(R.string.lite_cancel_question)) },
+                text = { Text(tr(R.string.lite_cancel_detail)) },
+                dismissButton = { TextButton({ confirming = null }) { Text(tr(R.string.lite_keep_message)) } },
                 confirmButton = {
                     TextButton(onClick = { confirming = null; onCancel(current) }, enabled = !busy,
                         colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) {
-                        Text("取消发送")
+                        Text(tr(R.string.lite_cancel_send))
                     }
                 }
             )
@@ -128,17 +131,17 @@ internal fun QueuePanel(
     unsaved?.let { text ->
         AlertDialog(
             onDismissRequest = { unsaved = null },
-            title = { Text("未能确认修改") },
+            title = { Text(tr(R.string.lite_edit_failed)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (text.isBlank()) Text("请检查队列后重试。") else {
-                        Text("请检查队列。你可以长按复制下方文字。")
+                    if (text.isBlank()) Text(tr(R.string.lite_check_queue)) else {
+                        Text(tr(R.string.lite_copy_unsaved))
                         OutlinedTextField(value = text, onValueChange = {}, readOnly = true,
                             modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 6)
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { unsaved = null }) { Text("关闭") } }
+            confirmButton = { TextButton(onClick = { unsaved = null }) { Text(tr(R.string.lite_close)) } }
         )
     }
 }
@@ -154,25 +157,25 @@ private fun QueueLine(
     onSteer: (QueuedInput) -> Unit, cancel: (QueuedInput) -> Unit, edit: (QueuedInput) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val status = if (paused && item.status == "排队中") "已暂停" else item.status
-    val held = paused || status == "单条暂停" || status == "已暂停"
+    val status = if (paused && item.status == QueueStatus.PENDING) QueueStatus.PAUSED else item.status
+    val held = paused || status == QueueStatus.HELD || status == QueueStatus.PAUSED
     val icon = when {
         held -> Icons.Rounded.PauseCircle
-        status == "正在发送" -> Icons.AutoMirrored.Rounded.Send
+        status == QueueStatus.SENDING -> Icons.AutoMirrored.Rounded.Send
         else -> Icons.Rounded.Schedule
     }
     val preview = remember(item.text, item.hasAttachments) {
-        item.text.take(360).replace(queueWhitespace, " ").trim().ifEmpty { if (item.hasAttachments) "附件消息" else "" }
+        item.text.take(360).replace(queueWhitespace, " ").trim().ifEmpty { if (item.hasAttachments) tr(R.string.lite_attachment_message) else "" }
     }
-    val id = "第 $position 条排队消息"
+    val id = tr(R.string.lite_queue_position, position)
     Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).padding(end = 6.dp).semantics(mergeDescendants = true) {
-            stateDescription = "$id，$status" + if (item.hasAttachments) "，含附件" else ""
+            stateDescription = tr(if (item.hasAttachments) R.string.lite_queue_summary_files else R.string.lite_queue_summary, id, tr(status.label))
         }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Icon(icon, null, Modifier.size(15.dp), tint = if (held) colors.tertiary else colors.primary)
             if (item.hasAttachments) Icon(Icons.Rounded.AttachFile, null, Modifier.size(15.dp),
                 tint = colors.onSurfaceVariant)
-            Text(preview.ifEmpty { if (status == "排队中") "消息" else status },
+            Text(preview.ifEmpty { if (status == QueueStatus.PENDING) tr(R.string.lite_message) else tr(status.label) },
                 style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false,
                 overflow = TextOverflow.Ellipsis)
         }
@@ -186,13 +189,13 @@ private fun QueueLine(
                 IconButton(onClick = { onSteer(item) }, modifier = button,
                     enabled = item.canSteer && running && !held && !busy,
                     colors = IconButtonDefaults.iconButtonColors(contentColor = colors.primary)) {
-                    Icon(Icons.Rounded.VerticalAlignTop, "插话", glyph)
+                    Icon(Icons.Rounded.VerticalAlignTop, tr(R.string.lite_steer), glyph)
                 }
                 IconButton(onClick = { edit(item) }, enabled = item.canEdit && !busy, modifier = button) {
-                    Icon(Icons.Rounded.Edit, "编辑排队消息", glyph)
+                    Icon(Icons.Rounded.Edit, tr(R.string.lite_edit_message), glyph)
                 }
                 IconButton(onClick = { cancel(item) }, enabled = item.canCancel && !busy, modifier = button) {
-                    Icon(Icons.Rounded.Close, "取消发送", glyph)
+                    Icon(Icons.Rounded.Close, tr(R.string.lite_cancel_send), glyph)
                 }
             }
         }
@@ -249,20 +252,20 @@ private fun EditQueuedText(
     }
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text("编辑排队消息") },
+        title = { Text(tr(R.string.lite_edit_message)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = draft, onValueChange = { draft = it }, readOnly = stale || pending,
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus), label = { Text("消息内容") },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus), label = { Text(tr(R.string.lite_content)) },
                     minLines = 2, maxLines = 6
                 )
                 if (stale && !pending) {
-                    Text(if (interrupted) "编辑已中断。请检查队列，你可以复制文字后关闭。"
-                        else "队列已变化，无法保存。你可以复制文字后关闭。", color = MaterialTheme.colorScheme.error,
+                    Text(if (interrupted) tr(R.string.lite_edit_interrupted)
+                        else tr(R.string.lite_edit_stale), color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall)
                 } else if (item.hasAttachments) {
-                    Text("只修改文字，原附件会保留。", style = MaterialTheme.typography.bodySmall,
+                    Text(tr(R.string.lite_edit_keep_files), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 LaunchedEffect(Unit) { if (!stale) focus.requestFocus() }
@@ -270,7 +273,7 @@ private fun EditQueuedText(
         },
         dismissButton = {
             TextButton(onClick = dismiss, enabled = !pending) {
-                Text(when { cancelling -> "取消中…"; stale -> "关闭"; else -> "取消" })
+                Text(when { cancelling -> tr(R.string.lite_canceling); stale -> tr(R.string.lite_close); else -> tr(R.string.lite_cancel) })
             }
         },
         confirmButton = {
@@ -280,7 +283,7 @@ private fun EditQueuedText(
                     decision.complete(draft.text)
                 }
             }, enabled = ready && !stale && !pending && draft.text.isNotBlank() && draft.text != item.text) {
-                Text(when { saving -> "保存中…"; !ready && !stale && !pending -> "连接中…"; else -> "保存" })
+                Text(when { saving -> tr(R.string.lite_saving); !ready && !stale && !pending -> tr(R.string.lite_connecting); else -> tr(R.string.lite_save) })
             }
         }
     )

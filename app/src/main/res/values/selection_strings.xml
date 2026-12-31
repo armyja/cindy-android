@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="selection_open">选择消息文本</string>
+    <string name="selection_copy">复制选区</string>
+    <string name="selection_copy_all">复制整条</string>
+    <string name="selection_close">关闭文本选择</string>
+    <string name="selection_fork">分叉</string>
+    <string name="selection_edit">编辑消息</string>
+    <string name="selection_new_text">修改后的消息</string>
+    <string name="selection_fork_hint">将这条消息之前的对话复制到新任务，原任务不变。这条消息的文字会放入新任务草稿，不会自动发送，也不带附件、引用或排队消息。</string>
+    <string name="selection_create_fork">创建分叉</string>
+    <string name="selection_edit_warning">电脑会先从这条消息起截断对话，再发送修改后的消息。原消息和后续回复将从当前对话移除，即使重发失败也不会恢复。电脑上的文件不会回滚。</string>
+    <string name="selection_resend">回退并重发</string>
+    <string name="selection_edit_latest">只能编辑最新一条自己发送的消息。</string>
+    <string name="selection_edit_rich">带附件、引用或特殊指令的消息暂不支持编辑。</string>
+    <string name="selection_edit_draft">请先处理输入框中的草稿和附件，再编辑历史消息。</string>
+    <string name="selection_task_busy">请等任务停止、队列清空并同步后再编辑。</string>
+    <string name="selection_task_changed">任务或连接已变化，请刷新后再试。</string>
+    <string name="selection_message_changed">原消息已变化或不再是最新一条，请刷新任务。</string>
+    <string name="selection_unsupported_history">电脑暂不支持从这条消息操作，请检查对话历史或更新电脑端。</string>
+    <string name="selection_fork_failed">电脑未能创建分叉，原任务不变。</string>
+    <string name="selection_fork_unknown">还无法确认分叉结果。请先刷新任务列表，避免重复创建。</string>
+    <string name="selection_rewind_unknown">未能确认回退结果，未重发消息。请先刷新任务确认历史。</string>
+</resources>

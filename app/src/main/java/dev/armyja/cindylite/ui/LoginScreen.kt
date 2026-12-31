@@ -42,6 +42,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 
 @Composable
 fun LoginScreen(
@@ -85,7 +87,7 @@ fun LoginScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Cindy 国际版 · 非官方客户端",
+                    tr(R.string.wb_login_tagline), textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant
                 )
                 Spacer(Modifier.height(20.dp))
@@ -96,21 +98,21 @@ fun LoginScreen(
                         textAlign = TextAlign.Center)
                     if (onCancel != null) {
                         Spacer(Modifier.height(8.dp))
-                        OutlinedButton(onClick = onCancel) { Text("取消") }
+                        OutlinedButton(onClick = onCancel) { Text(tr(R.string.wb_cancel)) }
                     }
                 } else {
                     LoginError(error)
-                    LoginOption(Icons.Rounded.OpenInBrowser, "使用 Google 登录", "在系统浏览器中授权",
+                    LoginOption(Icons.Rounded.OpenInBrowser, tr(R.string.wb_login_google), tr(R.string.wb_login_google_hint),
                         primary = true, onClick = onGoogle)
                     Spacer(Modifier.height(8.dp))
-                    LoginOption(Icons.Rounded.QrCodeScanner, "扫码登录", "扫描电脑上的登录二维码",
+                    LoginOption(Icons.Rounded.QrCodeScanner, tr(R.string.wb_login_qr), tr(R.string.wb_login_qr_hint),
                         onClick = onScan)
                     Spacer(Modifier.height(8.dp))
-                    LoginOption(Icons.Rounded.MailOutline, "邮箱验证码登录", "使用电脑端账号的邮箱",
+                    LoginOption(Icons.Rounded.MailOutline, tr(R.string.wb_login_email), tr(R.string.wb_login_email_hint),
                         onClick = { showEmail = true })
                     Spacer(Modifier.height(8.dp))
                     TextButton(onClick = { showHelp = true }) {
-                        Text("电脑上的二维码在哪里？")
+                        Text(tr(R.string.wb_qr_help))
                     }
                 }
             }
@@ -119,16 +121,14 @@ fun LoginScreen(
     if (showHelp && busy == null) {
         AlertDialog(
             onDismissRequest = { showHelp = false },
-            title = { Text("在电脑上打开二维码") },
+            title = { Text(tr(R.string.wb_qr_title)) },
             text = {
-                Text("1. 打开电脑端 Cindy 的「设置 → 通用」。\n\n" +
-                    "2. 点击账号卡片右侧的「我的二维码」，选择「远程控制 Cindy」。\n\n" +
-                    "3. 用手机扫码，在电脑上核对手机名称后点击「允许」。")
+                Text(tr(R.string.wb_qr_steps), Modifier.verticalScroll(rememberScrollState()))
             },
             confirmButton = {
-                Button(onClick = { showHelp = false; onScan() }) { Text("开始扫码") }
+                Button(onClick = { showHelp = false; onScan() }) { Text(tr(R.string.wb_scan)) }
             },
-            dismissButton = { TextButton(onClick = { showHelp = false }) { Text("关闭") } }
+            dismissButton = { TextButton(onClick = { showHelp = false }) { Text(tr(R.string.wb_close)) } }
         )
     }
 }
@@ -210,23 +210,23 @@ private fun EmailForm(
         TextButton(onClick = back, contentPadding = PaddingValues(horizontal = 0.dp)) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, null, Modifier.size(20.dp))
             Spacer(Modifier.width(6.dp))
-            Text("其他登录方式")
+            Text(tr(R.string.wb_login_other))
         }
         Spacer(Modifier.height(16.dp))
-        Text("邮箱登录", Modifier.semantics { heading() },
+        Text(tr(R.string.wb_email_title), Modifier.semantics { heading() },
             style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text(
-            if (verifying) "验证码已发送，请查收邮件。" else "输入电脑端 Cindy 国际版账号使用的邮箱。",
+            if (verifying) tr(R.string.wb_email_sent) else tr(R.string.wb_email_enter),
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium
         )
         Spacer(Modifier.height(24.dp))
         LoginError(error)
         OutlinedTextField(
             value = email, onValueChange = edit, modifier = Modifier.fillMaxWidth(),
-            label = { Text("邮箱地址") }, singleLine = true, shape = RoundedCornerShape(16.dp),
+            label = { Text(tr(R.string.wb_email_address)) }, singleLine = true, shape = RoundedCornerShape(16.dp),
             isError = invalid,
-            supportingText = if (invalid) { { Text("请输入有效的邮箱地址") } } else null,
+            supportingText = if (invalid) { { Text(tr(R.string.wb_email_invalid)) } } else null,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email,
                 imeAction = if (verifying) ImeAction.Next else ImeAction.Go),
             keyboardActions = KeyboardActions(onGo = { send() })
@@ -236,7 +236,7 @@ private fun EmailForm(
             OutlinedTextField(
                 value = code, onValueChange = { code = it.trim() },
                 modifier = Modifier.fillMaxWidth().focusRequester(codeFocus),
-                label = { Text("邮箱验证码") }, singleLine = true, shape = RoundedCornerShape(16.dp),
+                label = { Text(tr(R.string.wb_email_code)) }, singleLine = true, shape = RoundedCornerShape(16.dp),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { verify() })
             )
@@ -247,11 +247,11 @@ private fun EmailForm(
             onClick = if (verifying) verify else send, enabled = if (verifying) code.isNotBlank() else address.isNotEmpty(),
             modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp), shape = RoundedCornerShape(16.dp)
         ) {
-            Text(if (verifying) "登录" else "获取验证码", style = MaterialTheme.typography.titleMedium)
+            Text(if (verifying) tr(R.string.wb_sign_in) else tr(R.string.wb_get_code), style = MaterialTheme.typography.titleMedium)
         }
         if (verifying) {
             TextButton(onClick = send, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                Text("重新发送验证码")
+                Text(tr(R.string.wb_resend_code))
             }
         }
     }

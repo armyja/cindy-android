@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -37,14 +39,14 @@ private val textFiles = setOf(".txt", ".md", ".csv", ".json", ".xml", ".yaml", "
     ".html", ".css", ".c", ".cpp", ".h", ".sql", ".diff", ".patch")
 
 internal fun validateAttachments(files: List<TaskAttachment>) {
-    require(files.size <= TaskAttachment.MAX_COUNT) { "每条消息最多添加 4 个附件" }
-    require(files.sumOf { it.bytes.size.toLong() } <= TaskAttachment.MAX_BYTES) { "附件总大小不能超过 8 MiB" }
+    require(files.size <= TaskAttachment.MAX_COUNT) { tr(R.string.task_attachment_count) }
+    require(files.sumOf { it.bytes.size.toLong() } <= TaskAttachment.MAX_BYTES) { tr(R.string.task_attachment_total_size) }
     for (file in files) {
         val name = file.name.trim()
-        require(file.bytes.isNotEmpty()) { "不能发送空文件" }
+        require(file.bytes.isNotEmpty()) { tr(R.string.task_attachment_empty) }
         require(name.isNotEmpty() && name != "." && name != ".." &&
             name.none { it == '/' || it == '\\' || it == ':' || it.isISOControl() } &&
-            name.toByteArray().size <= TaskAttachment.MAX_NAME_BYTES) { "附件名称无效或过长，请重命名后再试" }
+            name.toByteArray().size <= TaskAttachment.MAX_NAME_BYTES) { tr(R.string.task_attachment_name_invalid) }
     }
 }
 
@@ -57,14 +59,14 @@ internal suspend fun TaskRpc.enqueueAttachments(
     val caps = filePeer(JSONObject().put("action", "caps")) as? JSONObject
     if (caps?.optInt("version") != 1 || !caps.optBoolean("attachments") ||
         !caps.optBoolean("streamTransport") || !caps.optBoolean("streamAttachments")) {
-        throw IOException("电脑端不支持附件传输，请更新 Cindy")
+        throw IOException(tr(R.string.task_attachment_unsupported))
     }
     if (files.any { it.bytes.size > caps.optLong("maxBytes", Long.MAX_VALUE) }) {
-        throw IOException("附件超过电脑端允许的大小")
+        throw IOException(tr(R.string.task_attachment_too_large))
     }
     val opened = filePeer(JSONObject().put("action", "stream-open")) as? JSONObject
     val connection = opened?.string("connection")?.takeIf(token::matches)
-        ?: throw IOException("电脑端未能建立附件传输连接")
+        ?: throw IOException(tr(R.string.task_attachment_connect_failed))
     val upload = PeerUpload(this@enqueueAttachments, connection)
     var submitted = false
     try {
@@ -112,14 +114,14 @@ private class PeerUpload(private val rpc: TaskRpc, private val connection: Strin
         val payload = JSONObject().put("channel", PEER).put("args", JSONArray().put(action))
         val envelope = JSONObject().put("action", "stream-rpc").put("connection", connection)
             .put("payload", payload.toString()).put("body", body)
-        val raw = rpc.filePeer(envelope) as? String ?: throw IOException("附件传输回执无效")
+        val raw = rpc.filePeer(envelope) as? String ?: throw IOException(tr(R.string.task_attachment_receipt_invalid))
         val reply = try { JSONObject(raw) } catch (_: JSONException) {
-            throw IOException("附件传输回执无效")
+            throw IOException(tr(R.string.task_attachment_receipt_invalid))
         }
         val result = reply.optJSONObject("result")
         if (reply.opt("ok") != true || result == null ||
             (request.opt("op") != "begin" && result.opt("ok") != true)) {
-            throw IOException("电脑未能接收附件，请检查连接和电脑剩余空间")
+            throw IOException(tr(R.string.task_attachment_receive_failed))
         }
         return result
     }
@@ -142,7 +144,7 @@ private class PeerUpload(private val rpc: TaskRpc, private val connection: Strin
             .put("mimeType", mime).put("originalName", name)
         val begin = transfer(JSONObject(metadata.toString()).put("op", "begin"))
         val ticket = begin.string("ticket")?.takeIf(token::matches)
-            ?: throw IOException("电脑端未返回有效的附件凭据")
+            ?: throw IOException(tr(R.string.task_attachment_ref_invalid))
         tickets.add(ticket)
         for (offset in file.bytes.indices step BLOCK) {
             currentCoroutineContext().ensureActive()

@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.net
 
+import dev.armyja.cindylite.LocalizedTest
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -10,7 +11,7 @@ import org.junit.Test
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
-class DirectoryTest {
+class DirectoryTest : LocalizedTest() {
     @get:Rule val server = MockWebServer()
     private val client = OkHttpClient.Builder().proxy(Proxy.NO_PROXY)
         .callTimeout(5, TimeUnit.SECONDS).build()

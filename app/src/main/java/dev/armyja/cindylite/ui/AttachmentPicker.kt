@@ -19,6 +19,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.TaskAttachment
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -63,7 +65,7 @@ fun rememberAttachmentPicker(
                 report(e.reason)
                 return@launch
             } catch (_: Exception) {
-                report("无法读取所选文件，请重新选择")
+                report(tr(R.string.wb_file_read_failed))
                 return@launch
             } finally {
                 busy = false
@@ -76,7 +78,7 @@ fun rememberAttachmentPicker(
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { handle(it, true) }
     return { media ->
         when {
-            busy -> report("请等待当前附件读取完成")
+            busy -> report(tr(R.string.wb_file_busy))
             remaining == 0 -> report(oversizeMessage(remaining))
             else -> {
                 busy = true
@@ -89,7 +91,7 @@ fun rememberAttachmentPicker(
                     } else documents.launch(arrayOf("*/*"))
                 } catch (_: RuntimeException) {
                     busy = false
-                    report("无法打开系统文件选择器")
+                    report(tr(R.string.wb_file_picker_failed))
                 }
             }
         }
@@ -166,7 +168,7 @@ fun rememberTaskCamera(
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(file.bytes, 0, file.bytes.size, bounds)
                     if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outMimeType != "image/jpeg") {
-                        throw InvalidAttachment("相机未返回有效的 JPEG 照片，请重新拍摄")
+                        throw InvalidAttachment(tr(R.string.wb_invalid_jpeg))
                     }
                     file
                 }
@@ -176,7 +178,7 @@ fun rememberTaskCamera(
                 report(e.reason)
                 return@launch
             } catch (_: Exception) {
-                report("无法读取拍摄的照片，请重新拍摄")
+                report(tr(R.string.wb_photo_read_failed))
                 return@launch
             } finally {
                 remove(name)
@@ -206,7 +208,7 @@ fun rememberTaskCamera(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                report("无法打开系统相机，请检查相机权限和存储空间")
+                report(tr(R.string.wb_camera_failed))
             } finally {
                 if (!launched) {
                     pending = null
@@ -219,12 +221,12 @@ fun rememberTaskCamera(
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) capture() else {
             busy = false
-            report("拍照需要相机权限，也可以从相册选择图片")
+            report(tr(R.string.wb_camera_access))
         }
     }
     return {
         when {
-            busy || pending != null -> report("请先完成当前拍摄")
+            busy || pending != null -> report(tr(R.string.wb_camera_busy))
             remaining == 0 -> report(oversizeMessage(remaining))
             ContextCompat.checkSelfPermission(app, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED ->
                 capture()
@@ -234,7 +236,7 @@ fun rememberTaskCamera(
                     permission.launch(Manifest.permission.CAMERA)
                 } catch (_: RuntimeException) {
                     busy = false
-                    report("无法申请相机权限")
+                    report(tr(R.string.wb_camera_permission_failed))
                 }
             }
         }
@@ -244,13 +246,14 @@ fun rememberTaskCamera(
 private class InvalidAttachment(val reason: String) : IOException(reason)
 
 private fun oversizeMessage(limit: Int): String {
-    if (limit <= 0) return "已达到附件大小上限，请先移除其他附件"
+    if (limit <= 0) return tr(R.string.wb_attachment_limit)
     val size = when {
         limit % 1048576 == 0 -> (limit / 1048576).toString() + " MiB"
         limit >= 1024 -> (limit / 1024).toString() + " KiB"
-        else -> "$limit 字节"
+        limit == 1 -> tr(R.string.wb_byte, limit)
+        else -> tr(R.string.wb_bytes, limit)
     }
-    return "文件太大，本次最多还可添加 $size"
+    return tr(R.string.wb_file_too_large, size)
 }
 
 private val unsafeNameChars = Regex("""[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>:"/\\|?*]""")
@@ -258,7 +261,7 @@ private val mediaType = Regex("""[a-z0-9][a-z0-9.+_-]{0,63}/[a-z0-9][a-z0-9.+_-]
 
 private fun attachmentName(raw: String?): String {
     val name = raw.orEmpty().substringAfterLast('/').substringAfterLast('\\')
-        .replace(unsafeNameChars, "_").trim { it.isWhitespace() || it == '.' }.ifBlank { "附件" }
+        .replace(unsafeNameChars, "_").trim { it.isWhitespace() || it == '.' }.ifBlank { tr(R.string.wb_attachment) }
     val limit = TaskAttachment.MAX_NAME_BYTES
     if (name.toByteArray().size <= limit) return name
     // Keep a short extension and stop on a complete Unicode character.
@@ -273,7 +276,7 @@ private suspend fun readAttachment(
     resolver: ContentResolver, uri: Uri, media: Boolean, limit: Int, allowVideo: Boolean = false
 ): TaskAttachment {
     if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority.isNullOrBlank()) {
-        throw InvalidAttachment("请使用系统文件选择器选择文件")
+        throw InvalidAttachment(tr(R.string.wb_use_file_picker))
     }
     if (limit <= 0) throw InvalidAttachment(oversizeMessage(limit))
     var displayName: String? = null
@@ -295,10 +298,10 @@ private suspend fun readAttachment(
         ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
         ?: "application/octet-stream"
     if (media && !mime.startsWith("image/") && !(allowVideo && mime.startsWith("video/"))) {
-        throw InvalidAttachment(if (allowVideo) "请选择图片或视频" else "请选择图片文件")
+        throw InvalidAttachment(if (allowVideo) tr(R.string.wb_choose_media) else tr(R.string.wb_choose_image_file))
     }
 
-    val input = resolver.openInputStream(uri) ?: throw InvalidAttachment("无法打开所选文件")
+    val input = resolver.openInputStream(uri) ?: throw InvalidAttachment(tr(R.string.wb_file_open_failed))
     val bytes = input.use { stream ->
         val buffer = ByteArray(8192)
         val output = ByteArrayOutputStream(minOf(limit, buffer.size))
@@ -308,14 +311,14 @@ private suspend fun readAttachment(
             val left = limit - output.size()
             val count = stream.read(buffer, 0, minOf(left + 1, buffer.size))
             if (count < 0) break
-            if (count == 0) throw InvalidAttachment("文件读取中断，请重新选择")
+            if (count == 0) throw InvalidAttachment(tr(R.string.wb_file_interrupted))
             if (count > left) throw InvalidAttachment(oversizeMessage(limit))
             output.write(buffer, 0, count)
         }
         if (expected != null && output.size().toLong() != expected) {
-            throw InvalidAttachment("文件大小已变化，请重新选择")
+            throw InvalidAttachment(tr(R.string.wb_file_size_changed))
         }
-        if (output.size() == 0) throw InvalidAttachment("不能添加空文件")
+        if (output.size() == 0) throw InvalidAttachment(tr(R.string.wb_file_empty))
         output.toByteArray()
     }
     return TaskAttachment(name, mime, bytes)

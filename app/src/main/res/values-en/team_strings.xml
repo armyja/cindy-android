@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="team_devices_unavailable">Could not load execution devices. Check the desktop version and connection.</string>
+    <string name="team_models_unavailable">Could not load models on the selected computer. Check the connection and provider settings.</string>
+    <string name="team_role_task_limit">The default task must be at most 2,000 characters and cannot contain null characters.</string>
+    <string name="team_roles_unavailable">This computer does not support editing role preferences.</string>
+    <string name="team_roles_changed">Roles changed. Refresh before continuing.</string>
+    <string name="team_role_count">You can save up to 12 custom roles. Remove one first.</string>
+    <string name="team_roles_unconfirmed">The computer did not confirm the role settings. Refresh to check.</string>
+    <string name="team_buddy_unsupported">This computer did not confirm support for buddies in teams. Update Cindy.</string>
+    <string name="team_buddy_local_only">Buddies can only join on this computer using their default model.</string>
+    <string name="team_buddy_changed">This buddy changed, already joined or is unavailable. Choose again.</string>
+    <string name="team_target_changed">The execution device changed or is unavailable. Choose again.</string>
+    <string name="team_model_changed">The provider or model changed on the selected computer. Choose again.</string>
+    <string name="team_device_needs_model">Select a model and provider for this execution device.</string>
+    <string name="team_identity_unconfirmed">Could not verify the new member, execution device or model. No assignment was sent. Check the member list.</string>
+    <string name="team_remote_pending">Remote member created. The model is still unconfirmed, so no assignment was sent. Refresh the member list before trying again.</string>
+</resources>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="creation_api_unavailable">Could not load models for new tasks. Check provider and plugin settings on the computer.</string>
+    <string name="creation_api_changed">The selected model, provider, permission or reasoning effort is no longer available. Refresh and choose again.</string>
+</resources>

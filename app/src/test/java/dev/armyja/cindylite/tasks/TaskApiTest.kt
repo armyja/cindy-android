@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.net.LinkError
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -9,7 +10,7 @@ import org.junit.Test
 import java.io.IOException
 import java.time.Instant
 
-class TaskApiTest {
+class TaskApiTest : LocalizedTest() {
     @Test fun listsActiveTasksAndConvertsTimestamps() = runBlocking {
         val rows = JSONArray("""[
             {"id":"x","agentKind":"cc","title":"会话","workingDir":"/dialogues/x",

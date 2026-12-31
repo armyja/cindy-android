@@ -1,5 +1,8 @@
 package dev.armyja.cindylite.auth
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
+import dev.armyja.cindylite.uiLanguageTag
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,7 +48,7 @@ internal suspend fun googleAuthorizationCode(
                     .addQueryParameter("code_challenge", challenge)
                     .addQueryParameter("code_challenge_method", "S256")
                     .addQueryParameter("client_state", state)
-                    .addQueryParameter("ui_locale", "zh-CN")
+                    .addQueryParameter("ui_locale", uiLanguageTag())
                     .addQueryParameter("capabilities", "signup_confirmation_v1")
                     .build()
                 withContext(caller) {
@@ -126,14 +129,14 @@ private fun Socket.readCallback(state: String): Callback? {
 // Never reflect request values. Keep the one-time code out of history and referrers.
 private fun Socket.reply(result: Callback?) {
     val status = if (result == null) "404 Not Found" else "200 OK"
-    val heading = if (result?.code != null) "已收到授权" else "未完成授权"
+    val heading = if (result?.code != null) tr(R.string.lite_google_success) else tr(R.string.lite_google_incomplete)
     val nonce = UUID.randomUUID().toString()
     val html = if (result == null) "" else """
-        <!doctype html><html lang="zh-CN"><meta charset="utf-8">
+        <!doctype html><html lang="${uiLanguageTag()}"><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
         <title>Cindy Lite</title><script nonce="$nonce">history.replaceState(null,"","/done")</script>
         <style>body{font:16px system-ui;text-align:center;margin:24vh 1rem;color-scheme:light dark}</style>
-        <body><h1>$heading</h1><p>请关闭此页面，返回 Cindy Lite 查看登录结果。</p></body></html>
+        <body><h1>$heading</h1><p>${tr(R.string.lite_return_app)}</p></body></html>
     """.trimIndent()
     val body = html.toByteArray()
     val headers = listOf(

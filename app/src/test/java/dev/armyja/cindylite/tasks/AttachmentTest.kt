@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.LocalizedTest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -12,7 +13,7 @@ import java.net.URLDecoder
 import java.util.Base64
 import java.util.UUID
 
-class AttachmentTest {
+class AttachmentTest : LocalizedTest() {
     private val document = TaskAttachment("样例 + 1.kt", "text/plain; charset=UTF-8", "abc".toByteArray())
     private val image = TaskAttachment("图.png", "image/png", ByteArray(512 * 1024 + 13) { -1 })
 

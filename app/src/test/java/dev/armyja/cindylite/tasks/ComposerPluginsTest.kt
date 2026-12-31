@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.LocalizedTest
 import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -7,7 +8,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
-class ComposerPluginsTest {
+class ComposerPluginsTest : LocalizedTest() {
     private fun catalog() = JSONArray("""[
         {"enabled":true,"namespace":null,"manifest":{"id":"one","name":"Example","command":"read"}},
         {"enabled":true,"namespace":"org","manifest":{"id":"two","name":"Example","command":"read"}},

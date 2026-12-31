@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.agentnet.enrollmentRevoked
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.net.LinkError
@@ -59,7 +61,7 @@ class UsageApi(private val rpc: TaskRpc) {
     suspend fun load(computer: Computer): UsageSnapshot = withContext(Dispatchers.Default) {
         fun failure(message: String) = UsageSnapshot(computer, error = message)
         if (!computer.enabled) throw LinkError("REMOTE_DISABLED")
-        if (!computer.online) return@withContext failure("电脑不在线")
+        if (!computer.online) return@withContext failure(tr(R.string.task_usage_offline))
         val reply = try {
             rpc.invoke("device-link:usage-widget:snapshot:v1", JSONArray())
         } catch (e: CancellationException) {
@@ -69,22 +71,22 @@ class UsageApi(private val rpc: TaskRpc) {
         } catch (e: LinkError) {
             return@withContext failure(when (e.code) {
                 "ACCESS_REVOKED", "DEVICE_REVOKED", "REMOTE_DISABLED" -> throw e
-                "VERSION_MISMATCH", "CHANNEL_NOT_ALLOWED", "UNSUPPORTED_CAPABILITY" -> "请更新电脑端 Cindy 后重试"
-                "DEVICE_OFFLINE" -> "电脑不在线"
-                "TIMEOUT" -> "电脑未及时响应"
-                else -> "暂时无法读取这台电脑的额度"
+                "VERSION_MISMATCH", "CHANNEL_NOT_ALLOWED", "UNSUPPORTED_CAPABILITY" -> tr(R.string.task_usage_upgrade)
+                "DEVICE_OFFLINE" -> tr(R.string.task_usage_offline)
+                "TIMEOUT" -> tr(R.string.task_usage_timeout)
+                else -> tr(R.string.task_usage_unavailable)
             })
         } catch (e: Exception) {
             if (e.enrollmentRevoked()) throw e
-            return@withContext failure("暂时无法读取这台电脑的额度")
+            return@withContext failure(tr(R.string.task_usage_unavailable))
         }
-        if (reply !is JSONObject || reply.opt("ok") != true) return@withContext failure("电脑未提供额度数据")
+        if (reply !is JSONObject || reply.opt("ok") != true) return@withContext failure(tr(R.string.task_usage_missing))
         val data = reply.optJSONObject("snapshot")
         val rows = data?.optJSONArray("sources")
         val usage = data?.optJSONObject("usage")
         if (data == null || data.opt("version") != 1 || rows == null ||
             usage?.optJSONArray("days") == null || usage.optJSONArray("daily") == null) {
-            return@withContext failure("电脑端额度格式不兼容")
+            return@withContext failure(tr(R.string.task_usage_incompatible))
         }
         val at = data.timestamp("updatedAtMs") ?: data.timestamp("generatedAtMs")
         val balances = data.optJSONArray("providerBalances")
@@ -111,7 +113,7 @@ class UsageApi(private val rpc: TaskRpc) {
             balances?.eachRow { row -> row.providerBalance(computer)?.let { add(it) } }
         }
         if (sources.isEmpty() && (rows.length() > 0 || (balances?.length() ?: 0) > 0)) {
-            return@withContext failure("电脑端未返回可显示的额度")
+            return@withContext failure(tr(R.string.task_usage_no_values))
         }
         UsageSnapshot(computer, sources, at)
     }
@@ -157,7 +159,7 @@ private fun key(scope: String, id: String): String = Base64.getEncoder().encodeT
 )
 
 private val logos = mapOf("claude" to "Claude", "codex" to "Codex", "grok" to "Grok",
-    "kimi" to "Kimi", "cindy" to "Cindy", "google" to "Google", "route" to "路由")
+    "kimi" to "Kimi", "cindy" to "Cindy", "google" to "Google")
 private val sensitive = Regex(
     """(?i)@|[/\\:=]|[\p{Cc}\p{Cf}]|bearer|authorization|api[ _-]?key|password|secret|token|sk[-_]|gh[pousr]_|[a-z0-9_-]{24}|\d{8}"""
 )
@@ -172,18 +174,19 @@ private fun JSONObject.display(field: String) = (opt(field) as? String)
 private fun JSONObject.providerBalance(computer: Computer): UsageSource? {
     val unit = (opt("currency") as? String)?.takeIf(currency::matches) ?: return null
     val balance = (opt("totalBalance") as? String)?.takeIf(decimal::matches) ?: return null
-    return UsageSource(computer, display("name") ?: "服务商余额", "$unit $balance", "balance", timestamp("fetchedAtMs"))
+    return UsageSource(computer, display("name") ?: tr(R.string.task_usage_provider_balance), "$unit $balance", "balance", timestamp("fetchedAtMs"))
 }
 
 private fun JSONObject.source(computer: Computer, at: Long?): UsageSource? {
     val kind = opt("kind") as? String ?: return null
     if (kind != "subscription" && kind != "balance") return null
     val id = (opt("id") as? String)?.takeIf { it.isNotBlank() && it.length <= 512 && '\u0000' !in it } ?: return null
-    val logo = (opt("logo") as? String)?.takeIf { it in logos }
+    val logo = (opt("logo") as? String)?.takeIf { it == "route" || it in logos }
+    val logoName = if (logo == "route") tr(R.string.task_usage_route) else logos[logo]
     val plan = kind == "subscription"
     val count = (opt("accountCount") as? Number)?.toInt()?.takeIf { it in 1..100000 } ?: 1
-    val name = if (plan) display("name") ?: logos[logo] ?: "订阅套餐"
-        else optJSONObject("detail")?.display("title") ?: display("name") ?: logos[logo] ?: "余额"
+    val name = if (plan) display("name") ?: logoName ?: tr(R.string.task_usage_subscription)
+        else optJSONObject("detail")?.display("title") ?: display("name") ?: logoName ?: tr(R.string.task_usage_balance)
     val number = display("value")?.takeIf(amount::matches)
     val unit = display("unit")?.takeIf(unitPattern::matches).orEmpty()
     val value = when {

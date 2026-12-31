@@ -1,5 +1,8 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
+import dev.armyja.cindylite.uiLanguageTag
 import dev.armyja.cindylite.net.LinkError
 import dev.armyja.cindylite.net.LoginRequired
 import kotlinx.coroutines.CancellationException
@@ -46,12 +49,12 @@ class WorkspaceApi(private val rpc: TaskRpc) {
     private val slots = Semaphore(4)
 
     suspend fun buddies(): List<Buddy> {
-        val client = JSONObject().put("protocolVersion", 1).put("locale", "zh-CN")
+        val client = JSONObject().put("protocolVersion", 1).put("locale", uiLanguageTag())
             .put("primitives", JSONArray(listOf("status", "session-link")))
         val request = JSONObject().put("collectionId", "teammates").put("client", client).put("limit", 200)
         val reply = rpc.invoke("maker:remote-resources:list", JSONArray().put(request)) as? JSONObject
         val items = reply?.takeIf { it.string("collectionId") == "teammates" }?.optJSONArray("items")
-            ?: throw IOException("无法读取电脑上的伙伴列表")
+            ?: throw IOException(tr(R.string.task_buddy_list_failed))
         return items.objects().mapNotNull { item ->
             val ref = item.optJSONObject("ref") ?: return@mapNotNull null
             if (ref.string("collectionId") != "teammates" || ref.string("kind") != "bot") return@mapNotNull null
@@ -65,11 +68,11 @@ class WorkspaceApi(private val rpc: TaskRpc) {
                 ?.firstOrNull { it.string("kind") == "session" }?.string("sessionId")
             val activity = display.optJSONObject("teammateActivity")
             val status = when {
-                activity?.optBoolean("hasPendingChoice") == true -> "等待选择"
+                activity?.optBoolean("hasPendingChoice") == true -> tr(R.string.task_buddy_choice)
                 else -> when (activity?.string("phase")) {
-                    "needs-interaction" -> "等待回复"
-                    "running" -> "进行中"
-                    "error" -> "需要关注"
+                    "needs-interaction" -> tr(R.string.task_buddy_reply)
+                    "running" -> tr(R.string.task_buddy_running)
+                    "error" -> tr(R.string.task_buddy_attention)
                     else -> display.optJSONObject("status")?.localized("label")
                 }
             }
@@ -208,15 +211,15 @@ class WorkspaceApi(private val rpc: TaskRpc) {
         val result = rpc.invoke("maker:list-active", JSONArray().put(options))
         val rows = result as? JSONArray ?: (result as? JSONObject)
             ?.takeIf { it.string("format") == "active-sessions-v2" }?.optJSONArray("sessions")
-            ?: throw IOException("无法读取电脑上的任务状态")
+            ?: throw IOException(tr(R.string.task_status_unavailable))
         val alerts = rows.objects().mapNotNull { row ->
             val id = row.string("sessionId") ?: return@mapNotNull null
             val phase = row.string("activityPhase") ?: return@mapNotNull null
             if (phase != "needs-interaction" && !row.optBoolean("activityAttention")) return@mapNotNull null
             val text = when (phase) {
-                "needs-interaction" -> "等待回复或确认"
-                "error" -> "任务执行出错"
-                "completed" -> "有新的任务结果"
+                "needs-interaction" -> tr(R.string.task_alert_interaction)
+                "error" -> tr(R.string.task_alert_error)
+                "completed" -> tr(R.string.task_alert_result)
                 else -> return@mapNotNull null
             }
             Attention(id, row.string("activityCurrentActionSummary")?.take(120) ?: text, phase)
@@ -229,6 +232,6 @@ class WorkspaceApi(private val rpc: TaskRpc) {
     private fun JSONObject.localized(key: String): String? {
         string(key)?.let { return it }
         val value = optJSONObject(key) ?: return null
-        return value.optJSONObject("translations")?.string("zh-CN") ?: value.string("fallback")
+        return value.optJSONObject("translations")?.string(uiLanguageTag()) ?: value.string("fallback")
     }
 }

@@ -1,11 +1,12 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.net.Computer
 import org.junit.Assert.*
 import org.junit.Test
 import javax.crypto.KeyGenerator
 
-class BoardDiskTest {
+class BoardDiskTest : LocalizedTest() {
     private fun newKey() = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     private val key = newKey()
     private val now = 1_750_000_000_000L

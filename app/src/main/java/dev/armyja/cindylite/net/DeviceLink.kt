@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.net
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.BuildConfig
 import dev.armyja.cindylite.agentnet.AgentAccount
 import dev.armyja.cindylite.agentnet.AgentRelay
@@ -28,17 +30,17 @@ private val terminalErrors = setOf("LINK_NOT_OPEN", "ACCESS_REVOKED", "REMOTE_DI
 data class Computer(val id: String, val name: String, val platform: String,
                     val online: Boolean, val enabled: Boolean, val busy: Boolean)
 data class Push(val channel: String, val data: Any?)
-class LoginRequired : IOException("登录已过期，请重新登录")
+class LoginRequired : IOException(tr(R.string.lite_login_required))
 class LinkError(val code: String, detail: String = "") : IOException(when (code) {
-    "DEVICE_OFFLINE" -> "电脑不在线，请检查电脑是否休眠"
-    "REMOTE_DISABLED" -> "请在电脑的 Cindy 设置里开启「允许同账号设备控制本机」"
-    "ACCESS_REVOKED", "DEVICE_REVOKED" -> "此设备的访问权限已被移除"
-    "VERSION_MISMATCH", "CHANNEL_NOT_ALLOWED" -> "电脑端不支持此操作，请检查 Cindy 版本和连接权限"
-    "PAYLOAD_TOO_LARGE" -> "这次返回的内容太大，请在电脑上查看"
-    "RATE_LIMITED" -> "请求过于频繁，请稍后重试"
-    "LINK_NOT_OPEN", "NOT_CONNECTED" -> "与电脑的连接已断开"
-    "TIMEOUT" -> "电脑未及时响应，请检查网络及电脑端的远程连接设置"
-    else -> detail.take(180).ifBlank { "连接失败（${code.take(40)}）" }
+    "DEVICE_OFFLINE" -> tr(R.string.lite_offline)
+    "REMOTE_DISABLED" -> tr(R.string.lite_enable_remote)
+    "ACCESS_REVOKED", "DEVICE_REVOKED" -> tr(R.string.lite_revoked)
+    "VERSION_MISMATCH", "CHANNEL_NOT_ALLOWED" -> tr(R.string.lite_unsupported)
+    "PAYLOAD_TOO_LARGE" -> tr(R.string.lite_too_large)
+    "RATE_LIMITED" -> tr(R.string.lite_busy_retry)
+    "LINK_NOT_OPEN", "NOT_CONNECTED" -> tr(R.string.lite_link_closed)
+    "TIMEOUT" -> tr(R.string.lite_link_timeout)
+    else -> detail.take(180).ifBlank { tr(R.string.lite_link_failed, code.take(40)) }
 })
 
 class Directory(private val http: OkHttpClient, private val token: suspend (Boolean) -> String?,

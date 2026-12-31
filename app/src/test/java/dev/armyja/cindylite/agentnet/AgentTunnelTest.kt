@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.agentnet
 
+import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.net.LinkError
 import kotlinx.coroutines.test.runTest
@@ -11,7 +12,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.Base64
 
-class AgentTunnelTest {
+class AgentTunnelTest : LocalizedTest() {
     private val remote = AgentPeer(Computer("z", "Mac", "darwin", true, true, false),
         agentBase64(ByteArray(32) { it.toByte() }), Long.MAX_VALUE)
     private val id = 4_000_000_000L

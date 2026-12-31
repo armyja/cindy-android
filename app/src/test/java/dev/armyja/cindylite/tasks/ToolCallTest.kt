@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.LocalizedTest
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -7,7 +8,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
 
-class ToolCallTest {
+class ToolCallTest : LocalizedTest() {
     private fun row(id: String, role: String, useId: String) = JSONObject()
         .put("sessionId", "s").put("id", id).put("clientId", "persist-$id")
         .put("role", role).put("toolUseId", useId).put("agentMeta", JSONObject())

@@ -1,0 +1,4 @@
+<resources>
+    <string name="tool_marks_running">Tool calls %1$d, successful %2$d, failed %3$d, running %4$d</string>
+    <string name="tool_marks_result">Tool calls %1$d, successful %2$d, failed %3$d, unconfirmed %4$d</string>
+</resources>

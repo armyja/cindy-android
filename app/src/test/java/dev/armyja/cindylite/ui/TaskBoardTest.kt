@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.ui
 
+import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.Attention
 import dev.armyja.cindylite.tasks.BoardSnapshot
@@ -10,7 +11,7 @@ import org.junit.Test
 import java.time.LocalDate
 import java.time.ZoneId
 
-class TaskBoardTest {
+class TaskBoardTest : LocalizedTest() {
     private val mac = Computer("host", "Studio Mac", "darwin", true, true, false)
     private val pc = Computer("host/team", "Office PC", "win32", true, true, false)
     private val today = LocalDate.of(2027, 1, 2)

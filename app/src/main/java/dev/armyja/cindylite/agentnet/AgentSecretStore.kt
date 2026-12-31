@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.agentnet
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -24,7 +26,7 @@ internal class AgentSecretStore(context: Context, slot: String, deviceId: String
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val alias = "cindylite.agent.v2"
         (store.getKey(alias, null) as? SecretKey)?.let { return it }
-        if (!create) throw IOException("AgentNet 密钥不可用")
+        if (!create) throw IOException(tr(R.string.lite_agent_key))
         val spec = KeyGenParameterSpec.Builder(
             alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
         ).setKeySize(256)
@@ -55,7 +57,7 @@ internal class AgentSecretStore(context: Context, slot: String, deviceId: String
             return value
         } catch (_: Exception) {
             // Do not silently replace a pinned identity if the OS keystore is locked.
-            throw IOException("无法读取 AgentNet 设备密钥，请解锁手机后重试")
+            throw IOException(tr(R.string.lite_agent_unlock))
         }
     }
 
@@ -83,7 +85,7 @@ internal class AgentSecretStore(context: Context, slot: String, deviceId: String
                 throw error
             }
         } catch (_: Exception) {
-            throw IOException("无法保存 AgentNet 设备密钥，请检查手机储存空间")
+            throw IOException(tr(R.string.lite_agent_store))
         }
     }
 }

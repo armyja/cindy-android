@@ -1,0 +1,16 @@
+<resources>
+    <string name="create_permission">Permissions</string>
+    <string name="create_default_permission">Default task permissions</string>
+    <string name="create_follow">Follow last choice</string>
+    <string name="create_auto">Auto approval</string>
+    <string name="create_ask">Ask for approval</string>
+    <string name="create_edits">Accept edits</string>
+    <string name="create_plan">Plan mode</string>
+    <string name="create_full">Full access</string>
+    <string name="create_full_warning">Full access lets the model run commands and change files on your computer without requesting approval each time.</string>
+    <string name="create_full_default_warning">Future tasks will prefer full access. The model can run commands and change files without requesting approval each time.</string>
+    <string name="create_full_allow">Allow full access</string>
+    <string name="create_model">Provider and model</string>
+    <string name="create_reselect">Your model or permissions changed. Select again.</string>
+    <string name="create_rewind_draft">Rewound. The edited message is in your draft.</string>
+</resources>

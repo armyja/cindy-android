@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.agentnet
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import org.json.JSONObject
 import java.io.IOException
 
@@ -16,22 +18,22 @@ class NativeEngine(seed: String, context: String, deviceId: String) : AutoClosea
 
     private var handle: Long
     init {
-        if (!available) throw IOException("此设备无法加载 AgentNet 通信库")
+        if (!available) throw IOException(tr(R.string.lite_agent_native))
         val options = JSONObject().put("deviceId", deviceId).put("seed", seed)
             .put("context", context).put("udp", false).toString().toByteArray()
         handle = try { nativeCreate(options) } finally { options.fill(0) }
-        if (handle == 0L) throw IOException("AgentNet 初始化失败")
+        if (handle == 0L) throw IOException(tr(R.string.lite_agent_init))
     }
 
     @Synchronized
     fun command(op: String, fields: JSONObject = JSONObject()): Any? {
-        if (handle == 0L) throw IOException("AgentNet 已关闭")
+        if (handle == 0L) throw IOException(tr(R.string.lite_agent_closed))
         val input = fields.put("op", op).toString().toByteArray()
-        val bytes = nativeCommand(handle, input) ?: throw IOException("AgentNet 通信库未响应")
+        val bytes = nativeCommand(handle, input) ?: throw IOException(tr(R.string.lite_agent_no_reply))
         val reply = JSONObject(bytes.decodeToString())
         if (!reply.optBoolean("ok")) {
             val code = reply.optString("code").takeIf { it.matches(Regex("[A-Z0-9_]{1,80}")) } ?: "UNKNOWN"
-            throw IOException("AgentNet 协议错误（$code）")
+            throw IOException(tr(R.string.lite_agent_protocol, code))
         }
         return reply.opt("value").takeUnless { it === JSONObject.NULL }
     }

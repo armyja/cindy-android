@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.tasks
 
+import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.net.LinkError
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -8,7 +9,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
 
-class ModelOptionsTest {
+class ModelOptionsTest : LocalizedTest() {
     private val row = JSONObject("""{"id":"current","model":"first","agentKind":"codex",
         "providerId":"chosen","effort":"low","permissionMode":"ask","fastMode":true}""")
     private val task = row.task()

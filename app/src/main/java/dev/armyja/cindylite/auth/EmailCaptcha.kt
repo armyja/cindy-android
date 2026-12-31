@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.auth
 
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
@@ -84,9 +86,9 @@ suspend fun awaitEmailCaptcha(activity: Activity): String = withContext(Dispatch
     }
 
     val dialog = AlertDialog.Builder(activity)
-        .setTitle("安全验证")
+        .setTitle(tr(R.string.lite_captcha))
         .setView(web)
-        .setNegativeButton("取消", null)
+        .setNegativeButton(tr(R.string.lite_cancel), null)
         .setOnDismissListener { result.completeExceptionally(AuthException("CAPTCHA_CANCELLED")) }
         .create()
     try {

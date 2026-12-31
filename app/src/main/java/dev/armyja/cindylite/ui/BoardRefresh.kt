@@ -18,6 +18,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -81,7 +83,7 @@ internal fun BoardRefresh(busy: Boolean, onRefresh: () -> Unit, content: @Compos
         }
     }
     Box(Modifier.fillMaxSize().nestedScroll(connection).semantics {
-        customActions = listOf(CustomAccessibilityAction("刷新任务") {
+        customActions = listOf(CustomAccessibilityAction(tr(R.string.wb_refresh_tasks)) {
             if (!inFlight.value) latest.value()
             true
         })
@@ -98,7 +100,7 @@ internal fun BoardRefresh(busy: Boolean, onRefresh: () -> Unit, content: @Compos
                     Modifier.size(15.dp).graphicsLayer {
                         rotationZ = if (manual) 0f else 180f * (pull.floatValue / trigger).coerceAtMost(1f)
                     })
-                Text(if (manual) "同步中" else if (armed) "松开刷新" else "下拉刷新",
+                Text(if (manual) tr(R.string.wb_syncing) else if (armed) tr(R.string.wb_release_refresh) else tr(R.string.wb_pull_refresh),
                     style = MaterialTheme.typography.labelMedium)
             }
         }
