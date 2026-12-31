@@ -19,9 +19,16 @@ internal interface SessionVault {
     fun write(refreshToken: String?)
 }
 
-/** Per-install identity. Only a sealed refresh token goes to disk. */
-internal class AndroidVault(private val context: Context) : SessionVault {
-    private val session by lazy { AtomicFile(File(context.noBackupFilesDir, "global-session")) }
+/** Separate files and Keystore aliases prevent unrelated caches from replacing login data. */
+internal enum class VaultSlot(val file: String, val alias: String) {
+    LOGIN("global-session", "cindylite.global.refresh.v1"),
+    CARD_RECEIPTS("card-receipts", "cindylite.answer.receipts.v1")
+}
+
+internal class AndroidVault(
+    private val context: Context, private val slot: VaultSlot = VaultSlot.LOGIN
+) : SessionVault {
+    private val session by lazy { AtomicFile(File(context.noBackupFilesDir, slot.file)) }
     override val deviceId by lazy {
         val prefs = context.getSharedPreferences("installation", Context.MODE_PRIVATE)
         prefs.getString("uuid", null) ?: UUID.randomUUID().toString().also {
@@ -30,7 +37,7 @@ internal class AndroidVault(private val context: Context) : SessionVault {
     }
 
     private fun key(): SecretKey {
-        val alias = "cindylite.global.refresh.v1"
+        val alias = slot.alias
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey(alias, null) as? SecretKey)?.let { return it }
         val spec = KeyGenParameterSpec.Builder(

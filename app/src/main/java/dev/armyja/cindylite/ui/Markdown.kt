@@ -255,7 +255,8 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
 
 @Composable
 internal fun CellMarkdown(value: String, align: TextAlign, header: Boolean) {
-    Text(styledText(value, true), Modifier.fillMaxWidth(), textAlign = align,
+    val content = if (LocalCardPlainText.current) AnnotatedString(value) else styledText(value, true)
+    Text(content, Modifier.fillMaxWidth(), textAlign = align,
         fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
         fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurface,
         maxLines = if (LocalTablePreview.current) 4 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)

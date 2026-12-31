@@ -1,0 +1,6 @@
+<resources>
+    <string name="plan_review_api_stale">The plan changed, expired, or belongs to a different device. Review it again.</string>
+    <string name="plan_review_api_feedback">Enter valid feedback of up to 4,000 characters.</string>
+    <string name="plan_review_api_rejected">The computer did not accept your review. Check the latest request.</string>
+    <string name="plan_review_api_unconfirmed">Delivery is unconfirmed. Check the review on the computer.</string>
+</resources>

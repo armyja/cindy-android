@@ -1,0 +1,7 @@
+<resources>
+    <string name="card_visual_line">折线图</string>
+    <string name="card_visual_bar">柱状图</string>
+    <string name="card_visual_index">第 %1$d 项</string>
+    <string name="card_visual_point">%1$s · %2$s</string>
+    <string name="card_visual_hint">轻点数据查看详情</string>
+</resources>

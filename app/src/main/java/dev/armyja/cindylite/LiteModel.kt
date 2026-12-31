@@ -7,6 +7,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.armyja.cindylite.auth.CindyAuth
 import dev.armyja.cindylite.auth.AccountChoice
+import dev.armyja.cindylite.auth.AndroidVault
+import dev.armyja.cindylite.auth.VaultSlot
 import dev.armyja.cindylite.agentnet.AgentIdentity
 import dev.armyja.cindylite.agentnet.AgentAccount
 import dev.armyja.cindylite.agentnet.enrollmentRevoked
@@ -29,6 +31,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         .followRedirects(false).retryOnConnectionFailure(false)
         .pingInterval(18, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
     private val auth = CindyAuth(app, http)
+    internal val cardActions = AnswerInteractions(viewModelScope, AndroidVault(app, VaultSlot.CARD_RECEIPTS))
     val conversations = Conversations(viewModelScope, dev.armyja.cindylite.im.ChatApi(http, auth)) {
         preloadBuddyAvatars(app, it)
     }
@@ -157,6 +160,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     var projects by mutableStateOf(emptyList<String>())
     var messages by mutableStateOf(emptyList<Message>())
     var live by mutableStateOf("")
+    internal val visibleReply by derivedStateOf(structuralEqualityPolicy()) { visibleStream(live) }
     var draft by mutableStateOf("")
     internal var historyCursor by mutableStateOf<String?>(null)
         private set
@@ -393,6 +397,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         conversations.clear()
         dev.armyja.cindylite.ui.clearBuddyAvatarCache(getApplication())
         recent.clear()
+        if (keep) cardActions.clearInputs() else cardActions.clear()
         previews.clear()
         rates.clear()
         drafts.clear()
@@ -472,6 +477,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         if (allowed.size < collected.size) {
             sentImages.clear()
             recent.clear()
+            cardActions.clearInputs()
             previews.clear()
             collected = allowed
             saveBoards()
@@ -500,6 +506,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         if (!error.enrollmentRevoked()) return
         forgetBoards()
         recent.clear()
+        cardActions.clearInputs()
         previews.clear()
         rates.clear()
         computers = emptyList()
@@ -1224,7 +1231,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 "maker:interaction-request" -> {
                     questions?.invalidate()
                     val kind = data.optJSONObject("request")?.string("kind")
-                    if (!approvalNotified && kind != null && kind != "ask_user_question") {
+                    if (!approvalNotified && kind != null && kind !in setOf("ask_user_question", "permission", "plan_review", "plugin_setup", "input_handoff")) {
                         approvalNotified = true
                         notices.trySend(tr(R.string.lite_approval_pending))
                     }
@@ -1414,9 +1421,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             clearQueue()
             val source = computer?.id
             val owner = auth.accountId
-            questions = QuestionState(viewModelScope, id, rpc) {
+            questions = QuestionState(viewModelScope, id, rpc, source) {
                 owner != null && owner == auth.accountId && source != null && source == computer?.id &&
-                    sessionRpc === rpc && page == Page.CHAT && connected && !readingBuddy && selected?.id == id
+                    sessionRpc === rpc && page == Page.CHAT && connected && foreground && !readingBuddy && selected?.id == id &&
+                    computer?.enabled == true && selected?.archived == false
             }.also { it.refresh() }
             queueState = QueueState(viewModelScope, id, TaskQueue(rpc)) { snapshot ->
                 // The queue temporarily hides the local echo. Keep it through dispatch until
@@ -1618,6 +1626,32 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         saveBoards()
     }
 
+    internal fun decidePermission(request: TaskPermission, allow: Boolean) {
+        val state = questions ?: return
+        if (sending || !connected || !foreground || state.permission !== request || state.submitting ||
+            readingBuddy || selected?.archived != false || selected?.id != request.sessionId) return
+        perform {
+            val accepted = state.decide(request, allow)
+            if (state === questions) {
+                if (accepted) refreshHistory(quiet = true)
+                else state.permissionError?.let { notices.trySend(it) }
+            }
+        }
+    }
+
+    internal fun reviewPlan(request: PlanReview, accept: Boolean, feedback: String) {
+        val state = questions ?: return
+        if (sending || !connected || !foreground || state.plan !== request || state.submitting ||
+            readingBuddy || selected?.archived != false || selected?.id != request.sessionId) return
+        perform {
+            val accepted = state.review(request, accept, feedback)
+            if (state === questions) {
+                if (accepted) refreshHistory(quiet = true)
+                else state.planError?.let { notices.trySend(it) }
+            }
+        }
+    }
+
     internal fun answerQuestion(batch: QuestionBatch, answers: Map<String, QuestionAnswer>) {
         val state = questions ?: return
         if (sending || !connected || !foreground || state.pending !== batch || state.submitting) return
@@ -1704,6 +1738,24 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         if (state.snapshot?.paused == true) state.api.resume(state.sessionId)
     }
 
+    internal fun cardAddress(message: String, ordinal: Int): AnswerAddress? {
+        val task = selected ?: return null
+        if (message.isBlank() || ordinal < 0 || auth.accountId.isNullOrBlank() || computer?.id.isNullOrBlank()) return null
+        return AnswerAddress(keyFor(task.id), message, ordinal)
+    }
+
+    internal fun respondToCard(address: AnswerAddress, source: String, text: String) {
+        val current = selected ?: return
+        val remote = api ?: return
+        if (keyFor(current.id) != address.task || current.archived || readingBuddy || verifyingLink ||
+            page != Page.CHAT || !foreground || sending || !connected || draft.isNotEmpty() ||
+            attachments.isNotEmpty() || plugins[address.task] != null || text.isBlank() || text.length > 16_000 ||
+            !cardActions.ready || !address.matches(messages, source)) return
+        val token = address.token(text)
+        if (cardActions.submitted(token)) return
+        perform { sendNow(remote, current, text.trim(), emptyList(), token) }
+    }
+
     fun send() {
         if (readingBuddy || verifyingLink) return
         val remote = api ?: return
@@ -1714,7 +1766,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         perform { sendNow(remote, item, text, files) }
     }
 
-    private suspend fun sendNow(remote: TaskApi, item: Task, text: String, files: List<TaskAttachment>) {
+    private suspend fun sendNow(
+        remote: TaskApi, item: Task, text: String, files: List<TaskAttachment>, receipt: String? = null
+    ) {
         val client = UUID.randomUUID().toString()
         val display = (files.map { tr(R.string.lite_attachment_named, it.name) } + text).joinToString("\n").trim()
         val optimistic = Message("pending/$client", "user", display, System.currentTimeMillis(), client)
@@ -1735,6 +1789,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             }
             currentCoroutineContext().ensureActive()
             if (keyFor(item.id) != key || api !== remote) return
+            if (receipt != null) cardActions.accept(receipt)
             plugins.remove(key)
             if (selected?.id == item.id) {
                 attachments = emptyList()

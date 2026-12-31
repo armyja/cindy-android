@@ -138,10 +138,10 @@ internal fun JSONObject.message(): Message? {
         "user", "assistant" -> extractText(content)
         "tool_use" -> tool?.let { tr(R.string.lite_tool_prefix, it.name.take(80)) }
         "error" -> extractText(content) ?: tr(R.string.lite_execution_failed)
-        "ask_user", "plan_review" -> {
-            val prompt = fields?.string("question") ?: fields?.optJSONArray("questions")
+        "plan_review" -> tr(R.string.plan_review_title)
+        "ask_user" -> {
+            fields?.string("question") ?: fields?.optJSONArray("questions")
                 ?.objects()?.mapNotNull { it.string("question") }?.joinToString("\n")
-            if (role == "ask_user") prompt else listOfNotNull(prompt, tr(R.string.lite_open_official)).joinToString("\n")
         }
         else -> null
     }?.takeIf { it.isNotBlank() } ?: return null

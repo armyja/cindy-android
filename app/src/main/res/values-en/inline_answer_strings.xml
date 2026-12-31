@@ -1,0 +1,8 @@
+<resources>
+    <string name="card_receiving">Receiving card…</string>
+    <string name="card_unsupported">Open the desktop app to view this component</string>
+    <string name="card_confirm">Send this message to the task?</string>
+    <string name="card_send">Send message</string>
+    <string name="card_partial">Card partially shown. Open the desktop app for the rest.</string>
+    <string name="card_submitted">Sent</string>
+</resources>

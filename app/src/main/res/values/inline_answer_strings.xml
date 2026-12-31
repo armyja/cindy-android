@@ -1,0 +1,8 @@
+<resources>
+    <string name="card_receiving">正在接收卡片…</string>
+    <string name="card_unsupported">请在电脑端查看这个组件</string>
+    <string name="card_confirm">发送这条消息到当前任务？</string>
+    <string name="card_send">发送消息</string>
+    <string name="card_partial">卡片显示不完整，请在电脑端查看。</string>
+    <string name="card_submitted">已发送</string>
+</resources>

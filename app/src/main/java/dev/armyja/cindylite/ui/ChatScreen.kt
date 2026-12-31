@@ -54,6 +54,8 @@ import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.Message
+import dev.armyja.cindylite.tasks.CardSegment
+import dev.armyja.cindylite.tasks.cardSegments
 import dev.armyja.cindylite.tasks.Task
 import dev.armyja.cindylite.tasks.ToolCall
 import dev.armyja.cindylite.tasks.ModelOption
@@ -182,9 +184,20 @@ fun ChatScreen(
         } else {
             if (taskController != null) {
                 taskController.questions?.let { state ->
-                    state.pending?.takeIf { it.sessionId == task.id }?.let { batch ->
-                        QuestionPrompt(batch, connected && !sending, state.submitting,
-                            taskController::answerQuestion, state::begin, state.error)
+                    val approval = state.permission?.takeIf { it.sessionId == task.id }
+                    val plan = state.plan?.takeIf { it.sessionId == task.id }
+                    val question = state.pending?.takeIf { it.sessionId == task.id }
+                    val setup = state.setup?.takeIf { it.sessionId == task.id }
+                    if (approval != null) PermissionPrompt(approval, deviceName, connected && !sending,
+                        state.submitting, taskController::decidePermission, state.permissionError)
+                    // A modal authorization temporarily covers the form. Its in-memory draft stays mounted.
+                    if (plan != null) PlanReviewPrompt(plan, deviceName, connected && !sending,
+                        state.submitting, taskController::reviewPlan, state.planError, visible = approval == null)
+                    if (question != null) QuestionPrompt(question, connected && !sending, state.submitting,
+                        taskController::answerQuestion, state::begin, state.error, visible = approval == null && plan == null)
+                    if (approval == null && plan == null && question == null) {
+                        if (setup != null) SetupInfoCard(setup, deviceName)
+                        else if (state.desktopOnly) PermissionDesktopHint(deviceName, state.desktopTitle)
                     }
                 }
                 TurnActivity(task, taskController, connected)
@@ -333,9 +346,17 @@ private fun Timeline(
         }
     }
     val chunks = remember { StreamChunks() }
-    val displayText = remember(live, locales) { hideCards(live) }
-    val liveCopy = rememberUpdatedState(displayText)
-    val stream = remember(displayText) { chunks.update(displayText) }
+    val cardCache = remember { CardLayoutCache() }
+    val segments = remember(live) { cardSegments(live) }
+    val liveCopy = rememberUpdatedState(remember(live, locales) {
+        if (segments.isEmpty()) live else segments.copyText()
+    })
+    val stream = remember(live, locales) {
+        if (segments.isEmpty()) chunks.update(live)
+        else buildList<Part> {
+            richParts(Message("stream", "assistant", live, 0), segments, streaming = true)
+        }.asReversed()
+    }
     val waiting = controller == null && running && stream.isEmpty() && !loading
     // In a reversed list the summary moves to a different index on every disclosure.
     // Resolve the new index *before* layout, using the tapped row's actual pixel offset.
@@ -399,7 +420,7 @@ private fun Timeline(
                 }
             }
             items(stream, key = { "live/" + it.key }, contentType = { "stream" }) {
-                MessagePart(it, liveCopy, showSelection)
+                MessagePart(it, liveCopy, showSelection, cardCache)
             }
             items(history, key = { "history/" + it.key }, contentType = { it.role }) {
                 val marks = it.marks
@@ -417,7 +438,7 @@ private fun Timeline(
                     ToolEntry(it.tool, running && it.atTail && it.tool.result == null && stream.isEmpty()) {
                         detailId = it.tool.rowId
                     }
-                } else MessagePart(it, null, showSelection, if (it.key == entrance?.key) entrance else null,
+                } else MessagePart(it, null, showSelection, cardCache, if (it.key == entrance?.key) entrance else null,
                     controller, room)
             }
             if (hasOlder) item(key = "older") {
@@ -468,7 +489,8 @@ private data class Part(
     val startsInCode: Boolean, val offset: Int, val author: String? = null, val tool: ToolCall? = null,
     val workEnd: Long? = null, val atTail: Boolean = false,
     val client: String = "", val cloudImages: List<String> = emptyList(), val marks: ToolMarks? = null,
-    val mediaLabels: Map<String, String> = emptyMap()
+    val mediaLabels: Map<String, String> = emptyMap(), val card: CardSegment? = null,
+    val cardMessage: String = "", val cardIndex: Int = -1
 )
 
 private fun Message.isTool() = tool != null
@@ -550,8 +572,31 @@ private class StreamChunks {
 
 private fun MutableList<Part>.addParts(message: Message) {
     if (message.role !in visibleRoles) return
-    val text = if (message.role == "assistant") hideCards(message.text) else message.text
-    splitMessage(message, text, maxChars = 1536)
+    val segments = if (message.role == "assistant") cardSegments(message.text) else emptyList()
+    if (segments.isEmpty()) splitMessage(message, message.text, maxChars = 1536)
+    else richParts(message, segments, streaming = false)
+}
+
+private fun List<CardSegment>.copyText() =
+    joinToString("") { if (it.card) tr(R.string.lite_interactive) + "\n" else it.text }.trim()
+
+private fun MutableList<Part>.richParts(message: Message, segments: List<CardSegment>, streaming: Boolean) {
+    val parts = buildList<Part> {
+        var ordinal = 0
+        segments.forEach { segment ->
+            if (segment.card) {
+                add(Part("", message.role, message.createdAt, "", "", false, false, false, 0,
+                    author = message.author, card = segment, cardMessage = message.id, cardIndex = ordinal++))
+            } else if (segment.text.isNotBlank()) {
+                splitMessage(message, segment.text.trimEnd(), maxChars = if (streaming) 768 else 1536)
+            }
+        }
+    }
+    val full = if (streaming) "" else segments.copyText()
+    for ((index, part) in parts.withIndex()) {
+        add(part.copy(key = message.id + "/" + index, first = index == 0, last = index == parts.lastIndex,
+            fullText = full, cloudImages = if (index == 0) message.imageIds else emptyList()))
+    }
 }
 
 private fun MutableList<Part>.splitMessage(
@@ -597,33 +642,13 @@ private fun MutableList<Part>.splitMessage(
 
 private val visibleRoles = setOf("user", "assistant", "system", "error")
 private const val fence = "```"
-private const val cardOpener = fence + "cindy-ui"
-private val cardEnd = Regex("""(?m)^[ \t]*```[ \t]*\r?$""")
-
 private fun String.isFence(): Boolean = trimStart().startsWith(fence)
-
-private fun hideCards(text: String): String {
-    var start = text.indexOf(cardOpener)
-    if (start < 0) return text
-    return buildString {
-        var cursor = 0
-        while (start >= 0) {
-            append(text, cursor, start)
-            append(tr(R.string.chat_card_fallback))
-            // A JSON string in the card may itself contain Markdown backticks.
-            val end = cardEnd.find(text, start + cardOpener.length) ?: return@buildString
-            cursor = end.range.last + 1
-            start = text.indexOf(cardOpener, cursor)
-        }
-        append(text, cursor, text.length)
-    }
-}
 
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
 
 @Composable
 private fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (MessageSelection, Revision?) -> Unit,
-                        entrance: SendEntrance? = null,
+                        cardCache: CardLayoutCache, entrance: SendEntrance? = null,
                         controller: dev.armyja.cindylite.LiteModel? = null,
                         room: dev.armyja.cindylite.Conversations? = null) {
     val colors = MaterialTheme.colorScheme
@@ -690,6 +715,11 @@ private fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (Me
             }
         }
         if (part.text.isBlank() && part.cloudImages.isNotEmpty()) return@Column
+        if (part.card != null) {
+            InlineAnswer(part.card, liveCopy != null, controller?.takeUnless { it.readingBuddy || room != null },
+                part.cardMessage, part.cardIndex, cardCache)
+            return@Column
+        }
         SelectableMessage(controller, ::snapshot, showSelection) {
             val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
                 fontSize = 15.sp, lineHeight = 21.sp, letterSpacing = 0.sp

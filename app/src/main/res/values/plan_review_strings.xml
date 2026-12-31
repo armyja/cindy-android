@@ -1,0 +1,22 @@
+<resources>
+    <string name="plan_review_title">审阅计划</string>
+    <string name="plan_review_expired">计划审阅已过期</string>
+    <string name="plan_review_submitting">正在提交…</string>
+    <string name="plan_review_preview">预览</string>
+    <string name="plan_review_original">原文</string>
+    <string name="plan_review_collapse">收起计划</string>
+    <string name="plan_review_desktop">请在电脑端审阅并处理此计划。</string>
+    <string name="plan_review_desktop_accept">如需执行，请在电脑端确认。</string>
+    <string name="plan_review_disabled">当前无法提交，请检查任务连接。</string>
+    <string name="plan_review_permissions">确认后将退出计划模式，按电脑端当前权限执行。</string>
+    <string name="plan_review_feedback">说明希望怎样调整计划</string>
+    <string name="plan_review_limit">调整意见不能超过 %1$d 个字符。</string>
+    <string name="plan_review_back">返回审阅</string>
+    <string name="plan_review_discard">放弃意见</string>
+    <string name="plan_review_request_changes">发送意见</string>
+    <string name="plan_review_adjust">提出调整</string>
+    <string name="plan_review_accept">同意执行…</string>
+    <string name="plan_review_confirm">确认执行此计划？</string>
+    <string name="plan_review_confirm_body">将在「%1$s」上退出计划模式并执行原计划。沿用电脑端当前权限，不增加授权。</string>
+    <string name="plan_review_execute">按当前权限执行</string>
+</resources>

@@ -1,0 +1,22 @@
+<resources>
+    <string name="plan_review_title">Review plan</string>
+    <string name="plan_review_expired">Plan review expired</string>
+    <string name="plan_review_submitting">Submitting…</string>
+    <string name="plan_review_preview">Preview</string>
+    <string name="plan_review_original">Source</string>
+    <string name="plan_review_collapse">Collapse plan</string>
+    <string name="plan_review_desktop">Review and respond to this plan on your computer.</string>
+    <string name="plan_review_desktop_accept">Confirm execution on your computer.</string>
+    <string name="plan_review_disabled">Check the task connection before submitting.</string>
+    <string name="plan_review_permissions">Confirming exits plan mode and uses the current permissions on your computer.</string>
+    <string name="plan_review_feedback">What should change?</string>
+    <string name="plan_review_limit">Keep feedback within %1$d characters.</string>
+    <string name="plan_review_back">Back to review</string>
+    <string name="plan_review_discard">Discard</string>
+    <string name="plan_review_request_changes">Send feedback</string>
+    <string name="plan_review_adjust">Suggest changes</string>
+    <string name="plan_review_accept">Approve…</string>
+    <string name="plan_review_confirm">Run this plan?</string>
+    <string name="plan_review_confirm_body">This will exit plan mode and run the original plan on %1$s with its current permissions. No extra permissions will be granted.</string>
+    <string name="plan_review_execute">Run with current permissions</string>
+</resources>

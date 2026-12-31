@@ -1,0 +1,34 @@
+<resources>
+    <string name="setup_info_connect">连接账号</string>
+    <string name="setup_info_settings">插件设置</string>
+    <string name="setup_info_account">管理连接</string>
+    <string name="setup_info_client">应用设置</string>
+    <string name="setup_info_form">填写配置</string>
+    <string name="setup_info_choice">任选一种方式</string>
+    <string name="setup_info_step">配置步骤</string>
+    <string name="setup_info_done">已完成</string>
+    <string name="setup_info_verifying">正在验证</string>
+    <string name="setup_info_working">正在处理</string>
+    <string name="setup_info_waiting">等待外部确认</string>
+    <string name="setup_info_pending">待处理</string>
+    <string name="setup_info_failed">未成功</string>
+    <string name="setup_info_cancelled">已取消</string>
+    <string name="setup_info_reading">正在准备</string>
+    <string name="setup_info_finishing">正在完成</string>
+    <string name="setup_info_desktop">请查看电脑</string>
+    <string name="setup_info_named">配置插件 · %1$s</string>
+    <string name="setup_info_plugin">配置插件</string>
+    <string name="setup_info_input">需要你在电脑上输入</string>
+    <string name="setup_info_progress">%1$d / %2$d 步</string>
+    <string name="setup_info_number">第 %1$d 步</string>
+    <string name="setup_info_order">%1$d. %2$s</string>
+    <string name="setup_info_continue">请在电脑端继续。此处仅显示进度。</string>
+    <string name="setup_info_computer">请在「%1$s」上继续。此处仅显示进度。</string>
+    <string name="desktop_input">需要输入</string>
+    <string name="desktop_issue">确认提交问题</string>
+    <string name="desktop_rename">确认批量重命名</string>
+    <string name="desktop_grant">插件授权</string>
+    <string name="desktop_diagnostics">手机诊断</string>
+    <string name="desktop_publish">确认发布插件</string>
+    <string name="desktop_pending">等待确认</string>
+</resources>

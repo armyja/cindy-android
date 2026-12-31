@@ -1,0 +1,7 @@
+<resources>
+    <string name="card_visual_line">Line chart</string>
+    <string name="card_visual_bar">Bar chart</string>
+    <string name="card_visual_index">Item %1$d</string>
+    <string name="card_visual_point">%1$s · %2$s</string>
+    <string name="card_visual_hint">Tap a point for details</string>
+</resources>

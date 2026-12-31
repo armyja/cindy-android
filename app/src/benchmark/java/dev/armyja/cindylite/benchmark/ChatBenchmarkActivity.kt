@@ -22,6 +22,11 @@ import dev.armyja.cindylite.tasks.taskLink
 import dev.armyja.cindylite.tasks.UsageSource
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.ui.QuestionPrompt
+import dev.armyja.cindylite.ui.PermissionPrompt
+import dev.armyja.cindylite.ui.PlanReviewPrompt
+import dev.armyja.cindylite.ui.InlineAnswer
+import dev.armyja.cindylite.tasks.CardSegment
+import dev.armyja.cindylite.tasks.visibleStream
 import dev.armyja.cindylite.ui.UsageHistoryPanel
 import dev.armyja.cindylite.tasks.UsageHistory
 import dev.armyja.cindylite.tasks.UsageDay
@@ -76,7 +81,10 @@ class ChatBenchmarkActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                     var run by remember { mutableIntStateOf(0) }
                     key(run) {
-                        if (intent.getBooleanExtra("usage", false)) OfflineUsage()
+                        if (intent.getBooleanExtra("cards", false)) OfflineCards()
+                        else if (intent.getBooleanExtra("plan", false)) OfflineApproval(plan = true)
+                        else if (intent.getBooleanExtra("approval", false)) OfflineApproval()
+                        else if (intent.getBooleanExtra("usage", false)) OfflineUsage()
                         else if (intent.getBooleanExtra("questions", false)) OfflineQuestions()
                         else if (intent.getBooleanExtra("options", false)) OfflineMenu()
                         else if (links) LinkedConversation { run++ }
@@ -89,6 +97,77 @@ class ChatBenchmarkActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    @Composable
+    private fun OfflineApproval(plan: Boolean = false) {
+        val scope = rememberCoroutineScope()
+        var receipt by remember { mutableStateOf("Pending") }
+        val state = remember {
+            val data = if (plan) JSONArray("""[{"request":{"requestId":"sample","kind":"plan_review",
+                "plan":"## 核对变更\n\n1. 整理清单\n2. 运行测试"}}]""")
+            else JSONArray("""[{"request":{"requestId":"sample","kind":"permission",
+                "toolName":"exec","description":"查看项目文件","input":{"command":"ls -la","cwd":"/work"}}}]""")
+            val rpc = TaskRpc { channel, args ->
+                delay(100)
+                when (channel) {
+                    "maker:get-pending-interactions" -> data
+                    "maker:resolve-interaction" -> {
+                        check(data.length() == 1 && args.getString(0) == "sample")
+                        val decision = args.getJSONObject(1)
+                        check(decision.getString("kind") == if (plan) "plan_review" else "permission")
+                        if (plan) {
+                            if (decision.getString("behavior") == "allow") {
+                                check(decision.getString("editedPlan") == data.getJSONObject(0)
+                                    .getJSONObject("request").getString("plan"))
+                            } else check(decision.getString("reason").isNotBlank())
+                        }
+                        receipt = decision.getString("behavior")
+                        data.remove(0)
+                        JSONObject().put("accepted", true)
+                    }
+                    else -> error("Unexpected request")
+                }
+            }
+            QuestionState(scope, "demo", rpc, "desktop") { true }
+        }
+        DisposableEffect(state) {
+            state.refresh()
+            onDispose { state.close() }
+        }
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom) {
+            Text(receipt)
+            state.plan?.let {
+                PlanReviewPrompt(it, "Desktop", true, state.submitting, { request, accept, feedback ->
+                    scope.launch { state.review(request, accept, feedback) }
+                }, state.planError)
+            }
+            state.permission?.let {
+                PermissionPrompt(it, "Desktop", true, state.submitting, { request, allow ->
+                    scope.launch { state.decide(request, allow) }
+                }, state.permissionError)
+            }
+        }
+    }
+
+    private fun cardSample() = """
+            {"seq":1,"version":1,"op":"create","id":"box","kind":"stack","props":{}}
+            {"seq":2,"op":"create","id":"title","kind":"heading","parent":"box","props":{"text":"每日用量"}}
+            {"seq":3,"op":"create","id":"row","kind":"row","parent":"box","props":{"mobileColumns":2}}
+            {"seq":4,"op":"create","id":"a","kind":"stat","parent":"row","props":{"label":"次数","value":{"ref":"count"}}}
+            {"seq":5,"op":"create","id":"b","kind":"stat","parent":"row","props":{"label":"总计","value":{"op":"mul","args":[{"ref":"count"},125]}}}
+            {"seq":6,"op":"create","id":"count","kind":"range","parent":"box","props":{"label":"数量","default":3,"min":1,"max":10}}
+            {"seq":7,"op":"create","id":"chart","kind":"chart","parent":"box","props":{"label":"每日趋势","variant":"bar","height":144,"data":[{"label":"Mon","value":12},{"label":"Tue","value":22},{"label":"Wed","value":15}]}}
+            {"seq":8,"op":"create","id":"grid","kind":"table","parent":"box","props":{"columns":[{"key":"type","label":"项目"},{"key":"total","label":"合计"}],"rows":[{"type":"输入","total":50},{"type":"输出","total":25}]}}
+            {"seq":9,"op":"create","id":"more","kind":"details","parent":"box","props":{"label":"查看步骤"}}
+            {"seq":10,"op":"create","id":"steps","kind":"steps","parent":"more","props":{"items":[{"label":"创建","status":"done"},{"label":"同步","status":"current"}]}}
+        """.trimIndent()
+
+    @Composable
+    private fun OfflineCards() {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+            InlineAnswer(CardSegment(cardSample(), true), false, null)
         }
     }
 
@@ -160,7 +239,9 @@ class ChatBenchmarkActivity : ComponentActivity() {
             providerId = "openai", effort = "high")
         val pc = Computer("sample", "Desktop", "test", true, true, false)
         val plan = UsageSource(pc, "Plan", "5h 82% · 7d 65%", "subscription", null, resetLabel = "2h / 3d")
-        Button({ visible = true }) { Text("Open") }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Button({ visible = true }) { Text("Open") }
+        }
         if (visible) TaskOptionsSheet(task, pc.name, true, false, { visible = false }, {},
             {}, {}, {}, {}, {}, link = taskLink(task.id, pc.id), usage = plan)
     }
@@ -377,12 +458,23 @@ class ChatBenchmarkActivity : ComponentActivity() {
         // A bounded stream keeps repeated runs comparable, even if the screen stays open.
         LaunchedEffect(running, history.size) {
             if (!running) return@LaunchedEffect
-            val source = if (intent.getBooleanExtra("table", false)) sampleTable else paragraph.repeat(120)
+            val rich = intent.getBooleanExtra("rich", false)
+            val source = when {
+                rich -> "下面是本周汇总。\n```cindy-ui\n" + cardSample() + "\n```\n统计完成。"
+                intent.getBooleanExtra("table", false) -> sampleTable
+                else -> paragraph.repeat(120)
+            }
             var end = 0
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 while (isActive) {
                     end = if (end >= source.length) 8 else minOf(end + 8, source.length)
                     live = source.substring(0, end)
+                    if (end == source.length && rich) {
+                        history = history + Message("card-" + history.size, "assistant", source, history.last().createdAt + 1_000)
+                        live = ""
+                        running = false
+                        break
+                    }
                     if (end == source.length && intent.getBooleanExtra("table", false)) break
                     delay(50)
                 }
@@ -396,8 +488,9 @@ class ChatBenchmarkActivity : ComponentActivity() {
                 history = history + Message(id, role, text, history.last().createdAt + 1_000)
             }
         }
+        val visibleReply by remember { derivedStateOf(structuralEqualityPolicy()) { visibleStream(live) } }
         ChatScreen(
-            task = task, messages = history, live = live, draft = draft,
+            task = task, messages = history, live = visibleReply, draft = draft,
             connected = true, sending = false, loading = false, hasOlder = false, taskTools = true,
             onDraft = { draft = it }, onBack = { finish() }, onRefresh = onReset, onOlder = {},
             onSend = {

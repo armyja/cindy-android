@@ -65,7 +65,6 @@
     <string name="lite_missing_task_id">Missing task ID</string>
     <string name="lite_tool_prefix">Tool · %1$s</string>
     <string name="lite_execution_failed">Task failed. Check the computer for details.</string>
-    <string name="lite_open_official">Open the official Cindy app to handle this request</string>
     <string name="lite_attachment">[Attachment]</string>
     <string name="lite_image">[Image]</string>
     <string name="lite_queue_busy">Updating the queue. Try again shortly.</string>

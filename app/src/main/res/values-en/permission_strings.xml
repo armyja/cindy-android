@@ -1,0 +1,25 @@
+<resources>
+    <string name="permission_title">Permission request</string>
+    <string name="permission_high_risk">High-risk action</string>
+    <string name="permission_confirm">Confirm high-risk action</string>
+    <string name="permission_submitting">Sending decision…</string>
+    <string name="permission_expired">Request expired</string>
+    <string name="permission_expired_hint">This request expired. Check its status on your computer.</string>
+    <string name="permission_unavailable">You can’t respond right now. Try again later.</string>
+    <string name="permission_open">Review permission request</string>
+    <string name="permission_collapse">Collapse request</string>
+    <string name="permission_computer">Computer</string>
+    <string name="permission_operation">Action</string>
+    <string name="permission_reason">Reason for request</string>
+    <string name="permission_risk">Risk</string>
+    <string name="permission_risk_fallback">This action may be irreversible. Review the command, paths and arguments carefully.</string>
+    <string name="permission_arguments">Full arguments</string>
+    <string name="permission_once_hint">Your choice applies only to this request. You can collapse it to decide later.</string>
+    <string name="permission_confirm_hint">Your computer may perform this high-risk action immediately. Confirm to allow it once.</string>
+    <string name="permission_allow_once">Allow once</string>
+    <string name="permission_deny">Deny</string>
+    <string name="permission_confirm_once">Confirm once</string>
+    <string name="permission_review">Go back</string>
+    <string name="permission_desktop">Respond to this request on %1$s.</string>
+    <string name="permission_desktop_unknown">Respond to this request on your computer.</string>
+</resources>

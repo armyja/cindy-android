@@ -79,6 +79,13 @@ internal class TaskQuestions(private val rpc: TaskRpc, private val current: () -
     private val started = mutableSetOf<String>()
     private val settled = mutableSetOf<String>()
 
+    /** Runs on the owning task's main dispatcher, including while a recheck suspends. */
+    fun invalidate(requestId: String) {
+        settled.add(requestId)
+        pending = pending - requestId
+        started.remove(requestId)
+    }
+
     suspend fun load(sessionId: String, onSnapshot: (JSONArray) -> Unit = {}): List<QuestionBatch> = lock.withLock {
         onSnapshot(refresh(sessionId))
         pending.values.sortedBy { it.async }

@@ -1,0 +1,6 @@
+<resources>
+    <string name="plan_review_api_stale">计划已更新、过期或设备已切换，请重新核对。</string>
+    <string name="plan_review_api_feedback">请填写有效的修改意见，最多 4000 个字符。</string>
+    <string name="plan_review_api_rejected">电脑未接受这次计划审阅，请检查最新请求。</string>
+    <string name="plan_review_api_unconfirmed">无法确认电脑是否收到审阅结果，请在电脑上核对。</string>
+</resources>

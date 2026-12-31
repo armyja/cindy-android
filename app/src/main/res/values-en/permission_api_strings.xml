@@ -1,0 +1,9 @@
+<resources>
+    <string name="permission_api_stale">The request expired, changed, or belongs to a different device. Review it again.</string>
+    <string name="permission_api_rejected">The computer did not accept your decision. Check the latest request.</string>
+    <string name="permission_api_unconfirmed">Delivery is unconfirmed. Check the request on the computer.</string>
+    <string name="permission_api_command">Commands can change files, system settings, or external services. Check the full command and working directory.</string>
+    <string name="permission_api_files">This changes files. Review all paths and edits.</string>
+    <string name="permission_api_mcp">External tools may access task data. Check the tool and all arguments.</string>
+    <string name="permission_api_review">Review all arguments before allowing this request.</string>
+</resources>

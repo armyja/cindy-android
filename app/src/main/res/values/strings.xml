@@ -65,7 +65,6 @@
     <string name="lite_missing_task_id">电脑返回的任务缺少编号</string>
     <string name="lite_tool_prefix">使用工具 · %1$s</string>
     <string name="lite_execution_failed">执行出错，请在电脑上查看详情</string>
-    <string name="lite_open_official">请在 Cindy 官方客户端查看并处理此请求</string>
     <string name="lite_attachment">［附件］</string>
     <string name="lite_image">［图片］</string>
     <string name="lite_queue_busy">正在更新排队消息，请稍候</string>

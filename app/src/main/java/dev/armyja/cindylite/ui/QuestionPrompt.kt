@@ -11,7 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -38,7 +38,7 @@ import dev.armyja.cindylite.tr
 internal fun QuestionPrompt(
     request: QuestionBatch, enabled: Boolean, submitting: Boolean,
     onSubmit: (QuestionBatch, Map<String, QuestionAnswer>) -> Unit,
-    onBegin: (QuestionBatch) -> Unit = {}, error: String? = null
+    onBegin: (QuestionBatch) -> Unit = {}, error: String? = null, visible: Boolean = true
 ) {
     val questions = request.questions
     if (questions.isEmpty()) return
@@ -53,8 +53,8 @@ internal fun QuestionPrompt(
         val answer = answers[question.key] ?: QuestionAnswer()
         val last = index == questions.lastIndex
         val valid = remember(question, answer) { question.canSubmit(answer) }
-        QuestionBar(question.question, index + 1, questions.size) { shown = true }
-        if (shown) Dialog(onDismissRequest = { shown = false },
+        if (visible) QuestionBar(question.question, index + 1, questions.size) { shown = true }
+        if (visible && shown) Dialog(onDismissRequest = { shown = false },
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             val colors = MaterialTheme.colorScheme
             val focus = LocalFocusManager.current
@@ -64,7 +64,7 @@ internal fun QuestionPrompt(
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.HelpOutline, null, Modifier.size(20.dp), tint = colors.primary)
+                        Icon(Icons.AutoMirrored.Rounded.HelpOutline, null, Modifier.size(20.dp), tint = colors.primary)
                         Text(tr(R.string.question_title), Modifier.weight(1f),
                             style = MaterialTheme.typography.titleMedium)
                         if (questions.size > 1) Text(tr(R.string.question_index, index + 1, questions.size),
@@ -191,7 +191,7 @@ private fun QuestionBar(text: String, position: Int, count: Int, reopen: () -> U
         Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = reopen,
             onClickLabel = tr(R.string.question_open)).heightIn(min = 48.dp).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Rounded.HelpOutline, null, Modifier.size(18.dp), tint = colors.primary)
+            Icon(Icons.AutoMirrored.Rounded.HelpOutline, null, Modifier.size(18.dp), tint = colors.primary)
             if (count > 1) Text(tr(R.string.question_index, position, count),
                 style = MaterialTheme.typography.labelMedium)
             Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,

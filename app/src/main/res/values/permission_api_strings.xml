@@ -1,0 +1,9 @@
+<resources>
+    <string name="permission_api_stale">请求已过期、内容有变或设备已切换，请重新核对。</string>
+    <string name="permission_api_rejected">电脑未接受本次决定，请检查最新请求。</string>
+    <string name="permission_api_unconfirmed">无法确认电脑是否收到决定，请在电脑上核对。</string>
+    <string name="permission_api_command">命令可能修改文件、系统或外部服务。请核对完整命令和运行目录。</string>
+    <string name="permission_api_files">此操作会修改文件，请核对路径和全部改动。</string>
+    <string name="permission_api_mcp">外部工具可能访问任务数据，请核对工具和全部参数。</string>
+    <string name="permission_api_review">此请求需要人工核对，请检查全部参数。</string>
+</resources>
