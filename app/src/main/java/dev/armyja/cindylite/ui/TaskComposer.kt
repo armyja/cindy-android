@@ -229,6 +229,21 @@ private fun effortName(value: String) = when (value) {
     else -> value
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun EffortChips(levels: List<String>, selected: String, choose: (String) -> Unit) {
+    key(levels) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            levels.forEach { level ->
+                FilterChip(selected == level, { choose(level) }, { Text(effortName(level)) })
+            }
+        }
+    }
+}
+
 private fun modelEngine(agent: String) = when (agent) {
     "claude-code" -> "Claude Code"
     "codex" -> "Codex"
@@ -362,9 +377,7 @@ private fun ModelPicker(vm: LiteModel, task: Task, dismiss: () -> Unit) = key(
                     HorizontalDivider()
                     Text("思考强度", Modifier.padding(top = 8.dp), color = colors.onSurfaceVariant,
                         style = MaterialTheme.typography.labelMedium)
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        current.efforts.forEach { e -> FilterChip(effort == e, { effort = e }, { Text(effortName(e)) }) }
-                    }
+                    EffortChips(current.efforts, effort) { effort = it }
                 }
                 val previousEffort = if (pending != null) pending.pendingEffort else task.effort
                 val changed = current != null && current.unavailable == null && current.providerId == provider &&

@@ -2,6 +2,7 @@ package dev.armyja.cindylite.benchmark
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.*
@@ -14,14 +15,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import dev.armyja.cindylite.ChatVisit
 import dev.armyja.cindylite.tasks.Message
 import dev.armyja.cindylite.tasks.QueuedInput
 import dev.armyja.cindylite.tasks.Task
 import dev.armyja.cindylite.tasks.TaskAction
 import dev.armyja.cindylite.tasks.ToolCall
 import dev.armyja.cindylite.tasks.ToolResult
+import dev.armyja.cindylite.ui.ChatArrival
 import dev.armyja.cindylite.ui.ChatScreen
+import dev.armyja.cindylite.ui.EffortChips
 import dev.armyja.cindylite.ui.LiteTheme
+import dev.armyja.cindylite.ui.LocalTaskJump
 import dev.armyja.cindylite.ui.QueuePanel
 import dev.armyja.cindylite.ui.TaskActionRow
 import dev.armyja.cindylite.ui.TaskPanel
@@ -34,6 +39,7 @@ class ChatBenchmarkActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val links = intent.getBooleanExtra("links", false)
         val controls = intent.getBooleanExtra("controls", false)
         val paging = intent.getBooleanExtra("paging", false)
         val streaming = intent.getBooleanExtra("streaming", !paging)
@@ -42,11 +48,57 @@ class ChatBenchmarkActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                     var run by remember { mutableIntStateOf(0) }
                     key(run) {
-                        if (controls) OfflineControls { run++ }
+                        if (links) LinkedConversation { run++ }
+                        else if (controls) OfflineControls { run++ }
                         else if (paging) PagingConversation(streaming, onReset = { run++ })
                         else Conversation(streaming, onReset = { run++ })
                     }
                 }
+            }
+        }
+    }
+
+    // --ez links true: scroll away from the end, open a numbered link, then go back.
+    @Composable
+    private fun LinkedConversation(onReset: () -> Unit) {
+        val firstVisit = remember { ChatVisit() }
+        var page by remember { mutableStateOf<Pair<String?, ChatVisit>>(null to firstVisit) }
+        val (childId, visit) = page
+        val history = remember {
+            List(50) { index ->
+                val number = (index + 1).toString().padStart(2, '0')
+                val detail = if ((index + 1) % 5 == 0) {
+                    "[查看任务 $number](cindy://session/offline-task-$number)"
+                } else "已同步进展"
+                Message("buddy-$number", "assistant", "第 $number 条 · $detail",
+                    1_735_689_600_000L + index * 30_000L, author = "小安")
+            }
+        }
+        val messages = remember(childId) {
+            if (childId == null) history else listOf(
+                Message("$childId-question", "user", "任务进展如何？", history.last().createdAt),
+                Message("$childId-reply", "assistant", "任务已完成，已通知小安。", history.last().createdAt + 1_000)
+            )
+        }
+        val task = remember(childId) {
+            val title = if (childId == null) "伙伴 · 小安" else "离线任务 " + childId.substringAfterLast('-')
+            Task(childId ?: "offline-buddy", title, null, "codex", "离线样本", messages.last().createdAt, false, "")
+        }
+        val back: () -> Unit = {
+            if (childId == null) finish() else page = null to firstVisit.returning()
+        }
+        BackHandler(enabled = childId != null, onBack = back)
+        CompositionLocalProvider(LocalTaskJump provides { ref ->
+            if (page.first == null) page = ref.sessionId to ChatVisit()
+        }) {
+            ChatArrival(visit) {
+                ChatScreen(
+                    task = task, messages = messages, live = "", draft = "",
+                    connected = true, sending = false, loading = false, hasOlder = false,
+                    readOnly = true,
+                    readOnlyHint = if (childId == null) "点击任务链接进入详情" else "返回伙伴会话查看原位置",
+                    onBack = back, onRefresh = onReset, onDraft = {}, onSend = {}, onStop = {}, onOlder = {}
+                )
             }
         }
     }
@@ -217,6 +269,11 @@ private fun OfflineControls(reset: () -> Unit) {
                 }
             }
         )
+        var effort by remember { mutableStateOf("medium") }
+        Text("思考强度", style = MaterialTheme.typography.labelMedium)
+        Box(Modifier.widthIn(max = 260.dp)) {
+            EffortChips(listOf("minimal", "low", "medium", "high", "xhigh", "max"), effort) { effort = it }
+        }
     }
 }
 

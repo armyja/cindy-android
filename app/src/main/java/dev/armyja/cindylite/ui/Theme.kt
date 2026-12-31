@@ -5,6 +5,9 @@ import androidx.compose.runtime.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import dev.armyja.cindylite.ChatVisit
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.LayoutDirection
@@ -48,19 +51,33 @@ fun LiteTheme(dark: Boolean = true, motion: Boolean = true, content: @Composable
     }
 }
 
+internal val LocalChatVisit = staticCompositionLocalOf<ChatVisit?> { null }
+
+@Composable
+internal fun ChatArrival(visit: ChatVisit, content: @Composable () -> Unit) {
+    key(visit) {
+        CompositionLocalProvider(LocalChatVisit provides visit) {
+            PageArrival(forward = !visit.back, restoring = visit.back, content = content)
+        }
+    }
+}
+
 // Only the arriving screen is drawn. There is no second live conversation behind it.
 @Composable
-internal fun PageArrival(forward: Boolean, content: @Composable () -> Unit) {
+internal fun PageArrival(forward: Boolean, restoring: Boolean = false, content: @Composable () -> Unit) {
     val enabled = LocalMotion.current
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1f else -1f
     val progress = remember { Animatable(if (enabled) 0f else 1f) }
     LaunchedEffect(enabled) {
-        if (enabled) progress.animateTo(1f, spring(dampingRatio = 1f, stiffness = 560f))
-        else progress.snapTo(1f)
+        when {
+            !enabled -> progress.snapTo(1f)
+            restoring -> progress.animateTo(1f, tween(155, easing = LinearOutSlowInEasing))
+            else -> progress.animateTo(1f, spring(dampingRatio = 1f, stiffness = 560f))
+        }
     }
     Box(Modifier.fillMaxSize().graphicsLayer {
         val remaining = 1f - progress.value
         translationX = direction * (if (forward) 24.dp else (-12).dp).toPx() * remaining
-        alpha = 1f - .24f * remaining
+        alpha = 1f - (if (restoring) .06f else .24f) * remaining
     }) { content() }
 }

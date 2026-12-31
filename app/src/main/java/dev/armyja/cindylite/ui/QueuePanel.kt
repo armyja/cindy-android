@@ -1,10 +1,12 @@
 package dev.armyja.cindylite.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -14,17 +16,16 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PauseCircle
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,7 +61,6 @@ internal fun QueuePanel(
         // Bound the entire queue, including the single resume action, above the composer.
         val minimum = if (maxHeight >= 224.dp) 96.dp else 48.dp
         val limit = (maxHeight * .38f).coerceIn(minimum, if (paused) 240.dp else 192.dp)
-        val compact = maxWidth < 298.dp * LocalDensity.current.fontScale
         val scroll = key(sessionId) { rememberLazyListState() }
         var follow by remember(scroll) { mutableStateOf(true) }
         LaunchedEffect(scroll) {
@@ -90,7 +90,7 @@ internal fun QueuePanel(
                 }
                 items(entries.size, key = { offset -> "input/" + entries[entries.lastIndex - offset].clientId }) { offset ->
                     val index = entries.lastIndex - offset
-                    QueueLine(entries[index], index + 1, busy, running, paused, compact, onSteer, cancel,
+                    QueueLine(entries[index], index + 1, busy, running, paused, onSteer, cancel,
                         edit = { editing = it })
                 }
             }
@@ -151,49 +151,50 @@ private val queueWhitespace = Regex("""\s+""")
 @Composable
 private fun QueueLine(
     item: QueuedInput, position: Int, busy: Boolean, running: Boolean, paused: Boolean,
-    compact: Boolean, onSteer: (QueuedInput) -> Unit, cancel: (QueuedInput) -> Unit, edit: (QueuedInput) -> Unit
+    onSteer: (QueuedInput) -> Unit, cancel: (QueuedInput) -> Unit, edit: (QueuedInput) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val status = if (paused && item.status == "排队中") "已暂停" else item.status
+    val held = paused || status == "单条暂停" || status == "已暂停"
+    val icon = when {
+        held -> Icons.Rounded.PauseCircle
+        status == "正在发送" -> Icons.AutoMirrored.Rounded.Send
+        else -> Icons.Rounded.Schedule
+    }
     val preview = remember(item.text, item.hasAttachments) {
         item.text.take(360).replace(queueWhitespace, " ").trim().ifEmpty { if (item.hasAttachments) "附件消息" else "" }
     }
     val id = "第 $position 条排队消息"
-    val button = Modifier.semantics { stateDescription = id }
-    val tint = if (paused) colors.tertiary else colors.primary
-    Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        val showStatus = preview.isEmpty() || (!compact && status.length <= 5)
-        Row(Modifier.weight(1f).semantics(mergeDescendants = true) {
-            stateDescription = listOfNotNull(id, status.takeUnless { showStatus },
-                if (item.hasAttachments) "含附件" else null).joinToString("，")
+    Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).padding(end = 6.dp).semantics(mergeDescendants = true) {
+            stateDescription = "$id，$status" + if (item.hasAttachments) "，含附件" else ""
         }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (showStatus) {
-                Text(status, color = tint, style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            } else {
-                val icon = when {
-                    paused -> Icons.Rounded.PauseCircle
-                    status == "正在发送" -> Icons.AutoMirrored.Rounded.Send
-                    else -> Icons.Rounded.Schedule
-                }
-                Icon(icon, null, Modifier.size(15.dp), tint = tint)
-            }
+            Icon(icon, null, Modifier.size(15.dp), tint = if (held) colors.tertiary else colors.primary)
             if (item.hasAttachments) Icon(Icons.Rounded.AttachFile, null, Modifier.size(15.dp),
                 tint = colors.onSurfaceVariant)
-            if (preview.isNotEmpty()) {
-                Text(preview, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            Text(preview.ifEmpty { if (status == "排队中") "消息" else status },
+                style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false,
+                overflow = TextOverflow.Ellipsis)
+        }
+        Box {
+            // The pill is shorter than the touch targets so adjacent rows stay distinct.
+            Spacer(Modifier.matchParentSize().padding(vertical = 6.dp)
+                .background(colors.surfaceContainerHigh, CircleShape))
+            Row {
+                val button = Modifier.size(40.dp, 48.dp).semantics { stateDescription = id }
+                val glyph = Modifier.size(18.dp)
+                IconButton(onClick = { onSteer(item) }, modifier = button,
+                    enabled = item.canSteer && running && !held && !busy,
+                    colors = IconButtonDefaults.iconButtonColors(contentColor = colors.primary)) {
+                    Icon(Icons.Rounded.VerticalAlignTop, "插话", glyph)
+                }
+                IconButton(onClick = { edit(item) }, enabled = item.canEdit && !busy, modifier = button) {
+                    Icon(Icons.Rounded.Edit, "编辑排队消息", glyph)
+                }
+                IconButton(onClick = { cancel(item) }, enabled = item.canCancel && !busy, modifier = button) {
+                    Icon(Icons.Rounded.Close, "取消发送", glyph)
+                }
             }
-        }
-        TextButton(onClick = { onSteer(item) }, modifier = button.widthIn(min = 48.dp),
-            enabled = item.canSteer && running && !paused && !busy, contentPadding = PaddingValues(horizontal = 6.dp)) {
-            Text("插话", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-        }
-        IconButton(onClick = { edit(item) }, enabled = item.canEdit && !busy, modifier = button) {
-            Icon(Icons.Rounded.Edit, "编辑排队消息", Modifier.size(18.dp))
-        }
-        IconButton(onClick = { cancel(item) }, enabled = item.canCancel && !busy, modifier = button) {
-            Icon(Icons.Rounded.Close, "取消发送", Modifier.size(19.dp))
         }
     }
 }

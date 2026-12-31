@@ -106,8 +106,11 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     }.orEmpty()
     val boardReady get() = if (allDevices) !loading || collected.isNotEmpty() else connected
     private data class Origin(
-        val pc: Computer?, val task: Task?, val buddy: Boolean, val files: List<TaskAttachment>
+        val pc: Computer?, val task: Task?, val buddy: Boolean, val files: List<TaskAttachment>,
+        val visit: ChatVisit
     )
+    internal var visit by mutableStateOf(ChatVisit())
+        private set
     private val origins = mutableStateListOf<Origin>()
     val scopeId get() = if (allDevices) "all" else if (origins.isNotEmpty()) origins.first().pc?.id else computer?.id
     var verifyingLink by mutableStateOf(false)
@@ -702,6 +705,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
 
     fun openRoom(room: ConversationTarget) {
         if (tab != Tab.PEOPLE || page != Page.TASKS) return
+        visit = ChatVisit()
         conversations.open(room)
         page = Page.ROOM
     }
@@ -728,7 +732,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
 
     fun onForeground(active: Boolean) {
         foreground = active
-        conversations.foreground(active)
+        conversations.foreground(active && page == Page.ROOM)
         backgroundJob?.cancel()
         if (!active) {
             // Release the desktop's edit lock before a background link can be closed.
@@ -1043,9 +1047,12 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun open(task: Task) {
+    fun open(task: Task) = enterTask(task, tab == Tab.PEOPLE, ChatVisit())
+
+    private fun enterTask(task: Task, buddy: Boolean, entry: ChatVisit) {
         clearQueue()
-        readingBuddy = tab == Tab.PEOPLE
+        visit = entry
+        readingBuddy = buddy
         selected = task
         attachments = emptyList()
         historyDue = false
@@ -1447,15 +1454,14 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (origins.size >= 12) { notices.trySend("请先返回之前的任务"); return }
-        val from = Origin(computer, selected, readingBuddy, attachments)
+        val from = Origin(computer, selected, readingBuddy, attachments, visit)
         origins.add(from)
         if (from.task == null) conversations.foreground(false)
         depart(pc)
         verifyingLink = true
         targetMessage = ref.messageId
         loading = true
-        open(Task(ref.sessionId, "引用的任务", null, "", "", 0L, false, ""))
-        readingBuddy = false
+        enterTask(Task(ref.sessionId, "引用的任务", null, "", "", 0L, false, ""), false, ChatVisit())
         if (!connected) startLink()
     }
 
@@ -1486,12 +1492,13 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private fun returnFromLink() {
         val restore = origins.removeAt(origins.lastIndex)
         depart(restore.pc)
+        val previous = restore.visit.returning()
         if (restore.task == null) {
+            visit = previous
             page = Page.ROOM
             conversations.foreground(true)
         } else {
-            open(restore.task)
-            readingBuddy = restore.buddy
+            enterTask(restore.task, restore.buddy, previous)
             attachments = restore.files
         }
         if (!connected && restore.pc != null) startLink()
@@ -1564,6 +1571,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         collectionJob?.cancel()
         if (resetScope) {
             origins.clear()
+            visit = ChatVisit()
             verifyingLink = false
             targetMessage = null
             allDevices = false

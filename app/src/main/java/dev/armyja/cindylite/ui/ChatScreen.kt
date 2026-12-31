@@ -257,12 +257,25 @@ private fun Timeline(
     controller: dev.armyja.cindylite.LiteModel?, cursor: String?, historyBusy: Boolean, failed: Boolean,
     room: dev.armyja.cindylite.Conversations?
 ) {
-    val state = rememberLazyListState()
+    val reading = LocalChatVisit.current?.reading
+    var expanded by remember { mutableStateOf(reading?.expanded.orEmpty()) }
+    val history = remember(messages, expanded) { historyParts(messages, expanded) }
+    // Restore before the first layout. Scrolling after the screen is visible flashes the latest message.
+    val restored = remember(reading) { reading?.restore(history.size) { history[it].key } }
+    val state = rememberLazyListState(restored?.first ?: 0, restored?.second ?: 0)
     val threshold = with(LocalDensity.current) { 64.dp.roundToPx() }
     val nearEnd by remember(state, threshold) {
         derivedStateOf { state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset <= threshold }
     }
-    var follow by remember { mutableStateOf(true) }
+    var follow by remember { mutableStateOf(restored == null) }
+    DisposableEffect(state, reading) {
+        onDispose {
+            if (reading != null) {
+                val first = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == state.firstVisibleItemIndex }
+                reading.save(first?.key as? String, state.firstVisibleItemScrollOffset, follow && nearEnd, expanded)
+            }
+        }
+    }
     // The open end is item 0. Native layout keeps it pinned as a reply grows and the IME
     // changes the viewport. Stable keys hold the reader's place when older rows arrive.
     LaunchedEffect(state, threshold) {
@@ -272,15 +285,11 @@ private fun Timeline(
             wasScrolling = scrolling
         }
     }
-    var expanded by remember { mutableStateOf(emptySet<String>()) }
     var detailId by remember { mutableStateOf<String?>(null) }
     if (detailId != null) {
         val call = messages.firstOrNull { it.id == detailId }?.tool
         if (call != null) ToolDetailSheet(call, controller, connected) { detailId = null }
         else LaunchedEffect(Unit) { detailId = null }
-    }
-    val history = remember(messages, expanded) {
-        historyParts(messages, expanded)
     }
     val anchorId = controller?.targetMessage
     LaunchedEffect(anchorId, messages, loading) {

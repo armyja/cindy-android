@@ -80,10 +80,10 @@ class MainActivity : ComponentActivity() {
                                     Page.TASKS -> boards.SaveableStateProvider("workbench") {
                                         PageArrival(forward = false) { Workbench(vm, taskScroll) }
                                     }
-                                    Page.ROOM -> PageArrival(forward = true) { ConversationScreen(vm) }
+                                    Page.ROOM -> ChatArrival(vm.visit) { ConversationScreen(vm) }
                                     Page.CREATE -> PageArrival(forward = true) { Column { CreateTask(vm) } }
                                     Page.CHAT -> vm.selected?.let { task ->
-                                        PageArrival(forward = true) {
+                                        ChatArrival(vm.visit) {
                                             ChatScreen(task, vm.messages, vm.live, vm.draft, vm.connected && !vm.verifyingLink, vm.sending,
                                                 vm.loading, vm.hasOlder, vm::editDraft, vm::back, vm::refresh,
                                                 { vm.refreshHistory(older = true) }, vm::send, vm::stop,
