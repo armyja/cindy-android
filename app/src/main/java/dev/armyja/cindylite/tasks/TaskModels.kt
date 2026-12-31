@@ -21,8 +21,26 @@ data class Task(
     val completed: Boolean = false,
     val buddyId: String? = null,
     val buddyName: String? = null,
-    val avatar: String? = null
-)
+    val avatar: String? = null,
+    val pinnedAt: Long? = null,
+    val inboxHandledAt: Long? = null,
+    val activityAt: Long? = null,
+    val clearedAt: Long = 0,
+    val startedAt: Long? = null,
+    val estimatedStart: Boolean = false,
+    val contextTokens: Long? = null,
+    val contextWindow: Long? = null
+) {
+    val contextPercent: Int? get() {
+        val used = contextTokens?.takeIf { it >= 0 } ?: return null
+        val capacity = contextWindow?.takeIf { it > 0 } ?: return null
+        return Math.round(used.toDouble() / capacity * 100).coerceIn(0, 100).toInt()
+    }
+    // A turn finishing is independent of the user's explicit inbox acknowledgement.
+    // Newer activity reopens a previously handled task on all devices.
+    val manuallyCompleted: Boolean
+        get() = inboxHandledAt != null && (activityAt == null || inboxHandledAt >= activityAt)
+}
 
 data class Message(
     val id: String,
@@ -30,7 +48,9 @@ data class Message(
     val text: String,
     val createdAt: Long,
     val clientId: String = "",
-    val author: String? = null
+    val author: String? = null,
+    val tool: ToolCall? = null,
+    val imageIds: List<String> = emptyList()
 )
 
 // JSONObject.optString may return the literal string "null" for a JSON null on Android.
@@ -78,14 +98,21 @@ internal fun JSONObject.task(): Task {
         model = string("model").orEmpty(),
         updatedAt = millis("updatedAt") ?: millis("createdAt") ?: 0L,
         running = unfinished && !interrupted,
-        preview = (string("preview") ?: string("summary")).orEmpty().take(300),
+        preview = previewLine(string("preview").orEmpty()),
         providerId = string("providerId"),
         effort = string("effort"),
         needsInput = waiting,
         completed = !unfinished && !waiting && ended > cleared && ended >= (millis("userSendAt") ?: 0),
         buddyId = buddyId,
         buddyName = teammate?.string("name") ?: creatorName,
-        avatar = teammate?.avatarValue()
+        avatar = teammate?.avatarValue(),
+        pinnedAt = millis("pinnedAt"),
+        inboxHandledAt = millis("inboxHandledAt"),
+        activityAt = millis("lastActivityAt") ?: millis("userSendAt"),
+        clearedAt = cleared,
+        startedAt = started?.takeIf { unfinished && !interrupted && it > 0 },
+        contextTokens = (opt("contextTokens") as? Number)?.toLong(),
+        contextWindow = (opt("contextWindow") as? Number)?.toLong()
     )
 }
 
@@ -99,9 +126,10 @@ internal fun JSONObject.message(): Message? {
     val fields = content as? JSONObject
     val meta = optJSONObject("agentMeta")
     if (meta?.string("parentUuid") != null) return null
+    val tool = if (role == "tool_use") toolCall() else null
     val body = when (role) {
         "user", "assistant" -> extractText(content)
-        "tool_use" -> fields?.string("toolName")?.let { "使用工具 · " + it.take(80) }
+        "tool_use" -> tool?.let { "使用工具 · " + it.name.take(80) }
         "error" -> extractText(content) ?: "执行出错，请在电脑上查看详情"
         "ask_user", "plan_review" -> {
             val prompt = fields?.string("question") ?: fields?.optJSONArray("questions")
@@ -111,7 +139,7 @@ internal fun JSONObject.message(): Message? {
         else -> null
     }?.takeIf { it.isNotBlank() } ?: return null
     val displayRole = if (role == "user" || role == "assistant" || role == "error") role else "system"
-    return Message(id, displayRole, body, millis("createdAt") ?: 0, string("clientId").orEmpty())
+    return Message(id, displayRole, body, millis("createdAt") ?: 0, string("clientId").orEmpty(), tool = tool)
 }
 
 // Only render visible chat blocks. Arbitrary nested objects may contain tool inputs, raw

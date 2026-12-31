@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Help
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,28 +34,27 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.Attention
+import dev.armyja.cindylite.tasks.BoardSnapshot
+import dev.armyja.cindylite.tasks.requiresAttention
 import dev.armyja.cindylite.tasks.Task
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-private enum class Group(val label: String) {
-    ACTION("需要你处理"), RUNNING("运行中"), DONE("已完成"), RECENT("最近更新")
+internal enum class Group(val label: String) {
+    ACTION("待处理"), PINNED("已置顶"), RUNNING("运行中"), RECENT("最近更新"), DONE("已完成")
 }
 
-private enum class Period(val label: String) {
+internal enum class Period(val label: String) {
     TODAY("今天"), YESTERDAY("昨天"), WEEK("近 7 天")
 }
 
@@ -67,25 +65,26 @@ private val yearFormat = DateTimeFormatter.ofPattern("yyyy/M/d")
 private fun String.projectName() = trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
     .ifBlank { if (isBlank()) "独立对话" else this }
 
-private data class Entry(val computer: Computer, val task: Task?, val alert: Attention?) {
-    val id = task?.id ?: requireNotNull(alert).taskId
+internal data class BoardEntry(val computer: Computer, val task: Task, val alert: Attention?) {
+    val id = task.id
     // Device IDs may themselves contain slashes. Prefix the length to keep keys unambiguous.
     val key = "task/${computer.id.length}/${computer.id}/$id"
     val group = when {
-        alert?.kind == "error" || alert?.kind == "needs-interaction" -> Group.ACTION
-        task?.needsInput == true && alert?.kind != "completed" -> Group.ACTION
-        task?.running == true -> Group.RUNNING
-        task?.completed == true || alert?.kind == "completed" -> Group.DONE
+        task.requiresAttention(alert) -> Group.ACTION
+        task.running -> Group.RUNNING
+        task.manuallyCompleted -> Group.DONE
         else -> Group.RECENT
     }
-    val title = task?.title ?: alert?.text?.takeIf { it.isNotBlank() } ?: "查看任务"
-    val preview = alert?.text?.takeIf { it.isNotBlank() } ?: task?.preview.orEmpty()
-    val path = task?.workingDir.orEmpty()
-    val time = task?.updatedAt?.takeIf { it > 0 }?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()) }
+    val section = if (group != Group.ACTION && task.pinnedAt != null) Group.PINNED else group
+    val title = task.title
+    val preview = task.preview
+    val path = task.workingDir.orEmpty()
+    val time = task.updatedAt.takeIf { it > 0 }?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()) }
 
     fun matches(query: String, project: String?, status: Group?, period: Period?, today: LocalDate): Boolean {
-        if (project != null && (task == null || project != path)) return false
-        if (status != null && status != group) return false
+        if (project != null && project != path) return false
+        if (status == Group.PINNED && task.pinnedAt == null) return false
+        if (status != null && status != Group.PINNED && status != group) return false
         if (period != null) {
             val day = time?.toLocalDate() ?: return false
             when (period) {
@@ -96,39 +95,44 @@ private data class Entry(val computer: Computer, val task: Task?, val alert: Att
         }
         return query.isEmpty() || computer.name.contains(query, true) ||
             title.contains(query, true) || path.contains(query, true) ||
-            preview.contains(query, true) || task?.agent?.contains(query, true) == true ||
-            task?.model?.contains(query, true) == true
+            preview.contains(query, true) || task.agent.contains(query, true) ||
+            task.model.contains(query, true)
     }
 }
 
+internal fun boardEntries(boards: List<BoardSnapshot>): List<BoardEntry> =
+    boards.flatMap { board ->
+        val alerts = board.attention.associateBy { it.taskId }
+        board.tasks.map { BoardEntry(board.computer, it, alerts[it.id]) }
+    }.distinctBy { it.key }
+        .sortedWith(compareByDescending<BoardEntry> { it.task.pinnedAt }.thenByDescending { it.task.updatedAt })
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TaskBoard(vm: LiteModel, scroll: LazyListState, inbox: Boolean) {
+fun TaskBoard(vm: LiteModel, scroll: LazyListState) {
     val all = vm.allDevices
     val scope = if (all) "all" else vm.computer?.let { "device/${it.id}" } ?: "none"
     val boards = vm.boards
     val colors = MaterialTheme.colorScheme
     val today = LocalDate.now()
-    val entries = remember(boards, inbox, today) {
-        buildList<Entry> {
-            for (board in boards) {
-                val alerts = board.attention.associateByTo(linkedMapOf<String, Attention>()) { it.taskId }
-                board.tasks.forEach { add(Entry(board.computer, it, alerts.remove(it.id))) }
-                alerts.values.forEach { add(Entry(board.computer, null, it)) }
-            }
-        }.distinctBy { it.key }.filter { !inbox || it.group == Group.ACTION }
-            .sortedByDescending { it.task?.updatedAt ?: Long.MAX_VALUE }
-    }
-    val projects = remember(entries) { entries.filter { it.task != null }.map { it.path }.distinct().sorted() }
-    var searching by rememberSaveable(scope, inbox) { mutableStateOf(false) }
-    var query by rememberSaveable(scope, inbox) { mutableStateOf("") }
-    var project by rememberSaveable(scope, inbox) { mutableStateOf<String?>(null) }
-    var status by rememberSaveable(scope, inbox) { mutableStateOf<Group?>(null) }
-    var period by rememberSaveable(scope, inbox) { mutableStateOf<Period?>(null) }
-    var folded by rememberSaveable(scope, inbox) { mutableIntStateOf(0) }
+    val entries = remember(boards) { boardEntries(boards) }
+    val projects = remember(entries) { entries.map { it.path }.distinct().sorted() }
+    var searching by rememberSaveable(scope) { mutableStateOf(false) }
+    var query by rememberSaveable(scope) { mutableStateOf("") }
+    var project by rememberSaveable(scope) { mutableStateOf<String?>(null) }
+    var status by rememberSaveable(scope) { mutableStateOf<Group?>(null) }
+    var period by rememberSaveable(scope) { mutableStateOf<Period?>(null) }
+    var folded by rememberSaveable(scope) { mutableIntStateOf(0) }
     val filtered = query.isNotBlank() || status != null || period != null || project != null
     val groups = remember(entries, query, project, status, period, today) {
-        entries.filter { it.matches(query.trim(), project, status, period, today) }.groupBy { it.group }
+        entries.filter { it.matches(query.trim(), project, status, period, today) }
+            .groupBy { it.section }
+    }
+    var exposed by remember(scope, groups, folded) {
+        mutableStateOf<Pair<String, TaskPanel>?>(null)
+    }
+    LaunchedEffect(scroll, scope, groups, folded) {
+        snapshotFlow { scroll.isScrollInProgress }.collect { if (it) exposed = null }
     }
     val resetPosition = {
         folded = 0
@@ -142,6 +146,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, inbox: Boolean) {
         }
     }
     BackHandler(enabled = searching, onBack = closeSearch)
+    BackHandler(enabled = exposed != null) { exposed = null }
     Column(Modifier.fillMaxSize().background(colors.background)) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 2.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -159,7 +164,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, inbox: Boolean) {
                 TextButton(onClick = closeSearch) { Text("取消") }
                 LaunchedEffect(Unit) { focus.requestFocus() }
             } else {
-                Text(if (inbox) "待处理" else "任务", Modifier.semantics { heading() },
+                Text("任务", Modifier.semantics { heading() },
                     fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Text(groups.values.sumOf { it.size }.toString(), Modifier.padding(start = 9.dp),
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
@@ -172,7 +177,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, inbox: Boolean) {
                 if (entries.isNotEmpty()) IconButton(onClick = { searching = true }) {
                     Icon(Icons.Rounded.Search, "搜索任务", Modifier.size(22.dp))
                 }
-                if (!inbox && (vm.connected || all && boards.isNotEmpty())) Box {
+                if (vm.connected || all && boards.isNotEmpty()) Box {
                     var picker by remember { mutableStateOf(false) }
                     IconButton(onClick = { if (all) picker = true else vm.newTask() }) {
                         Icon(Icons.Rounded.AddCircle, "新建任务", Modifier.size(26.dp), tint = colors.primary)
@@ -191,7 +196,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, inbox: Boolean) {
             .padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             if (projects.size > 1 || project != null) BoardFilter("全部项目", project, projects, { it.projectName() },
                 detail = { it }) { project = it; resetPosition() }
-            if (!inbox) BoardFilter("全部状态", status, Group.entries,
+            BoardFilter("全部状态", status, Group.entries,
                 { it.label }) { status = it; resetPosition() }
             BoardFilter("全部时间", period, Period.entries, { it.label }) { period = it; resetPosition() }
         }
@@ -201,13 +206,12 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, inbox: Boolean) {
                 if (groups.isEmpty()) item(key = "empty") {
                     if (vm.loading) {
                         Text("正在同步任务…", Modifier.padding(vertical = 10.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                    } else if (vm.issue == null && (!inbox || vm.inboxError == null)) {
+                    } else if (vm.issue == null && vm.inboxError == null) {
                         val ready = vm.boardReady && boards.isNotEmpty()
                         Column(Modifier.fillMaxWidth().padding(top = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(when {
                                 !ready -> Icons.Rounded.Computer
                                 filtered -> Icons.Rounded.SearchOff
-                                inbox -> Icons.Rounded.Inbox
                                 else -> Icons.Rounded.Forum
                             },
                                 null, Modifier.size(36.dp), tint = colors.onSurfaceVariant)
@@ -217,7 +221,6 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, inbox: Boolean) {
                                 !ready && all -> "暂时无法读取电脑上的任务"
                                 !ready -> "请在上方选择设备"
                                 filtered -> "没有符合条件的任务"
-                                inbox -> "目前没有需要你处理的任务"
                                 all -> "这些电脑上还没有任务"
                                 else -> "这台电脑上还没有任务"
                             }, style = MaterialTheme.typography.titleMedium)
@@ -232,7 +235,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, inbox: Boolean) {
                     val rows = groups[section] ?: continue
                     val mask = 1 shl section.ordinal
                     val collapsed = folded and mask != 0
-                    if (!inbox) item(key = "section/$section", contentType = "section") {
+                    item(key = "section/$section", contentType = "section") {
                         GroupHeader(section, rows.size, collapsed, vm.animate) { folded = folded xor mask }
                     }
                     if (!collapsed) itemsIndexed(rows, key = { _, entry -> entry.key },
@@ -241,15 +244,24 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, inbox: Boolean) {
                             fadeInSpec = tween(120), placementSpec = spring(dampingRatio = 1f, stiffness = 580f),
                             fadeOutSpec = tween(80)
                         ) else Modifier
-                        val id = entry.task?.buddyId
+                        val id = entry.task.buddyId
                         val local = if (id == null) null else vm.buddyLists[entry.computer]?.firstOrNull { it.id == id }
                         val cloud = if (id == null) null else vm.conversations.actors.firstOrNull {
                             it.externalId == id && it.homeDeviceId == entry.computer.id
                         }
-                        BoardRow(entry, today, vm.compact, inbox, all, i == 0, i == rows.lastIndex, motion,
-                            entry.task?.buddyName ?: local?.name ?: cloud?.name,
-                            entry.task?.avatar ?: local?.avatar ?: cloud?.avatar) {
-                            vm.openBoardTask(entry.computer, entry.task, entry.id)
+                        val task = entry.task
+                        TaskActionRow(task, exposed?.takeIf { it.first == entry.key }?.second,
+                            motion.clip(RoundedCornerShape(16.dp)), colors.background,
+                            reveal = { next -> exposed = next?.let { entry.key to it } },
+                            open = {
+                                if (exposed != null) exposed = null
+                                else vm.openBoardTask(entry.computer, task, entry.id)
+                            },
+                            change = { action -> vm.changeTask(entry.computer, task, action) }
+                        ) {
+                            BoardRow(entry, today, vm.compact, i == rows.lastIndex,
+                                task.buddyName ?: local?.name ?: cloud?.name,
+                                task.avatar ?: local?.avatar ?: cloud?.avatar)
                         }
                     }
                 }
@@ -411,6 +423,7 @@ fun RecentProjectSheet(options: List<String>, selected: String, dismiss: () -> U
 
 @Composable
 private fun Group.tint(): Color = when (this) {
+    Group.PINNED -> MaterialTheme.colorScheme.primary
     Group.ACTION -> MaterialTheme.colorScheme.tertiary
     Group.RUNNING -> MaterialTheme.colorScheme.primary
     Group.DONE -> MaterialTheme.colorScheme.secondary
@@ -421,7 +434,7 @@ private fun Group.tint(): Color = when (this) {
 private fun GroupHeader(section: Group, count: Int, collapsed: Boolean, animate: Boolean, toggle: () -> Unit) {
     val angle = animateFloatAsState(if (collapsed) -90f else 0f,
         if (animate) spring(dampingRatio = .92f, stiffness = 730f) else snap(), label = "展开分组")
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = toggle)
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = if (collapsed) "展开" else "收起", onClick = toggle)
         .padding(horizontal = 4.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(section.label, Modifier.semantics { heading() }, fontWeight = FontWeight.SemiBold,
             style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -436,15 +449,13 @@ private fun GroupHeader(section: Group, count: Int, collapsed: Boolean, animate:
 
 @Composable
 private fun BoardRow(
-    entry: Entry, today: LocalDate, compact: Boolean, inbox: Boolean, showComputer: Boolean,
-    first: Boolean, last: Boolean, modifier: Modifier, buddy: String?, avatar: String?, open: () -> Unit
+    entry: BoardEntry, today: LocalDate, compact: Boolean,
+    last: Boolean, buddy: String?, avatar: String?
 ) {
     val colors = MaterialTheme.colorScheme
     val task = entry.task
     val error = entry.alert?.kind == "error"
     val tint = if (error) colors.error else entry.group.tint()
-    val top = if (!inbox || first) 16.dp else 0.dp
-    val bottom = if (!inbox || last) 16.dp else 0.dp
     val stamp = remember(entry.time, today) {
         val updated = entry.time
         when {
@@ -455,40 +466,17 @@ private fun BoardRow(
             else -> updated.format(dateFormat)
         }
     }
-    val meta = remember(task) {
-        if (task == null) "查看电脑上的任务" else {
-            val engine = when (task.agent) {
-                "cc", "claude-code" -> "Claude Code"
-                "codex" -> "Codex"
-                "pi" -> "Pi"
-                else -> task.agent
-            }
-            listOfNotNull(task.model, task.workingDir?.projectName(), engine)
-                .filter { it.isNotBlank() }.distinct().joinToString(" · ")
-        }
-    }
-    val caption = remember(meta, showComputer, entry.computer.name, colors.primary) {
-        buildAnnotatedString {
-            if (showComputer) {
-                withStyle(SpanStyle(color = colors.primary, fontWeight = FontWeight.Medium)) {
-                    append(entry.computer.name)
-                }
-                if (meta.isNotBlank()) append(" · ")
-            }
-            append(meta)
-        }
-    }
-    val horizontal = if (inbox) 13.dp else 3.dp
+    val horizontal = 3.dp
     val size = if (compact) 28.dp else 34.dp
-    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom))
-        .background(if (inbox) colors.surface else Color.Transparent).clickable(onClick = open)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = if (compact) 7.dp else 11.dp)) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = if (compact) 7.dp else 11.dp)
+            .heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically) {
             val icon = when {
                 error -> Icons.Rounded.ErrorOutline
                 entry.group == Group.ACTION -> Icons.Rounded.PanTool
-                task?.agent == "codex" -> Icons.Rounded.Terminal
-                task?.agent == "claude-code" -> Icons.Rounded.Code
-                task?.agent == "pi" -> Icons.Rounded.AutoAwesome
+                task.agent == "codex" -> Icons.Rounded.Terminal
+                task.agent == "claude-code" -> Icons.Rounded.Code
+                task.agent == "pi" -> Icons.Rounded.AutoAwesome
                 else -> Icons.Rounded.Forum
             }
             if (buddy != null || avatar != null) BuddyAvatar(buddy ?: "伙伴", avatar, size)
@@ -497,38 +485,30 @@ private fun BoardRow(
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (task.manuallyCompleted && entry.group != Group.DONE) {
+                        Icon(Icons.Rounded.CheckCircle, "已标记完成", Modifier.size(14.dp), tint = colors.secondary)
+                        Spacer(Modifier.width(4.dp))
+                    }
                     Text(entry.title, Modifier.weight(1f), fontSize = if (compact) 15.sp else 16.sp,
                         lineHeight = 21.sp, fontWeight = FontWeight.Medium, color = colors.onSurface,
                         maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.width(8.dp))
-                    if (entry.group != Group.RECENT && (!compact || entry.group != Group.DONE)) {
+                    if (error || (entry.section == Group.PINNED && entry.group != Group.RECENT)) {
                         Icon(when {
                             error -> Icons.Rounded.Error
-                            entry.group == Group.ACTION -> Icons.AutoMirrored.Rounded.Help
                             entry.group == Group.DONE -> Icons.Rounded.CheckCircle
                             else -> Icons.Rounded.PlayCircle
                         }, null, Modifier.size(13.dp), tint = tint)
                         Spacer(Modifier.width(3.dp))
-                        Text(when {
-                            error -> "出错"
-                            entry.group == Group.ACTION -> "待处理"
-                            else -> entry.group.label
-                        }, color = tint, style = MaterialTheme.typography.labelMedium)
+                        Text(if (error) "出错" else entry.group.label, color = tint, style = MaterialTheme.typography.labelMedium)
+                    } else if (stamp.isNotEmpty()) {
+                        Text(stamp, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     }
                 }
-                if ((inbox || !compact || entry.group == Group.ACTION) &&
-                    entry.preview.isNotBlank() && entry.preview != entry.title) {
-                    Text(entry.preview, Modifier.padding(top = 3.dp), color = colors.onSurfaceVariant,
-                        fontSize = 13.sp, lineHeight = 19.sp, maxLines = if (compact) 1 else 2,
-                        overflow = TextOverflow.Ellipsis)
-                }
-                Row(Modifier.padding(top = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (showComputer) Icon(Icons.Rounded.Computer, null,
-                        Modifier.padding(end = 4.dp).size(13.dp), tint = colors.primary)
-                    Text(caption, Modifier.weight(1f), color = colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (stamp.isNotEmpty()) Text(stamp, Modifier.padding(start = 8.dp),
-                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                val preview = entry.preview
+                if (preview.isNotBlank() && preview != entry.title) {
+                    Text(preview, color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 19.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

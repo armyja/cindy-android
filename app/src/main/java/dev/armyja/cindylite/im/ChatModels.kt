@@ -23,7 +23,9 @@ data class ChatLine(
     val kind: String,
     val text: String,
     val createdAt: Long,
-    val mine: Boolean
+    val mine: Boolean,
+    // The media endpoint confirms the MIME type. Captions alone are not authoritative.
+    val imageIds: List<String> = emptyList()
 )
 
 /** Messages are oldest first. The opaque decimal cursor may exceed Long.MAX_VALUE. */
@@ -51,7 +53,7 @@ internal fun JSONObject.group(id: String) = ChatGroup(
     field("description") ?: field("topic").orEmpty(), opt("chat_mode") == "topic"
 )
 
-internal fun JSONArray.chatPage(self: String, before: String?): ChatPage {
+internal fun JSONArray.chatPage(self: String, before: String?, roomId: String): ChatPage {
     if (length() > 100) invalidResponse()
     val messages = LinkedHashMap<String, ChatLine>()
     var cursor: String? = null
@@ -62,25 +64,37 @@ internal fun JSONArray.chatPage(self: String, before: String?): ChatPage {
         val number = cursor.toBigInteger()
         if (previous != null && number >= previous) invalidResponse()
         previous = number
-        row.chatLine(self)?.let { messages.putIfAbsent(it.id, it) }
+        row.chatLine(self, roomId)?.let { messages.putIfAbsent(it.id, it) }
     }
     // Advance over tombstones and thread replies as well as visible messages.
     return ChatPage(messages.values.toList().asReversed(), cursor.takeIf { length() == 100 })
 }
 
-internal fun JSONObject.chatLine(self: String): ChatLine? {
+internal fun JSONObject.checkRoom(roomId: String) {
+    for (key in listOf("conversationId", "conversation_id", "roomId")) {
+        if (has(key) && opt(key) != roomId) invalidResponse()
+    }
+}
+
+internal fun JSONObject.chatLine(self: String, roomId: String): ChatLine? {
     if (optBoolean("deleted") || !isNull("threadRootId") || opt("origin") == "system") return null
+    checkRoom(roomId)
     val authorId = field("authorId") ?: invalidResponse()
     val author = optJSONObject("author") ?: invalidResponse()
     val kind = author.field("kind") ?: invalidResponse()
     val blocks = optJSONArray("content") ?: invalidResponse()
     val parts = ArrayList<String>()
+    val media = linkedSetOf<String>()
     field("title")?.let { parts.add(it) }
     for (index in 0 until blocks.length()) {
         val block = blocks.optJSONObject(index) ?: invalidResponse()
         val text = when (block.opt("type")) {
             "text" -> block.field("text")
-            "media" -> "［附件 · " + (block.field("caption") ?: "文件") + "］"
+            "media" -> {
+                block.checkRoom(roomId)
+                block.field("mediaId")?.takeIf(chatUuid::matches)?.let { media.add(it) }
+                "［附件 · " + (block.field("caption") ?: "文件") + "］"
+            }
             "card" -> when (block.opt("namespace")) {
                 "cindy.work-record", "cindy.quote", "cindy.local-history" -> null
                 "cindy.group-assistant" -> {
@@ -99,6 +113,7 @@ internal fun JSONObject.chatLine(self: String): ChatLine? {
     return ChatLine(
         field("id") ?: invalidResponse(), sequence(), authorId,
         author.field("name") ?: if (kind == "bot") "伙伴" else "群成员",
-        kind, parts.joinToString("\n"), time("createdAt") ?: invalidResponse(), authorId == self
+        kind, parts.joinToString("\n"), time("createdAt") ?: invalidResponse(), authorId == self,
+        media.toList()
     )
 }

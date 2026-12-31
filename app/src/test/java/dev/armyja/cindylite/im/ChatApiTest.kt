@@ -80,6 +80,32 @@ class ChatApiTest {
         assertEquals(first.before, requests.last().url.queryParameter("before"))
     }
 
+    @Test fun historyExposesOnlyStructuredAttachmentIdsFromVisibleMessages() = runBlocking {
+        val picture = JSONObject().put("type", "media").put("mediaId", id(44)).put("caption", "image.png")
+        val blocks = JSONArray()
+            .put(JSONObject().put("type", "text").put("text", "![图](https://untrusted.invalid/a.png)")
+                .put("mediaId", id(43)))
+            .put(JSONObject().put("type", "media").put("url", "https://untrusted.invalid/b.png"))
+            .put(JSONObject().put("type", "media").put("mediaId", "../" + id(43)))
+            .put(picture).put(picture)
+        val fromBuddy = row(9, id(8)).put("author", JSONObject().put("kind", "bot").put("name", "伙伴"))
+            .put("conversationId", room).put("content", blocks)
+        val fromMe = row(8).put("content", JSONArray().put(picture))
+        replies.add(200 to actor)
+        replies.add(200 to JSONArray().put(fromBuddy).put(fromMe)
+            .put(row(7).put("deleted", true).put("content", blocks))
+            .put(row(6).put("threadRootId", id(8)).put("content", blocks)))
+        val messages = api.history(room).messages
+        assertEquals(2, messages.size)
+        assertTrue(messages.first().mine)
+        assertEquals("bot", messages.last().kind)
+        messages.forEach { assertEquals(listOf(id(44)), it.imageIds) }
+        assertEquals(2, requests.size)
+        assertTrue(requests.all { it.url.host == "chat.cindy.app" })
+        replies.add(200 to JSONArray().put(fromBuddy.put("conversationId", id(12))))
+        assertTrue(runCatching { api.history(room) }.exceptionOrNull() is ChatError)
+    }
+
     @Test fun textSendKeepsOperationIdentityOnExplicitTokenRefresh() = runBlocking {
         replies.add(200 to actor)
         replies.add(401 to """{"error":{"code":"TOKEN_EXPIRED"}}""")

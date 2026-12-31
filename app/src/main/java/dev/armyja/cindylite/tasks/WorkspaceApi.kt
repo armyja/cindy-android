@@ -15,10 +15,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val DELEGATION_CACHE_NANOS = 60_000_000_000L
 private const val DELEGATION_BUDGET_MS = 1_800L
 private const val DELEGATION_BATCH = 12
+private const val ALERT_READ_MS = 2_500L
+private const val ALERT_BUDGET_MS = 6_000L
+private const val ALERT_PARALLELISM = 4
 
 data class Buddy(
     val id: String,
@@ -28,6 +32,11 @@ data class Buddy(
     val avatar: String? = null
 )
 data class Attention(val taskId: String, val text: String, val kind: String)
+internal data class TaskAlerts(
+    val items: List<Attention>,
+    val extraTasks: List<Task>,
+    val incomplete: Boolean
+)
 
 /** Read-only views of the selected desktop. Limit reads to its public, mobile-visible roster. */
 class WorkspaceApi(private val rpc: TaskRpc) {
@@ -138,6 +147,61 @@ class WorkspaceApi(private val rpc: TaskRpc) {
             .mapNotNull { it.string("childSessionId") }.filter { it in unknown }.toSet()
     }
 
+    /** Activity spans every session. It can update a known task, but does not establish
+     * that an unlisted conversation is a task. Only check actionable off-page entries. */
+    internal suspend fun taskAlerts(tasks: List<Task>, people: List<Buddy>): TaskAlerts {
+        currentCoroutineContext().ensureActive()
+        val ids = tasks.mapTo(hashSetOf()) { it.id }
+        val rooms = people.mapNotNullTo(hashSetOf()) { it.sessionId }
+        val waiting = tasks.filter { it.needsInput }.mapTo(hashSetOf()) { it.id }
+        val alerts = try {
+            val snapshot = withTimeoutOrNull(ALERT_READ_MS) { pending() }
+                ?: return TaskAlerts(emptyList(), emptyList(), incomplete = true)
+            snapshot.filterNot { it.taskId in rooms || it.kind == "completed" && it.taskId in waiting }
+        } catch (error: Exception) {
+            checkAlertFailure(error)
+            return TaskAlerts(emptyList(), emptyList(), incomplete = true)
+        }
+        val unlisted = alerts.filter { it.kind != "completed" && it.taskId !in ids }
+        if (unlisted.isEmpty()) return TaskAlerts(alerts.filter { it.taskId in ids }, emptyList(), false)
+        val api = TaskApi(rpc)
+        val next = AtomicInteger()
+        val checked = AtomicInteger()
+        val verified = ConcurrentHashMap<String, Task>()
+        // Start each timeout when the read actually begins. A separate overall deadline
+        // keeps one desktop from blocking the others, retaining every completed lookup.
+        withTimeoutOrNull(ALERT_BUDGET_MS) {
+            List(minOf(ALERT_PARALLELISM, unlisted.size)) {
+                async {
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val item = unlisted.getOrNull(next.getAndIncrement()) ?: break
+                        try {
+                            withTimeoutOrNull(ALERT_READ_MS) {
+                                val task = api.visibleTask(item.taskId)
+                                currentCoroutineContext().ensureActive()
+                                if (task != null) verified[item.taskId] = task
+                                checked.incrementAndGet()
+                            }
+                        } catch (error: Exception) {
+                            checkAlertFailure(error)
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+        currentCoroutineContext().ensureActive()
+        val extra = unlisted.mapNotNull { verified[it.taskId] }
+        val items = alerts.filter { it.taskId in ids || verified.containsKey(it.taskId) }
+        return TaskAlerts(items, extra, incomplete = checked.get() != unlisted.size)
+    }
+
+    private suspend fun checkAlertFailure(error: Exception) {
+        currentCoroutineContext().ensureActive()
+        if (error is CancellationException || error is LoginRequired ||
+            error is LinkError && error.code in setOf("ACCESS_REVOKED", "DEVICE_REVOKED", "REMOTE_DISABLED")) throw error
+    }
+
     /** One activity snapshot covers all active sessions, including tasks outside the first page. */
     suspend fun pending(): List<Attention> {
         val options = JSONObject().put("summary", true).put("snapshotVersion", 2)
@@ -145,7 +209,7 @@ class WorkspaceApi(private val rpc: TaskRpc) {
         val rows = result as? JSONArray ?: (result as? JSONObject)
             ?.takeIf { it.string("format") == "active-sessions-v2" }?.optJSONArray("sessions")
             ?: throw IOException("无法读取电脑上的任务状态")
-        return rows.objects().mapNotNull { row ->
+        val alerts = rows.objects().mapNotNull { row ->
             val id = row.string("sessionId") ?: return@mapNotNull null
             val phase = row.string("activityPhase") ?: return@mapNotNull null
             if (phase != "needs-interaction" && !row.optBoolean("activityAttention")) return@mapNotNull null
@@ -156,7 +220,10 @@ class WorkspaceApi(private val rpc: TaskRpc) {
                 else -> return@mapNotNull null
             }
             Attention(id, row.string("activityCurrentActionSummary")?.take(120) ?: text, phase)
-        }.distinctBy { it.taskId }.sortedBy { it.kind != "needs-interaction" }.toList()
+        }.toList()
+        val actionable = alerts.filter { it.kind != "completed" }.mapTo(hashSetOf()) { it.taskId }
+        return alerts.filterNot { it.kind == "completed" && it.taskId in actionable }
+            .sortedBy { it.kind != "needs-interaction" }.distinctBy { it.taskId }
     }
 
     private fun JSONObject.localized(key: String): String? {

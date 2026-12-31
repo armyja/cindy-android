@@ -4,8 +4,11 @@ import androidx.compose.runtime.*
 import dev.armyja.cindylite.im.*
 import dev.armyja.cindylite.tasks.Message
 import dev.armyja.cindylite.tasks.RecentHistory
+import dev.armyja.cindylite.tasks.PreviewImages
 import dev.armyja.cindylite.tasks.TaskAttachment
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 data class ConversationTarget(val actor: CompanionActor? = null, val group: ChatGroup? = null) {
     init { require((actor == null) != (group == null)) }
@@ -15,7 +18,8 @@ data class ConversationTarget(val actor: CompanionActor? = null, val group: Chat
 }
 
 /** Cloud rooms have a separate lifecycle. A group ID can never be sent to a desktop task RPC. */
-class Conversations(private val scope: CoroutineScope, private val api: ChatApi) {
+class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
+                    private val preload: (List<String?>) -> Unit = {}) {
     var actors by mutableStateOf(emptyList<CompanionActor>())
         private set
     var groups by mutableStateOf(emptyList<ChatGroup>())
@@ -37,13 +41,18 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi)
     var messages by mutableStateOf(emptyList<Message>())
         private set
     private val recent = RecentHistory()
+    private val pictures = PreviewImages()
+    private val downloads = Semaphore(2)
     // This instance is cleared synchronously before every account change.
     private fun key(item: ConversationTarget) = RecentHistory.Key("current", "cloud", item.key)
     var image by mutableStateOf<TaskAttachment?>(null)
     var draft by mutableStateOf("")
     var ready by mutableStateOf(false)
         private set
-    private var cursor by mutableStateOf<String?>(null)
+    internal var cursor by mutableStateOf<String?>(null)
+        private set
+    internal var historyBusy by mutableStateOf(false)
+        private set
     val hasOlder get() = cursor != null
     private val drafts = mutableMapOf<String, String>()
     private var roomId: String? = null
@@ -66,6 +75,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi)
                             val result = api.companions()
                             ensureActive()
                             actors = result
+                        preload(result.map { it.avatar })
                         } catch (_: Exception) { ensureActive(); unavailable.add("云端伙伴") }
                     }
                     launch {
@@ -107,6 +117,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi)
     fun refresh(older: Boolean = false, quiet: Boolean = false) {
         val current = target ?: return
         if (reader?.isActive == true || older && cursor == null) return
+        historyBusy = true
         if (!quiet) loading = true
         reader = scope.launch {
             try {
@@ -151,12 +162,36 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi)
                     recent.clear()
                 }
                 error = (e as? ChatError)?.message ?: "无法读取会话，请检查网络或群聊权限"
-            } finally { if (isActive) loading = false }
+            } finally {
+                if (isActive) {
+                    historyBusy = false
+                    loading = false
+                }
+            }
         }
     }
 
     private fun ChatLine.message() = Message(id, if (mine) "user" else "assistant", text, createdAt,
-        author = if (mine) null else author.ifBlank { target?.name ?: "伙伴" })
+        author = if (mine) null else author.ifBlank { target?.name ?: "伙伴" }, imageIds = imageIds)
+
+    internal suspend fun preview(mediaId: String): TaskAttachment? {
+        val current = target ?: return null
+        fun visible() = target === current && messages.any { mediaId in it.imageIds }
+        if (!visible()) return null
+        val scopeKey = key(current)
+        pictures[scopeKey, mediaId].firstOrNull()?.let { return it }
+        val room = roomId ?: return null
+        return downloads.withPermit {
+            if (room != roomId || !visible()) return@withPermit null
+            pictures[scopeKey, mediaId].firstOrNull()?.let { return@withPermit it }
+            val file = try { api.readImage(room, mediaId) }
+            catch (_: Exception) { currentCoroutineContext().ensureActive(); return@withPermit null }
+            currentCoroutineContext().ensureActive()
+            if (room != roomId || !visible()) return@withPermit null
+            pictures.put(scopeKey, mediaId, listOf(file))
+            file
+        }
+    }
 
     fun send() {
         val room = roomId ?: return
@@ -169,6 +204,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi)
             return
         }
         reader?.cancel()
+        historyBusy = false
         loading = false
         sending = true
         sendError = null
@@ -176,6 +212,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi)
             try {
                 val receipt = if (picture == null) api.send(room, value) else api.sendImage(room, picture, value)
                 ensureActive()
+                if (picture != null) receipt.imageIds.singleOrNull()?.let { pictures.put(key(current), it, listOf(picture)) }
                 messages = (messages + receipt.message()).distinctBy { it.id }
                 if (draft.trim() == value) draft = ""
                 image = null
@@ -195,6 +232,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi)
         updates?.cancel()
         sender?.cancel()
         reader?.cancel()
+        historyBusy = false
         ready = false
         sending = false
         loading = false
@@ -212,6 +250,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi)
     fun clear() {
         close()
         recent.clear()
+        pictures.clear()
         drafts.clear()
         roster?.cancel()
         rosterLoading = false

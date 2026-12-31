@@ -14,6 +14,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -46,6 +48,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -55,9 +58,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.tasks.Message
 import dev.armyja.cindylite.tasks.Task
+import dev.armyja.cindylite.tasks.ToolCall
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.flow.first
 
 private class SendEntrance(val key: String) {
     val progress = Animatable(0f)
@@ -84,7 +89,10 @@ fun ChatScreen(
     readOnlyHint: String = "伙伴会话 · 仅供查看",
     taskController: dev.armyja.cindylite.LiteModel? = null,
     taskTools: Boolean = taskController != null,
-    group: dev.armyja.cindylite.Conversations? = null
+    group: dev.armyja.cindylite.Conversations? = null,
+    historyCursor: String? = taskController?.historyCursor ?: messages.firstOrNull()?.id,
+    historyBusy: Boolean = taskController?.historyBusy ?: loading,
+    failed: Boolean = taskController?.issue != null
 ) = key(task.id) {
     var confirmStop by remember(task.running, readOnly) { mutableStateOf(false) }
     val motion = LocalMotion.current
@@ -105,10 +113,31 @@ fun ChatScreen(
         entrance = null
     }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        ChatHeader(task, deviceName, connected, loading, onBack, onRefresh)
+        val titleRpc = taskController?.sessionRpc?.takeIf { connected && !readOnly && taskTools }
+        var renaming by remember(task.id, titleRpc) { mutableStateOf(false) }
+        ChatHeader(task, deviceName, connected, loading, onBack, onRefresh,
+            if (titleRpc == null) null else ({ renaming = true }))
+        if (renaming && titleRpc != null) {
+            TaskTitleDialog(task, titleRpc, { title ->
+                taskController.titleSaved(titleRpc, task.id, title)
+            }, { renaming = false })
+        }
+        val queue = taskController?.queueState?.snapshot?.takeIf { it.sessionId == task.id && !readOnly }
+        val outgoing = taskController?.sendingInput?.takeIf { it.sessionId == task.id && !readOnly }
+        val entries = remember(queue, outgoing) {
+            val pending = queue?.entries.orEmpty()
+            if (outgoing != null && pending.none { it.clientId == outgoing.clientId }) pending + outgoing else pending
+        }
+        val timeline = remember(messages, entries) {
+            if (entries.isEmpty()) messages else {
+                val ids = entries.mapTo(hashSetOf()) { it.clientId }
+                messages.filterNot { it.role == "user" && it.clientId in ids }
+            }
+        }
         Timeline(
-            messages, live, connected && task.running && !task.needsInput, loading, hasOlder, connected, onOlder,
-            Modifier.weight(1f).fillMaxWidth(), if (motion) entrance else null, taskController
+            timeline, live, connected && task.running && !task.needsInput, loading, hasOlder, connected, onOlder,
+            Modifier.weight(1f).fillMaxWidth(), if (motion) entrance else null, taskController,
+            historyCursor, historyBusy, failed, group
         )
         if (readOnly) {
             Text(
@@ -118,6 +147,15 @@ fun ChatScreen(
                 style = MaterialTheme.typography.bodySmall
             )
         } else {
+            if (taskController != null && connected &&
+                (!loading || timeline.isNotEmpty() || live.isNotEmpty())) {
+                TurnActivity(task, taskController)
+            }
+            if (taskController != null) {
+                QueuePanel(task.id, entries, !connected || sending, taskController::steer,
+                    taskController::cancelQueued, queue?.running ?: task.running, queue?.paused == true,
+                    taskController::resumeQueue, taskController::editQueued)
+            }
             val submit = {
                 onSend()
                 if (motion) sends++
@@ -146,7 +184,7 @@ fun ChatScreen(
 @Composable
 private fun ChatHeader(
     task: Task, deviceName: String, connected: Boolean, loading: Boolean,
-    onBack: () -> Unit, onRefresh: () -> Unit
+    onBack: () -> Unit, onRefresh: () -> Unit, rename: (() -> Unit)?
 ) {
     val colors = MaterialTheme.colorScheme
     val engine = when (task.agent) {
@@ -155,32 +193,20 @@ private fun ChatHeader(
         "pi" -> "Pi"
         else -> task.agent
     }
-    val status = when {
-        !connected -> "已断开"
-        task.needsInput -> "待回复"
-        task.running -> "运行中"
-        task.completed -> "已完成"
-        else -> "已连接"
-    }
-    val statusTint by animateColorAsState(
-        when {
-            !connected || task.needsInput -> colors.tertiary
-            task.running -> colors.primary
-            else -> colors.secondary
-        }, animationSpec = if (LocalMotion.current) tween(180) else snap(), label = "连接状态"
-    )
     var details by remember { mutableStateOf(false) }
     val model = listOf(task.model, engine).filter(String::isNotBlank).distinct().joinToString(" · ")
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回任务列表") }
         Column(Modifier.weight(1f).padding(vertical = 3.dp)) {
-            Text(task.title, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
+            val edit = rememberUpdatedState(rename)
+            val titleTarget = if (rename == null) Modifier else Modifier.fillMaxWidth()
+                .semantics { onClick("修改任务标题") { edit.value?.invoke(); true } }
+                .pointerInput(task.id) { detectTapGestures(onDoubleTap = { edit.value?.invoke() }) }
+            Text(task.title, modifier = titleTarget, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Box(Modifier.size(5.dp).background(statusTint, CircleShape))
-                Text(status, fontSize = 11.sp, lineHeight = 16.sp, color = statusTint, maxLines = 1)
                 if (model.isNotEmpty()) HeaderPill(model, Modifier.weight(1.15f, fill = false))
                 if (deviceName.isNotBlank()) HeaderPill(deviceName, Modifier.weight(1f, fill = false), true)
             }
@@ -207,9 +233,7 @@ private fun ChatHeader(
             }
         }
     }
-    if (loading && LocalMotion.current) LinearProgressIndicator(Modifier.fillMaxWidth().height(1.dp))
-    else if (loading) HorizontalDivider(color = colors.primary)
-    else HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.55f))
+    HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.55f))
 }
 
 @Composable
@@ -229,7 +253,9 @@ private fun HeaderPill(value: String, modifier: Modifier, device: Boolean = fals
 @Composable
 private fun Timeline(
     messages: List<Message>, live: String, running: Boolean, loading: Boolean, hasOlder: Boolean,
-    connected: Boolean, onOlder: () -> Unit, modifier: Modifier, entrance: SendEntrance?, controller: dev.armyja.cindylite.LiteModel?
+    connected: Boolean, onOlder: () -> Unit, modifier: Modifier, entrance: SendEntrance?,
+    controller: dev.armyja.cindylite.LiteModel?, cursor: String?, historyBusy: Boolean, failed: Boolean,
+    room: dev.armyja.cindylite.Conversations?
 ) {
     val state = rememberLazyListState()
     val threshold = with(LocalDensity.current) { 64.dp.roundToPx() }
@@ -247,6 +273,12 @@ private fun Timeline(
         }
     }
     var expanded by remember { mutableStateOf(emptySet<String>()) }
+    var detailId by remember { mutableStateOf<String?>(null) }
+    if (detailId != null) {
+        val call = messages.firstOrNull { it.id == detailId }?.tool
+        if (call != null) ToolDetailSheet(call, controller, connected) { detailId = null }
+        else LaunchedEffect(Unit) { detailId = null }
+    }
     val history = remember(messages, expanded) {
         historyParts(messages, expanded)
     }
@@ -269,9 +301,33 @@ private fun Timeline(
     val displayText = remember(live) { hideCards(live) }
     val liveCopy = rememberUpdatedState(displayText)
     val stream = remember(displayText) { chunks.update(displayText) }
-    val waiting = running && stream.isEmpty()
+    val waiting = controller == null && running && stream.isEmpty() && !loading
+    // Reverse layout puts older messages at the high indices. Wait for the new page to
+    // be measured before looking at the edge again, including after a fast fling.
+    if (hasOlder && connected) {
+        val busy by rememberUpdatedState(historyBusy || loading)
+        val expected by rememberUpdatedState(history.size + stream.size + (if (waiting) 1 else 0) + 1)
+        val loadPage by rememberUpdatedState(onOlder)
+        LaunchedEffect(state, cursor) {
+            fun closeToTop(): Boolean {
+                val layout = state.layoutInfo
+                val oldest = layout.visibleItemsInfo.lastOrNull()?.index ?: return false
+                return layout.totalItemsCount == expected && expected - oldest <= 8 &&
+                    (state.canScrollBackward || !state.canScrollForward)
+            }
+            // One request per cursor. A failed read can be retried by scrolling away
+            // and back, or directly from the error affordance. A refresh is serialized.
+            while (true) {
+                snapshotFlow { !busy && closeToTop() }.first { it }
+                loadPage()
+                snapshotFlow {
+                    state.layoutInfo.totalItemsCount == expected && !closeToTop()
+                }.first { it }
+            }
+        }
+    }
     LaunchedEffect(history.firstOrNull()?.key, stream.size, waiting) {
-        if (follow && !readingTools && !state.isScrollInProgress) state.requestScrollToItem(0)
+        if (follow && !readingTools && detailId == null && !state.isScrollInProgress) state.requestScrollToItem(0)
     }
     Box(modifier) {
         LazyColumn(
@@ -297,21 +353,38 @@ private fun Timeline(
             items(history, key = { "history/" + it.key }, contentType = { it.role }) {
                 if (it.role == "tools") {
                     val open = it.key in expanded
-                    ToolSummary(it.text, open) {
+                    ToolSummary(it.createdAt, it.workEnd, running && it.atTail && stream.isEmpty(), open) {
                         expanded = if (open) expanded - it.key else expanded + it.key
                     }
-                } else MessagePart(it, null, if (it.key == entrance?.key) entrance else null)
+                } else if (it.tool != null) {
+                    ToolEntry(it.tool, running && it.atTail && it.tool.result == null && stream.isEmpty()) {
+                        detailId = it.tool.rowId
+                    }
+                } else MessagePart(it, null, if (it.key == entrance?.key) entrance else null, controller, room)
             }
             if (hasOlder) item(key = "older") {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    TextButton(onClick = onOlder, enabled = connected && !loading) {
-                        Text("加载更早消息")
+                if (failed && connected && !historyBusy) {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        TextButton(onClick = onOlder) { Text("重试读取更早消息") }
                     }
+                } else {
+                    Spacer(Modifier.height(1.dp))
                 }
             }
         }
-        if (!running && history.isEmpty() && stream.isEmpty() && !loading && !hasOlder) {
-            Text("还没有消息", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // A short handshake is invisible. Never replace cached messages with a loading state.
+        if (history.isEmpty() && stream.isEmpty() && !hasOlder) {
+            if (loading && LocalMotion.current) {
+                var delayed by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) {
+                    kotlinx.coroutines.delay(260)
+                    delayed = true
+                }
+                if (delayed) CircularProgressIndicator(Modifier.align(Alignment.Center).size(22.dp),
+                    strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else if (!loading && !running && connected && controller?.issue == null) {
+                Text("还没有消息", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         if (!nearEnd) {
             SmallFloatingActionButton(
@@ -334,10 +407,12 @@ private fun Timeline(
 private data class Part(
     val key: String, val role: String, val createdAt: Long,
     val text: String, val fullText: String, val first: Boolean, val last: Boolean,
-    val startsInCode: Boolean, val offset: Int, val author: String? = null
+    val startsInCode: Boolean, val offset: Int, val author: String? = null, val tool: ToolCall? = null,
+    val workEnd: Long? = null, val atTail: Boolean = false,
+    val client: String = "", val cloudImages: List<String> = emptyList()
 )
 
-private fun Message.isTool() = role == "system" && text.startsWith("使用工具 · ") && '\n' !in text
+private fun Message.isTool() = tool != null
 
 private fun historyParts(messages: List<Message>, expanded: Set<String>): List<Part> = buildList<Part> {
     var next = 0
@@ -347,20 +422,36 @@ private fun historyParts(messages: List<Message>, expanded: Set<String>): List<P
         if (row.isTool()) {
             while (next < messages.size && messages[next].isTool()) next++
         }
-        val count = next - start
-        if (count == 1) {
+        if (!row.isTool()) {
             addParts(row)
         } else {
-            val key = "tools/${row.id}"
-            // Keep the summary anchored at the bottom when the list expands upward.
-            if (key in expanded) for (i in start until next) addParts(messages[i])
-            add(Part(key, "tools", 0, "$count 次工具调用", "", true, true, false, 0))
+            // A page can extend a tool run at either end. Preserve an open run's anchor.
+            val key = if (expanded.isEmpty()) null else (start until next)
+                .firstNotNullOfOrNull { i -> "tools/${messages[i].id}".takeIf { it in expanded } }
+            val tail = next == messages.size
+            val end = (start until next).mapNotNull { messages[it].tool?.result?.createdAt }
+                .maxOrNull()?.takeIf { it >= messages[next - 1].createdAt }
+                ?: messages.getOrNull(next)?.takeIf { it.role == "assistant" }?.createdAt
+                ?: messages[next - 1].createdAt.takeIf { it > row.createdAt }
+            if (key != null) for (i in start until next) {
+                val item = messages[i]
+                add(Part(item.id + "/0", "tool", item.createdAt, "", "", true, true,
+                    false, 0, tool = item.tool, atTail = tail))
+            }
+            add(Part(key ?: "tools/${row.id}", "tools", row.createdAt, "", "", true, true,
+                false, 0, workEnd = end, atTail = tail))
         }
     }
 }.asReversed()
 
 @Composable
-private fun ToolSummary(label: String, open: Boolean, toggle: () -> Unit) {
+private fun ToolSummary(start: Long, end: Long?, active: Boolean, open: Boolean, toggle: () -> Unit) {
+    val label = when {
+        active && start > 0 -> "正在工作 · " + durationLabel(start, monotonic = false).value
+        active -> "正在工作"
+        start > 0 && end != null && end >= start -> "已工作 · " + formatDuration(end - start)
+        else -> "工作记录"
+    }
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     val angle by animateFloatAsState(if (open) 90f else 0f,
         if (LocalMotion.current) tween(140) else snap(), label = "工具记录")
@@ -427,7 +518,8 @@ private fun MutableList<Part>.splitMessage(
         val fragment = text.substring(start, end)
         add(Part(message.id + "/" + index++, message.role, message.createdAt,
             fragment, if (!streaming) text else "",
-            start == 0, next == text.length, insideCode, start, message.author))
+            start == 0, next == text.length, insideCode, start, message.author, message.tool,
+            client = message.clientId, cloudImages = message.imageIds))
         if (next < text.length && fragment.contains(fence)) {
             for (line in fragment.lineSequence()) if (line.isFence()) insideCode = !insideCode
         }
@@ -462,7 +554,9 @@ private fun hideCards(text: String): String {
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
 
 @Composable
-private fun MessagePart(part: Part, liveCopy: State<String>?, entrance: SendEntrance? = null) {
+private fun MessagePart(part: Part, liveCopy: State<String>?, entrance: SendEntrance? = null,
+                        controller: dev.armyja.cindylite.LiteModel? = null,
+                        room: dev.armyja.cindylite.Conversations? = null) {
     val colors = MaterialTheme.colorScheme
     val user = part.role == "user"
     val error = part.role == "error"
@@ -527,6 +621,22 @@ private fun MessagePart(part: Part, liveCopy: State<String>?, entrance: SendEntr
                     Spacer(Modifier.width(6.dp))
                     Text(stamp, fontSize = 11.sp, lineHeight = 16.sp, fontFamily = FontFamily.Monospace,
                         color = colors.onSurfaceVariant)
+                }
+            }
+        }
+        if (part.first && (part.cloudImages.isNotEmpty() || user && part.client.isNotBlank())) {
+            val local = if (user) controller?.sentPictures(part.client).orEmpty() else emptyList()
+            if (local.isNotEmpty() || part.cloudImages.isNotEmpty()) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (file in local) if (file.isImagePreview()) AttachmentPreview(file)
+                    if (room != null) for (id in part.cloudImages.distinct().take(4)) key(id) {
+                        val ready = room.ready
+                        val file by produceState<dev.armyja.cindylite.tasks.TaskAttachment?>(null, room, id, ready) {
+                            if (ready) value = room.preview(id)
+                        }
+                        file?.takeIf { it.isImagePreview() }?.let { AttachmentPreview(it) }
+                    }
                 }
             }
         }

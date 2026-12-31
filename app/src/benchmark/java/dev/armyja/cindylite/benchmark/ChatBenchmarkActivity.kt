@@ -4,40 +4,114 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import dev.armyja.cindylite.tasks.Message
+import dev.armyja.cindylite.tasks.QueuedInput
 import dev.armyja.cindylite.tasks.Task
+import dev.armyja.cindylite.tasks.TaskAction
+import dev.armyja.cindylite.tasks.ToolCall
+import dev.armyja.cindylite.tasks.ToolResult
 import dev.armyja.cindylite.ui.ChatScreen
 import dev.armyja.cindylite.ui.LiteTheme
+import dev.armyja.cindylite.ui.QueuePanel
+import dev.armyja.cindylite.ui.TaskActionRow
+import dev.armyja.cindylite.ui.TaskPanel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /** Offline, in-memory workload. Launch with --ez streaming false for a scrolling-only baseline. */
 class ChatBenchmarkActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val streaming = intent.getBooleanExtra("streaming", true)
+        val controls = intent.getBooleanExtra("controls", false)
+        val paging = intent.getBooleanExtra("paging", false)
+        val streaming = intent.getBooleanExtra("streaming", !paging)
         setContent {
             LiteTheme {
-                Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+                Surface(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                     var run by remember { mutableIntStateOf(0) }
-                    key(run) { Conversation(streaming, onReset = { run++ }) }
+                    key(run) {
+                        if (controls) OfflineControls { run++ }
+                        else if (paging) PagingConversation(streaming, onReset = { run++ })
+                        else Conversation(streaming, onReset = { run++ })
+                    }
                 }
             }
         }
     }
 
     @Composable
+    private fun PagingConversation(streaming: Boolean, onReset: () -> Unit) {
+        val scope = rememberCoroutineScope()
+        val pageSize = 20
+        val sample = remember {
+            List(4 * pageSize) { index ->
+                val number = index + 1
+                Message("page-$number", if (number % 2 == 1) "user" else "assistant",
+                    "第 $number 条模拟消息", 1_735_689_600_000L + index * 30_000L)
+            }
+        }
+        var count by remember { mutableIntStateOf(pageSize) }
+        var requests by remember { mutableIntStateOf(0) }
+        var loading by remember { mutableStateOf(false) }
+        var live by remember { mutableStateOf("") }
+        val history = remember(count) { sample.takeLast(count) }
+        val task = remember(count, requests) {
+            Task("paging", "已加载 $count 条 · 请求 $requests 次", null, "codex", "离线样本",
+                sample.last().createdAt, streaming, "")
+        }
+        LaunchedEffect(streaming) {
+            if (!streaming) return@LaunchedEffect
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (isActive) {
+                    live = if (live.length > 240) "" else live + "模拟回复继续。"
+                    delay(350)
+                }
+            }
+        }
+        ChatScreen(
+            task = task, messages = history, live = live, draft = "",
+            connected = true, sending = false, loading = loading, hasOlder = count < sample.size,
+            readOnly = true, readOnlyHint = "离线分页测试",
+            onBack = { finish() }, onRefresh = onReset, onDraft = {}, onSend = {}, onStop = {},
+            onOlder = {
+                // Count callbacks even if a duplicate arrives while the same page is in flight.
+                requests++
+                if (!loading && count < sample.size) {
+                    loading = true
+                    scope.launch {
+                        delay(300)
+                        count += pageSize
+                        loading = false
+                    }
+                }
+            }
+        )
+    }
+
+    @Composable
     private fun Conversation(streaming: Boolean, onReset: () -> Unit) {
-        var history by remember { mutableStateOf(List(1_000, ::sampleMessage)) }
+        var history by remember {
+            val rows = List(1_000, ::sampleMessage)
+            val extra = when {
+                intent.getBooleanExtra("tools", false) -> listOf(sampleTool(1), sampleTool(2))
+                !streaming && intent.getBooleanExtra("table", false) ->
+                    listOf(Message("grid", "assistant", sampleTable, 0))
+                else -> emptyList()
+            }
+            mutableStateOf(rows + extra)
+        }
         var draft by remember { mutableStateOf("") }
         var live by remember { mutableStateOf("") }
         var running by remember { mutableStateOf(streaming) }
@@ -87,8 +161,73 @@ class ChatBenchmarkActivity : ComponentActivity() {
     }
 }
 
+@Composable
+private fun OfflineControls(reset: () -> Unit) {
+    var task by remember {
+        mutableStateOf(Task("demo", "整理本周进度", null, "codex", "离线样本", 1L, true, ""))
+    }
+    var panel by remember { mutableStateOf<TaskPanel?>(null) }
+    var paused by remember { mutableStateOf(false) }
+    var event by remember { mutableStateOf("右滑置顶，左滑标记完成，长按打开菜单") }
+    var entries by remember {
+        mutableStateOf(listOf(
+            QueuedInput("demo", "a", "补充进展摘要", "排队中", false, true, true, canEdit = true),
+            QueuedInput("demo", "b", "核对附件里的清单", "排队中", true, true, true, canEdit = true),
+            QueuedInput("demo", "c", "最后整理报告", "排队中", false, true, true, canEdit = true)
+        ))
+    }
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("离线控件测试", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = reset) { Text("重置样本") }
+        }
+        TaskActionRow(task, panel, Modifier.clip(RoundedCornerShape(16.dp)), colors.surfaceContainerHigh,
+            reveal = { panel = it },
+            open = { if (panel != null) panel = null else event = "已打开模拟任务" },
+            change = { action ->
+                task = when (action) {
+                    TaskAction.PIN -> task.copy(pinnedAt = 2L)
+                    TaskAction.UNPIN -> task.copy(pinnedAt = null)
+                    TaskAction.COMPLETE -> task.copy(inboxHandledAt = 2L)
+                    TaskAction.REOPEN -> task.copy(inboxHandledAt = null)
+                }
+                event = "模拟任务已更新"
+            }) {
+            Column(Modifier.padding(14.dp)) {
+                Text(task.title, style = MaterialTheme.typography.titleMedium)
+                Text((if (task.pinnedAt == null) "未置顶" else "已置顶") +
+                    (if (task.manuallyCompleted) " · 已完成" else " · 未完成"),
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(event, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { paused = true }, enabled = !paused && entries.isNotEmpty()) { Text("模拟暂停") }
+        }
+        if (entries.isEmpty()) Text("队列已清空") else QueuePanel(
+            sessionId = "demo", entries = entries, busy = false, running = !paused, paused = paused,
+            onSteer = { entries = entries - it; event = "已插话 · " + it.text },
+            onCancel = { entries = entries - it; event = "已取消 · " + it.text },
+            onResume = { paused = false; event = "已继续发送" },
+            onEdit = { item, prompt ->
+                prompt()?.let { text ->
+                    entries = entries.map { if (it == item) it.copy(text = text) else it }
+                    event = "已修改 · " + text
+                }
+            }
+        )
+    }
+}
+
 private val sampleTable = "## 本地测试数据\n|项目|负责人|状态|计划|实际|备注|\n|---|---|:---:|---:|---:|---|\n" +
     (1..80).joinToString("\n") { "|功能 $it|伙伴 $it|**完成**|3|2|测试表格折行与横向滚动|" }
+
+private fun sampleTool(i: Int): Message {
+    val tool = ToolCall("tool-$i", "use-$i", "读取文件", """{"path":"sample-$i.md","offset":0}""",
+        result = ToolResult("result-$i", if (i == 1) "本地样本\n读取成功" else "文件不存在", failed = i != 1))
+    return Message(tool.rowId, "system", "使用工具 · 读取文件", 0, tool = tool)
+}
 
 private const val paragraph = "## 渲染检查\n" +
     "更新一条**模拟回复**，并在滚动时保留阅读位置。检查中文、English、数字 123 和 `inline code`。\n" +

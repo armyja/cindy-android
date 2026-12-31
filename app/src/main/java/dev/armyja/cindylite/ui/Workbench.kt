@@ -41,15 +41,13 @@ import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.pendingCount
 
 private val c @Composable get() = MaterialTheme.colorScheme
-private val headings = listOf("伙伴", "任务", "待处理", "我的")
-private val glyphs = listOf(Icons.Rounded.Groups, Icons.Rounded.Forum, Icons.Rounded.Inbox,
-    Icons.Rounded.Person)
+private val headings = listOf("伙伴", "任务", "我的")
+private val glyphs = listOf(Icons.Rounded.Groups, Icons.Rounded.Forum, Icons.Rounded.Person)
 private val tile = RoundedCornerShape(16.dp)
 
 @Composable
 fun Workbench(vm: LiteModel, scroll: LazyListState) {
     val state = rememberSaveableStateHolder()
-    val inboxScroll = key(vm.scopeId) { rememberLazyListState() }
     val focus = vm.tab
     var settings by rememberSaveable { mutableStateOf(false) }
     if (settings && focus == Tab.PROFILE) {
@@ -66,8 +64,8 @@ fun Workbench(vm: LiteModel, scroll: LazyListState) {
                         target == Tab.PEOPLE -> People(vm)
                         else -> {
                             if (vm.allDevices) vm.collectionIssue?.let { Issue(it, vm::refresh) }
-                            if (target == Tab.INBOX) vm.inboxError?.let { Issue(it, vm::refresh) }
-                            TaskBoard(vm, if (target == Tab.INBOX) inboxScroll else scroll, target == Tab.INBOX)
+                            vm.inboxError?.let { Issue(it, vm::refresh) }
+                            TaskBoard(vm, scroll)
                         }
                     }
                 }
@@ -113,7 +111,7 @@ private fun Dock(vm: LiteModel) {
                             verticalArrangement = Arrangement.Center) {
                             Box {
                                 Icon(glyphs[i], null, Modifier.size(21.dp), tint = tint)
-                                if (page == Tab.INBOX && pending > 0) Box(Modifier.align(Alignment.TopEnd)
+                                if (page == Tab.TASKS && !current && pending > 0) Box(Modifier.align(Alignment.TopEnd)
                                     .offset(x = 4.dp).size(7.dp).background(c.tertiary, CircleShape))
                             }
                             Text(headings[i], color = tint, fontSize = 10.sp, lineHeight = 15.sp,
@@ -425,6 +423,7 @@ private fun Profile(vm: LiteModel, settings: () -> Unit) {
         Surface(shape = tile) {
             Line(Icons.Rounded.AccountCircle, vm.account, "Cindy 国际版")
         }
+        UsagePanel(vm)
         Label("应用")
         Surface(shape = tile) {
             Column {

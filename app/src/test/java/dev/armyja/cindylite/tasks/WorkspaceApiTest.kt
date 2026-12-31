@@ -18,6 +18,154 @@ class WorkspaceApiTest {
     private val task = Task("child", "同名", null, "codex", "model", 1L, false, "")
     private val bot = Buddy("A", "同名", "", "room-A", "🦊")
 
+    @Test fun noPhantomTaskFromBuddyCompletionAndNoLossOfDelegatedTasks() = runTest {
+        val checked = mutableListOf<String>()
+        val api = WorkspaceApi { channel, args ->
+            when (channel) {
+                "maker:list-active" -> JSONArray("""[
+                    {"sessionId":"room-A","activityPhase":"completed","activityAttention":true,
+                     "activityCurrentActionSummary":"运行已正常结束"},
+                    {"sessionId":"unknown","activityPhase":"completed","activityAttention":true},
+                    {"sessionId":"room-B","activityPhase":"error","activityAttention":true},
+                    {"sessionId":"child","activityPhase":"needs-interaction"},
+                    {"sessionId":"offpage","activityPhase":"needs-interaction"}
+                ]""")
+                "local-db:sessions:get" -> {
+                    val id = args.getString(0)
+                    checked.add(id)
+                    if (id == "room-B") JSONObject("""{"id":"room-B","source":"bot",
+                        "companion":{"role":"home","id":"other"}}""")
+                    else JSONObject("""{"id":"offpage","source":"desktop","status":"active","title":"真实任务",
+                        "workingDir":"/project","updatedAt":1234}""")
+                }
+                else -> error("unexpected request")
+            }
+        }
+        val delegated = task.copy(buddyId = bot.id, title = "运行已正常结束")
+        val result = api.taskAlerts(listOf(delegated), listOf(bot))
+        assertEquals(setOf("child", "offpage"), result.items.map { it.taskId }.toSet())
+        assertFalse(result.incomplete)
+        val extra = result.extraTasks.single()
+        assertEquals("offpage", extra.id)
+        assertEquals("真实任务", extra.title)
+        assertEquals("/project", extra.workingDir)
+        assertEquals(1234L, extra.updatedAt)
+        assertEquals(setOf("room-B", "offpage"), checked.toSet())
+        val pc = dev.armyja.cindylite.net.Computer("desktop", "Desktop", "linux", true, true, false)
+        val room = task.copy(id = "room-A")
+        val board = BoardSnapshot(pc, listOf(room, delegated), result.items + Attention(room.id, "等待回复", "needs-interaction"))
+            .withoutPrivateRooms(listOf(bot))
+        assertEquals(listOf(delegated), board.tasks)
+        assertEquals(result.items, board.attention)
+    }
+
+    private fun waiting(count: Int) = JSONArray().apply {
+        repeat(count) { put(JSONObject().put("sessionId", it.toString()).put("activityPhase", "needs-interaction")) }
+    }
+
+    private fun desktop(id: String) = JSONObject().put("id", id).put("status", "active")
+        .put("source", "desktop").put("title", "任务 $id")
+
+    @Test fun knownTaskWithoutAlertSurvivesAndNoCompletionOverridesAnOpenQuestion() = runTest {
+        val api = WorkspaceApi { channel, args ->
+            when (channel) {
+                "maker:list-active" -> JSONArray("""[
+                    {"sessionId":"waiting","activityPhase":"completed","activityAttention":true},
+                    {"sessionId":"fail","activityPhase":"completed","activityAttention":true},
+                    {"sessionId":"fail","activityPhase":"error","activityAttention":true},
+                    {"sessionId":"fail","activityPhase":"error","activityAttention":true},
+                    {"sessionId":"child","activityPhase":"needs-interaction"},
+                    {"sessionId":"room-A","activityPhase":"needs-interaction"}
+                ]""")
+                "local-db:sessions:get" -> {
+                    assertEquals("fail", args.getString(0))
+                    desktop("fail").put("source", "bot")
+                        .put("companion", JSONObject().put("role", "routine").put("id", "A"))
+                }
+                else -> error("Unexpected request")
+            }
+        }
+        val page = listOf(task, task.copy(id = "no-alert"), task.copy(id = "waiting", needsInput = true))
+        val result = api.taskAlerts(page, listOf(bot))
+        assertEquals(listOf("child", "fail"), result.items.map { it.taskId })
+        assertEquals("error", result.items.last().kind)
+        assertEquals("A", result.extraTasks.single().buddyId)
+        assertEquals(listOf("child", "no-alert", "waiting", "fail"), (page + result.extraTasks).map { it.id })
+        assertFalse(result.incomplete)
+    }
+
+    @Test fun verificationTimeoutDoesNotIncludeWaitingForASlot() = runTest {
+        var active = 0
+        var peak = 0
+        val api = WorkspaceApi { channel, args ->
+            if (channel == "maker:list-active") waiting(8) else {
+                peak = maxOf(peak, ++active)
+                delay(1600)
+                active--
+                desktop(args.getString(0))
+            }
+        }
+        val result = api.taskAlerts(emptyList(), emptyList())
+        assertFalse(result.incomplete)
+        assertEquals(List(8) { it.toString() }, result.extraTasks.map { it.id })
+        assertEquals(4, peak)
+    }
+
+    @Test fun failedLookupsLeaveOnlyVerifiedTasksAndExistingAlerts() = runTest {
+        val api = WorkspaceApi { channel, args ->
+            if (channel == "maker:list-active") waiting(9) else when (val id = args.getString(0)) {
+                "0" -> error("The listed task must not be fetched again")
+                "1", "2", "3", "4" -> awaitCancellation()
+                "5" -> throw IOException("temporary")
+                "6" -> desktop("different-session")
+                "7" -> desktop(id).put("source", "review")
+                else -> desktop(id)
+            }
+        }
+        val result = api.taskAlerts(listOf(task.copy(id = "0")), emptyList())
+        assertTrue(result.incomplete)
+        assertEquals(listOf("0", "8"), result.items.map { it.taskId })
+        assertEquals("8", result.extraTasks.single().id)
+    }
+
+    @Test fun overallDeadlineRetainsResultsAndStopsUnboundedLookups() = runTest {
+        var calls = 0
+        val api = WorkspaceApi { channel, args ->
+            if (channel == "maker:list-active") waiting(80) else {
+                calls++
+                if (args.getString(0) == "0") desktop("0") else awaitCancellation()
+            }
+        }
+        val result = api.taskAlerts(emptyList(), emptyList())
+        assertTrue(result.incomplete)
+        assertEquals("0", result.extraTasks.single().id)
+        assertEquals("0", result.items.single().taskId)
+        assertTrue(calls in 2..79)
+        assertTrue(testScheduler.currentTime < 12_000L)
+    }
+
+    @Test fun activityFailureAndTimeoutAreReportedAsPartial() = runTest {
+        for (timeout in listOf(false, true)) {
+            val api = WorkspaceApi { _, _ -> if (timeout) awaitCancellation() else throw IOException() }
+            val result = api.taskAlerts(listOf(task), emptyList())
+            assertTrue(result.incomplete)
+            assertTrue(result.items.isEmpty())
+            assertTrue(result.extraTasks.isEmpty())
+        }
+    }
+
+    @Test fun neverSuppressesCallerCancellationOrRevocationDuringVerification() = runTest {
+        val slow = WorkspaceApi { channel, _ -> if (channel == "maker:list-active") waiting(1) else awaitCancellation() }
+        assertNull(withTimeoutOrNull(100) { slow.taskAlerts(emptyList(), emptyList()) })
+        for (error in listOf(LoginRequired(), LinkError("ACCESS_REVOKED"), LinkError("REMOTE_DISABLED"),
+            LinkError("DEVICE_REVOKED"), CancellationException("cancelled"))) {
+            val api = WorkspaceApi { channel, _ -> if (channel == "maker:list-active") waiting(1) else throw error }
+            val failure = runCatching { api.taskAlerts(emptyList(), emptyList()) }.exceptionOrNull()
+            assertEquals(error.javaClass, failure?.javaClass)
+            if (error is LinkError) assertEquals(error.code, (failure as LinkError).code)
+        }
+    }
+
     @Test fun buddiesUseOnlyVisibleBotsAndConversationLinks() = runTest {
         val api = WorkspaceApi { key, args ->
             assertEquals("maker:remote-resources:list", key)

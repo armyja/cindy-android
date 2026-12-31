@@ -10,12 +10,14 @@ internal class RecentHistory(private val budget: Int = 1_200_000) {
     fun put(key: Key, messages: List<Message>, cursor: String?) {
         val rows = messages.filterNot { it.id.startsWith("pending/") }
         pages.remove(key)
-        if (rows.isEmpty() || rows.size > 350 || rows.sumOf { it.text.length } > budget / 2) return
+        if (rows.isEmpty() || rows.size > 350 || rows.sumOf { it.charCount() } > budget / 2) return
         pages[key] = Window(rows, cursor)
-        while (pages.size > 12 || pages.values.sumOf { w -> w.rows.sumOf { it.text.length } } > budget) {
+        while (pages.size > 12 || pages.values.sumOf { w -> w.rows.sumOf { it.charCount() } } > budget) {
             pages.remove(pages.keys.first())
         }
     }
+
+    private fun Message.charCount() = text.length + tool?.input.orEmpty().length + tool?.result?.text.orEmpty().length
 
     fun clear() = pages.clear()
 }

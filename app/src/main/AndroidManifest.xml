@@ -12,6 +12,12 @@
         android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/backup"
         android:usesCleartextTraffic="false"
         android:supportsRtl="true">
+        <provider android:name=".ui.TaskCameraProvider"
+            android:authorities="${applicationId}.task.camera"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/camera_paths" />
+        </provider>
         <activity android:name=".MainActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">

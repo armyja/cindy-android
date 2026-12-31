@@ -78,14 +78,83 @@ internal suspend fun ChatApi.sendImageVia(
     val message = JSONObject().put("operationId", operation).put("content", content).put("mentions", JSONArray())
     val receipt = request(owner, "$base/messages", message) as? JSONObject
         ?: throw ChatError(0, "MESSAGE_UNCONFIRMED")
-    val blocks = receipt.optJSONArray("content")
-    val attached = blocks != null && (0 until blocks.length()).any {
-        val item = blocks.optJSONObject(it)
-        item != null && item.opt("type") == "media" && item.opt("mediaId") == media
-    }
-    return receipt.chatLine(self)?.takeIf { it.mine && attached }
+    return receipt.chatLine(self, roomId)?.takeIf { it.mine && media in it.imageIds }
         ?: throw ChatError(0, "MESSAGE_UNCONFIRMED")
 }
+
+private val imageHosts = setOf("oss.cindy.app", "chat.cindy.app")
+private val imageTypes = setOf("image/jpeg", "image/png", "image/gif", "image/webp",
+    "image/bmp", "image/avif", "image/heic", "image/heif")
+
+/** Resolve each object through the authenticated conversation, never through message text. */
+suspend fun ChatApi.readImage(roomId: String, mediaId: String): TaskAttachment =
+    readImageVia(roomId, mediaId, imageUploads)
+
+internal suspend fun ChatApi.readImageVia(
+    roomId: String, mediaId: String, storage: OkHttpClient
+): TaskAttachment {
+    val owner = owner()
+    if (!chatUuid.matches(roomId) || !chatUuid.matches(mediaId)) throw ChatError(0, "INVALID_CHAT_REQUEST")
+    val media = request(owner, "/conversations/$roomId/media/$mediaId") as? JSONObject ?: invalidResponse()
+    media.checkRoom(roomId)
+    if (media.has("id") && media.opt("id") != mediaId ||
+        media.has("mediaId") && media.opt("mediaId") != mediaId) invalidResponse()
+    val size = when (val value = media.opt("size")) {
+        is Number -> value.toDouble().takeIf { it.isFinite() && it % 1.0 == 0.0 }?.toLong()
+        is String -> value.toLongOrNull()
+        else -> null
+    } ?: invalidResponse()
+    if (size <= 0) invalidResponse()
+    if (size > TaskAttachment.MAX_BYTES) throw IOException("图片超过 8 MiB，无法预览")
+    val type = (media.opt("type") as? String)?.trim()?.lowercase() ?: invalidResponse()
+    if (type !in imageTypes) throw IOException("此附件不支持图片预览")
+    val name = (media.opt("name") as? String)?.trim()?.takeIf { it.isNotBlank() &&
+        it.toByteArray().size <= TaskAttachment.MAX_NAME_BYTES &&
+        it.none { c -> c.isISOControl() || c.category == CharCategory.FORMAT || c in "/\\:" }
+    } ?: invalidResponse()
+    val url = uploadTarget(media.opt("url") as? String ?: invalidResponse())
+    if (url.host !in imageHosts) invalidResponse()
+    checkOwner(owner)
+    val bytes = storage.download(url, type, size.toInt())
+    checkOwner(owner)
+    val image = TaskAttachment(name, type, bytes)
+    image.checkedImageType()
+    return image
+}
+
+private suspend fun OkHttpClient.download(url: HttpUrl, type: String, size: Int): ByteArray =
+    suspendCancellableCoroutine { pending ->
+        val request = Request.Builder().url(url).get()
+            .header("Accept-Encoding", "identity").header("Cache-Control", "no-store").build()
+        val call = newCall(request)
+        pending.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                pending.resumeWithException(IOException("图片读取失败，请检查网络"))
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val bytes = response.use {
+                        if (it.code != 200) invalidResponse()
+                        val body = it.body ?: invalidResponse()
+                        val mime = body.contentType()?.let { value -> "${value.type}/${value.subtype}" }
+                        if (mime != null && mime != type && mime != "application/octet-stream") invalidResponse()
+                        if (body.contentLength() !in listOf(-1L, size.toLong())) invalidResponse()
+                        val source = body.source()
+                        val data = ByteArray(size)
+                        source.readFully(data)
+                        if (!source.exhausted()) invalidResponse()
+                        data
+                    }
+                    pending.resume(bytes)
+                } catch (_: IOException) {
+                    // Never expose a signed URL or query string from the storage SDK.
+                    pending.resumeWithException(IOException("图片读取失败，请刷新后重试"))
+                }
+            }
+        })
+    }
 
 internal fun uploadTarget(value: String): HttpUrl {
     val url = value.toHttpUrlOrNull() ?: invalidResponse()

@@ -50,8 +50,7 @@ class TaskApi(private val rpc: TaskRpc) {
         val rows = result as? JSONArray ?: (result as? JSONObject)?.optJSONArray("sessions")
             ?: throw IOException("无法读取电脑返回的任务列表")
         rows.objects()
-            .filter { (it.string("status") ?: "active") == "active" && it.isTaskSource() }
-            .filter { it.string("orcaRole") != "worker" && it.string("id") != null }
+            .filter { it.isTaskSource() }
             .map { it.task() }
             .distinctBy { it.id }
             .toList()
@@ -59,12 +58,18 @@ class TaskApi(private val rpc: TaskRpc) {
 
     // Home conversations are accessed through the roster. Only these bot roles denote tasks.
     private fun JSONObject.isTaskSource(): Boolean {
-        if (string("source") != "bot") return true
-        val companion = optJSONObject("companion") ?: return false
-        if (companion.string("id") == null) return false
-        return when (companion.string("role")) {
-            "routine", "channel", "group" -> true
-            else -> false
+        val companion = optJSONObject("companion")
+        if (string("id") == null || (string("status") ?: "active") != "active" || !isNull("hiddenAt") ||
+            string("orcaRole") == "worker" || !isNull("orcaRemoteLead") ||
+            companion?.string("role") in setOf("home", "canonical")) return false
+        return when (string("source")) {
+            "review" -> false
+            "side-chat" -> opt("sideChatPromoted") == true
+            "bot" -> companion?.string("id") != null && when (companion.string("role")) {
+                "routine", "channel", "group" -> true
+                else -> false
+            }
+            else -> true
         }
     }
 
@@ -83,15 +88,27 @@ class TaskApi(private val rpc: TaskRpc) {
 
     suspend fun get(sessionId: String) = session(sessionId).task()
 
-    data class HistoryPage(val messages: List<Message>, val hasOlder: Boolean)
+    /** Unlike taskPage, a direct lookup can return private conversations and auxiliary sessions. */
+    internal suspend fun visibleTask(sessionId: String): Task? {
+        val row = session(sessionId)
+        if (!row.isTaskSource()) return null
+        if (row.string("source") == null || row.string("status") == null)
+            throw IOException("无法确认会话是否为可见任务")
+        return row.task()
+    }
+
+    data class HistoryPage(val messages: List<Message>, val before: String?) {
+        val hasOlder get() = before != null
+    }
 
     /** The database cursor is the row ID, not the client-provided message ID. */
     suspend fun history(sessionId: String, before: String? = null): HistoryPage =
         withContext(Dispatchers.Default) {
             var cursor = before
             var limit = PAGE_SIZE
-            var pages = 0
-            while (pages < 4) {
+            val seen = mutableSetOf<String>()
+            before?.let(seen::add)
+            while (seen.size < 5) {
                 val opts = JSONObject().put("limit", limit).put("before", cursor)
                 val rows = try {
                     rpc.invoke("local-db:messages:list", args(sessionId, opts)) as? JSONArray
@@ -106,17 +123,23 @@ class TaskApi(private val rpc: TaskRpc) {
                 val page = rows.objects().filter {
                     it.string("sessionId") == sessionId && it.string("id") != null
                 }.toList()
-                if (page.any { it.string("id") == cursor }) return@withContext HistoryPage(emptyList(), false)
-                val visible = page.asReversed().mapNotNull { it.message() }.distinctBy { it.id }
+                if (page.any { it.string("id") in seen }) return@withContext HistoryPage(emptyList(), null)
+                val visible = visibleMessages(page.asReversed())
                 val trimmed = page.firstOrNull()?.optJSONObject("agentMeta")
                     ?.optBoolean("remoteRowsTrimmed") == true
                 val more = trimmed || rows.length() >= limit
-                if (visible.isNotEmpty() || !more) return@withContext HistoryPage(visible, more)
-                cursor = page.lastOrNull()?.string("id") ?: break
-                pages++
+                // Cursor through raw database rows, including invisible tool results and metadata.
+                val next = page.lastOrNull()?.string("id")?.takeIf { more }
+                if (visible.isNotEmpty() || next == null) return@withContext HistoryPage(visible, next)
+                cursor = next
+                seen.add(next)
             }
-            HistoryPage(emptyList(), false)
+            // Yield between batches of hidden pages without declaring the conversation exhausted.
+            HistoryPage(emptyList(), cursor)
         }
+
+    suspend fun toolDetails(sessionId: String, call: ToolCall): ToolCall =
+        rpc.readToolDetails(sessionId, call)
 
     /** The desktop owns the session model, permission mode and resume key. Re-read them at
      * send time so switching an engine on another device does not revert it here. */
@@ -124,7 +147,9 @@ class TaskApi(private val rpc: TaskRpc) {
         sessionId: String,
         text: String,
         clientId: String = uuid(),
-        attachments: List<TaskAttachment> = emptyList()
+        attachments: List<TaskAttachment> = emptyList(),
+        plugin: ComposerPlugin? = null,
+        onQueue: ((QueueSnapshot) -> Unit)? = null
     ) {
         val files = attachments.toList()
         require((text.isNotBlank() || files.isNotEmpty()) && clientId.isNotBlank()) { "消息不能为空" }
@@ -134,7 +159,8 @@ class TaskApi(private val rpc: TaskRpc) {
             throw IOException("此任务已归档或删除，无法发送消息")
         }
         val now = System.currentTimeMillis()
-        val item = input(row, text.trim(), clientId, now)
+        val item = input(row, text.trim(), clientId, now, followUpKind(row))
+        if (plugin != null) item.put("text", rpc.pluginPrompt(text.trim(), row.task().workingDir, plugin))
         val opts = JSONObject().put("sendAtMs", now)
         if (row.has("clearedAt")) {
             if (row.isNull("clearedAt")) opts.put("expectedClearBoundaryMs", JSONObject.NULL)
@@ -146,6 +172,14 @@ class TaskApi(private val rpc: TaskRpc) {
         if (receipt.string("sessionId")?.let { it != sessionId } == true ||
             !receipt.optBoolean("accepted", true)
         ) throw IOException("电脑未确认接收消息，请刷新任务查看")
+        // Some hosts acknowledge the send without a projection. A missing projection
+        // must never turn a successful send into a retry.
+        if (onQueue != null && receipt.has("pendingQueue")) {
+            val snapshot = withContext(Dispatchers.Default) {
+                runCatching { TaskQueue.parse(sessionId, receipt) }.getOrNull()
+            }
+            if (snapshot != null) onQueue(snapshot)
+        }
     }
 
     suspend fun stop(sessionId: String) {
@@ -197,7 +231,8 @@ class TaskApi(private val rpc: TaskRpc) {
             title = created?.string("title") ?: prompt.take(48),
             updatedAt = created?.millis("updatedAt") ?: now,
             preview = prompt.take(300),
-            running = true
+            running = true,
+            startedAt = created?.millis("activeTurnStartedAt") ?: now
         )
     }
 
@@ -207,7 +242,44 @@ class TaskApi(private val rpc: TaskRpc) {
         else -> throw IOException("此引擎暂不支持，请在官方客户端操作")
     }
 
-    private fun input(row: JSONObject, text: String, clientId: String, now: Long): JSONObject {
+    private fun followUpKind(row: JSONObject): String {
+        val kind = row.string("agentKind")
+        if (kind != "acp") return engine(kind)
+        if (!row.isTaskSource() || row.string("orcaRole") == "worker" || !row.isNull("orcaRemoteLead")) {
+            throw IOException("请从原会话或协同任务向此成员发送消息")
+        }
+        val movesToPeer = listOf("agentSwitchIntent", "pluginEngineSwitchIntent").any { key ->
+            val intent = row.optJSONObject(key) ?: return@any false
+            intent.string("agentDeviceId") != null || intent.string("targetAgentDeviceId") != null
+        }
+        if (row.string("agentDeviceId") != null || row.string("remoteHostId") != null || movesToPeer) {
+            throw IOException("仅支持在当前电脑执行的插件任务，请在原执行电脑上继续")
+        }
+        if (!isPluginProvider(row.string("providerId"))) {
+            throw IOException("无法确认此任务的插件引擎，请在电脑端检查")
+        }
+        // Follow the mobile user-input protocol. The desktop resolves the actual ACP
+        // engine from this session's database row. The explicit ACP enqueue type is
+        // reserved for companion and Worker messages.
+        return "claude-code"
+    }
+
+    private fun isPluginProvider(provider: String?): Boolean {
+        if (provider == null || !provider.startsWith("acp-plugin:") ||
+            provider.any { it.isWhitespace() || it.isISOControl() }) return false
+        val route = provider.removePrefix("acp-plugin:")
+        val key = route.substringBefore('@')
+        val separator = key.lastIndexOf(':')
+        if (separator <= 0 || separator == key.lastIndex) return false
+        if ('@' !in route) return true
+        val host = route.substringAfter('@')
+        return host.length in 1..128 && '@' !in host && '~' !in key.substring(separator + 1)
+    }
+
+    private fun input(
+        row: JSONObject, text: String, clientId: String, now: Long,
+        queueKind: String = engine(row.string("agentKind"))
+    ): JSONObject {
         val dir = row.string("workingDir").orEmpty()
         val model = row.string("model") ?: throw IOException("该任务尚未设置模型")
         val effort = row.string("effort").orEmpty()
@@ -216,12 +288,13 @@ class TaskApi(private val rpc: TaskRpc) {
             row.string("fastMode") == "ultrafast"
         ) "ultrafast" else row.optBoolean("fastMode")
         val createOpts = JSONObject()
-            .put("agentKind", engine(row.string("agentKind")))
+            .put("agentKind", queueKind)
             .put("workingDir", dir).put("projectDir", row.string("projectDir"))
             .put("model", model).put("providerId", row.string("providerId"))
             .put("permissionMode", permission).put("effort", effort).put("fastMode", speed)
             .put("resumeSessionId", row.string("sdkSessionId"))
             .put("remoteHostId", row.string("remoteHostId"))
+        (row.opt("planModeEnabled") as? Boolean)?.let { createOpts.put("planMode", it) }
         val persisted = JSONObject().put("text", text).put("images", JSONArray()).put("files", JSONArray())
         val chat = JSONObject().put("clientId", clientId).put("role", "user")
             .put("content", text).put("isStreaming", false)

@@ -125,6 +125,9 @@ class AgentIdentity(context: Context, http: OkHttpClient, private val auth: Cind
     }
 }
 
+internal fun Throwable.enrollmentRevoked(): Boolean = this is RelayFailure &&
+    code in setOf("DEVICE_REVOKED", "DEVICE_REENROLLMENT_REQUIRES_APPROVAL")
+
 private class RelayFailure(val status: Int, val code: String) : IOException(when (code) {
     "DEVICE_REVOKED", "DEVICE_REENROLLMENT_REQUIRES_APPROVAL" ->
         "此手机的 AgentNet 授权已失效，请在电脑上检查设备授权"

@@ -1,0 +1,29 @@
+package dev.armyja.cindylite.tasks
+
+/** Bounded, process-local attachment previews. The list and disk caches never own these bytes. */
+internal class PreviewImages(private val maxBytes: Int = 16 * 1024 * 1024) {
+    private data class Key(val room: RecentHistory.Key, val id: String)
+    private val images = LinkedHashMap<Key, List<TaskAttachment>>(16, .75f, true)
+    private var size = 0
+
+    operator fun get(room: RecentHistory.Key, id: String) =
+        if (id.isBlank()) emptyList() else images[Key(room, id)].orEmpty()
+
+    fun put(room: RecentHistory.Key, id: String, files: List<TaskAttachment>) {
+        if (id.isBlank()) return
+        val key = Key(room, id)
+        size -= images.remove(key).orEmpty().sumOf { it.bytes.size }
+        val pictures = files.filter { it.mime.startsWith("image/") }
+        val bytes = pictures.sumOf { it.bytes.size }
+        if (bytes !in 1..maxBytes) return
+        size += bytes
+        images[key] = pictures
+        while (size > maxBytes || images.size > 48)
+            size -= images.remove(images.keys.first()).orEmpty().sumOf { it.bytes.size }
+    }
+
+    fun clear() {
+        images.clear()
+        size = 0
+    }
+}

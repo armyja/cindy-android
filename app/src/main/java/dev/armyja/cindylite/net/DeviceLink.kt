@@ -246,7 +246,13 @@ class DeviceLink(
         try {
             currentCoroutineContext().ensureActive()
             write(frame(kind).put("id", id).put("dst", peer).put("payload", body))
-            return deadline(25_000) { waiter.response.await() }
+            val timeout = when (body.optString("channel")) {
+                "maker:regenerate-title" -> 30_000L
+                "maker:session:enable-orca", "maker:worker:create" -> 120_000L
+                "maker:worker:dispatch-ui-assignment" -> 65_000L
+                else -> 25_000L
+            }
+            return deadline(timeout) { waiter.response.await() }
         } finally {
             pending.remove(id)
         }

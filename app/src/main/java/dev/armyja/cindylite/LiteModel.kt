@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import dev.armyja.cindylite.auth.CindyAuth
 import dev.armyja.cindylite.agentnet.AgentIdentity
 import dev.armyja.cindylite.agentnet.AgentAccount
+import dev.armyja.cindylite.agentnet.enrollmentRevoked
+import dev.armyja.cindylite.ui.preloadBuddyAvatars
 import dev.armyja.cindylite.net.*
 import dev.armyja.cindylite.tasks.*
 import kotlinx.coroutines.*
@@ -19,14 +21,16 @@ import java.util.concurrent.TimeUnit
 
 enum class Page { START, LOGIN, TASKS, CHAT, CREATE, ROOM }
 
-enum class Tab { PEOPLE, TASKS, INBOX, PROFILE }
+enum class Tab { PEOPLE, TASKS, PROFILE }
 
 class LiteModel(app: Application) : AndroidViewModel(app) {
     private val http = OkHttpClient.Builder()
         .followRedirects(false).retryOnConnectionFailure(false)
         .pingInterval(18, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
     private val auth = CindyAuth(app, http)
-    val conversations = Conversations(viewModelScope, dev.armyja.cindylite.im.ChatApi(http, auth))
+    val conversations = Conversations(viewModelScope, dev.armyja.cindylite.im.ChatApi(http, auth)) {
+        preloadBuddyAvatars(app, it)
+    }
     private val directory = Directory(http, auth::accessToken)
 
     private val identity = AgentIdentity(app, http, auth)
@@ -48,6 +52,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     fun switchProtocol(useAgentNet: Boolean) {
         if (encrypted == useAgentNet || sending) return
         tab = Tab.TASKS
+        forgetBoards()
         disconnect()
         computers = emptyList()
         phones = emptyList()
@@ -63,7 +68,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 loadBuddies()
                 conversations.refreshRoster()
             }
-            Tab.INBOX, Tab.TASKS -> when {
+            Tab.TASKS -> when {
                 allDevices -> Unit
                 connected -> refreshList(true)
                 computer == null -> chooseScope(null)
@@ -86,13 +91,19 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     var allDevices by mutableStateOf(false)
         private set
     private var collected by mutableStateOf(emptyList<BoardSnapshot>())
+    private val boardDisk = BoardDisk(app)
+    private val boardIo = Dispatchers.IO.limitedParallelism(1)
+    private var diskWrite: Job? = null
+    private var restoredBoards = false
     private var collectionJob: Job? = null
+    private var collectionInterrupted = false
     var collectionIssue by mutableStateOf<String?>(null)
         private set
     private var localRoster by mutableStateOf(emptyMap<Computer, List<Buddy>>())
     val buddyLists get() = if (allDevices) localRoster else computer?.let { mapOf(it to buddies) }.orEmpty()
-    val boards get() = if (allDevices) collected else
-        computer?.let { listOf(BoardSnapshot(it, tasks, attention, inboxError != null)) }.orEmpty()
+    val boards get() = if (allDevices) collected else computer?.let {
+        listOf(BoardSnapshot(it, tasks, attention, inboxError != null).withoutPrivateRooms(buddies))
+    }.orEmpty()
     val boardReady get() = if (allDevices) !loading || collected.isNotEmpty() else connected
     private data class Origin(
         val pc: Computer?, val task: Task?, val buddy: Boolean, val files: List<TaskAttachment>
@@ -117,6 +128,12 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     var attachments by mutableStateOf(emptyList<TaskAttachment>())
         private set
     private var modelApi: ModelOptions? = null
+    internal var sessionRpc by mutableStateOf<TaskRpc?>(null)
+        private set
+    internal var queueState by mutableStateOf<QueueState?>(null)
+        private set
+    internal var sendingInput by mutableStateOf<QueuedInput?>(null)
+        private set
     private var workspace: WorkspaceApi? = null
     private var rosterJob: Job? = null
     private var lookup: Job? = null
@@ -124,7 +141,11 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     var messages by mutableStateOf(emptyList<Message>())
     var live by mutableStateOf("")
     var draft by mutableStateOf("")
-    var hasOlder by mutableStateOf(false)
+    internal var historyCursor by mutableStateOf<String?>(null)
+        private set
+    val hasOlder get() = historyCursor != null
+    internal var historyBusy by mutableStateOf(false)
+        private set
     var loading by mutableStateOf(false)
     var sending by mutableStateOf(false)
     var connected by mutableStateOf(false)
@@ -132,8 +153,42 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     val notices = Channel<String>(8)
 
     private val recent = RecentHistory()
+    private val sentImages = PreviewImages()
+    internal fun sentPictures(client: String) = selected?.let { sentImages[keyFor(it.id), client] }.orEmpty()
+    private val previews = TaskPreviews()
+    private class Reading(var start: Long?, val tracker: TurnRateTracker = TurnRateTracker()) {
+        var speed by mutableStateOf<Double?>(null)
+        val segment = SegmentClock(android.os.SystemClock.elapsedRealtime())
+        var since by mutableLongStateOf(segment.since)
+    }
+    private val rates = mutableStateMapOf<RecentHistory.Key, Reading>()
+    private var activityRevision = 0L
+    internal fun lastRate(task: Task): Double? = rates[keyFor(task.id)]
+        ?.takeIf { it.start == task.startedAt && task.running }?.speed
+    internal fun observedStart(task: Task): Long? = rates[keyFor(task.id)]
+        ?.takeIf { it.start == task.startedAt && task.running }?.since
+
+    private fun observe(key: RecentHistory.Key, task: Task): Reading? {
+        if (!task.running) {
+            rates.remove(key)
+            return null
+        }
+        return rates[key]?.takeIf { it.start == task.startedAt } ?: Reading(task.startedAt).also {
+            if (rates.size >= 64) rates.remove(rates.keys.first())
+            rates[key] = it
+        }
+    }
+
+    private fun syncTurn(old: Task, next: Task) {
+        val key = keyFor(next.id)
+        val reading = rates[key]
+        if (reading != null && old.running && old.estimatedStart && reading.start == old.startedAt)
+            reading.start = next.startedAt
+        observe(key, next)
+    }
     private fun keyFor(id: String) = RecentHistory.Key(auth.accountId.orEmpty(), computer?.id.orEmpty(), id)
     private val drafts = mutableMapOf<RecentHistory.Key, String>()
+    private val plugins = mutableMapOf<RecentHistory.Key, ComposerPlugin>()
     private var loginJob: Job? = null
     private var devicesJob: Job? = null
     private var linkJob: Job? = null
@@ -144,6 +199,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private var subscription: Job? = null
     private var pendingRefresh: Job? = null
     private var sendingJob: Job? = null
+    private var editJob: Job? = null
+    private var titleRevision = 0L
     private var liveId: String? = null
     private var historyDue = false
     private var interactionPending = false
@@ -224,9 +281,13 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         if (signingOut) return
         signingOut = true
         conversations.clear()
-        dev.armyja.cindylite.ui.clearBuddyAvatarCache()
+        dev.armyja.cindylite.ui.clearBuddyAvatarCache(getApplication())
         recent.clear()
+        previews.clear()
+        rates.clear()
         drafts.clear()
+        plugins.clear()
+        forgetBoards()
         loginJob?.cancel()
         loginJob = null
         disconnect()
@@ -255,6 +316,156 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     var devicesIssue by mutableStateOf<String?>(null)
         private set
 
+    // This index outlives individual relay connections. A scope change must not discard it.
+    private fun forgetBoards() {
+        stopUsage()
+        usage = emptyList()
+        usageIssue = null
+        lastUsage = 0L
+        sentImages.clear()
+        collected = emptyList()
+        localRoster = emptyMap()
+        restoredBoards = false
+        collectionInterrupted = false
+        diskWrite?.cancel()
+        viewModelScope.launch(boardIo) { boardDisk.clear() }
+    }
+
+    private fun saveBoards() {
+        val owner = auth.accountId ?: return
+        val agentNet = encrypted
+        val boards = collected
+        diskWrite?.cancel()
+        diskWrite = viewModelScope.launch {
+            delay(180)
+            withContext(boardIo) { boardDisk.write(owner, agentNet, boards) }
+        }
+    }
+
+    private fun cacheCurrent() {
+        val pc = computer ?: return
+        if (allDevices || !connected || !pc.enabled || !pc.online) return
+        val authorized = computers.firstOrNull { it.id == pc.id && it.enabled && it.online } ?: return
+        val current = BoardSnapshot(authorized, tasks, attention, inboxError != null).withoutPrivateRooms(buddies)
+        collected = collected.filterNot { it.computer.id == pc.id } + current
+        if (buddies.isNotEmpty()) localRoster = localRoster.filterKeys { it.id != pc.id } + (pc to buddies)
+        saveBoards()
+    }
+
+    private fun restrictBoards(roster: List<Computer>) {
+        usage = usage.filter { result -> roster.any { it.id == result.computer.id && it.enabled && it.online } }
+        val allowed = mergeBoards(roster, collected)
+        if (allowed.size < collected.size) {
+            sentImages.clear()
+            recent.clear()
+            previews.clear()
+            collected = allowed
+            saveBoards()
+        } else collected = allowed
+        val people = localRoster.entries.associate { it.key.id to it.value }
+        localRoster = allowed.mapNotNull { board ->
+            people[board.computer.id]?.let { board.computer to it }
+        }.toMap()
+    }
+
+    private fun revokeBoard(id: String) {
+        computers = computers.map { if (it.id == id) it.copy(enabled = false) else it }
+        restrictBoards(computers)
+        if (computer?.id == id) {
+            disconnect(resetScope = false)
+            origins.clear()
+            verifyingLink = false
+            targetMessage = null
+            page = Page.TASKS
+            allDevices = true
+            collectionIssue = "电脑已断开或访问权限已变化，请刷新设备"
+        }
+    }
+
+    private fun checkEnrollment(error: Exception) {
+        if (!error.enrollmentRevoked()) return
+        forgetBoards()
+        recent.clear()
+        previews.clear()
+        rates.clear()
+        computers = emptyList()
+        phones = emptyList()
+        disconnect()
+        page = Page.TASKS
+        allDevices = true
+        collectionIssue = explain(error)
+    }
+
+    internal var usage by mutableStateOf(emptyList<UsageSnapshot>())
+        private set
+    internal var usageLoading by mutableStateOf(false)
+        private set
+    internal var usageIssue by mutableStateOf<String?>(null)
+        private set
+    private var usageJob: Job? = null
+    private var lastUsage = 0L
+
+    internal fun stopUsage() {
+        usageJob?.cancel()
+        usageJob = null
+        usageLoading = false
+    }
+
+    /** This view has its own scope. It must never switch the task's selected computer. */
+    internal fun refreshUsage(force: Boolean = false) {
+        val owner = auth.accountId ?: return
+        if (tab != Tab.PROFILE || usageJob?.isActive == true) return
+        if (!force && lastUsage != 0L && android.os.SystemClock.elapsedRealtime() - lastUsage < 60_000L &&
+            usage.isNotEmpty() && usageIssue == null && usage.none { it.error != null }) return
+        val protocol = encrypted
+        usageLoading = true
+        usageIssue = null
+        usageJob = viewModelScope.launch {
+            try {
+                val roster = if (protocol) identity.open().use { account -> account.peers.map { it.computer } }
+                    else directory.computers()
+                ensureActive()
+                if (owner != auth.accountId || encrypted != protocol) return@launch
+                val targets = roster.filter { it.online && it.enabled }.distinctBy { it.id }
+                val previous = usage.associateBy { it.computer.id }
+                val current = mutableListOf<UsageSnapshot>()
+                usage = targets.mapNotNull { previous[it.id] }
+                if (targets.isEmpty()) usageIssue = "暂无已授权且在线的电脑"
+                for ((index, pc) in targets.withIndex()) {
+                    val result = try {
+                        withTimeoutOrNull(12_000L) {
+                            val active = sessionRpc?.takeIf { connected && computer?.id == pc.id }
+                            if (active != null) UsageApi(active).load(pc)
+                            else withBoardLink(pc) { UsageApi(it).load(pc) }
+                        } ?: UsageSnapshot(pc, error = "电脑未及时响应")
+                    } catch (error: Exception) {
+                        ensureActive()
+                        if (error is LoginRequired || error.enrollmentRevoked()) throw error
+                        if (error is LinkError && error.code in revokedCodes) {
+                            revokeBoard(pc.id)
+                            UsageSnapshot(pc, error = "访问权限已变化")
+                        } else UsageSnapshot(pc, error = "暂时无法读取这台电脑的额度")
+                    }
+                    ensureActive()
+                    if (owner != auth.accountId || encrypted != protocol) return@launch
+                    current.add(result)
+                    usage = current + targets.drop(index + 1).mapNotNull { previous[it.id] }
+                }
+                lastUsage = android.os.SystemClock.elapsedRealtime()
+            } catch (e: LoginRequired) {
+                ensureActive()
+                logout()
+                loginError = e.message
+            } catch (e: Exception) {
+                ensureActive()
+                checkEnrollment(e)
+                usageIssue = "暂时无法更新套餐余量"
+            } finally {
+                if (isActive) usageLoading = false
+            }
+        }
+    }
+
     fun refreshComputers() {
         devicesJob?.cancel()
         devicesLoading = true
@@ -265,63 +476,96 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     phones = account.phones
                     account.peers.map { it.computer }
                 } else directory.computers()
+                ensureActive()
+                restrictBoards(computers)
+                computer?.let { pc ->
+                    if (computers.none { it.id == pc.id && it.enabled && it.online }) revokeBoard(pc.id)
+                }
             } catch (e: LoginRequired) {
                 logout()
                 loginError = e.message
             } catch (e: Exception) {
                 ensureActive()
+                checkEnrollment(e)
                 devicesIssue = explain(e)
             } finally { if (isActive) devicesLoading = false }
         }
     }
 
     fun chooseScope(pc: Computer?) {
-        val destination = if (tab == Tab.INBOX) Tab.INBOX else Tab.TASKS
         if (pc != null) {
             choose(pc)
-            tab = destination
+            tab = Tab.TASKS
             return
         }
         if (allDevices && page == Page.TASKS) return
         devicesJob?.cancel()
         disconnect()
         allDevices = true
-        tab = destination
+        tab = Tab.TASKS
         page = Page.TASKS
         collectAll()
     }
 
     private fun collectAll() {
-        if (collectionJob?.isActive == true) return
+        if (collectionJob?.isActive == true || sending) return
+        collectionInterrupted = false
         loading = true
         collectionIssue = null
         collectionJob = viewModelScope.launch {
             try {
+                val owner = auth.accountId
+                val protocol = encrypted
+                val archive = if (owner != null && !restoredBoards) async(boardIo) {
+                    boardDisk.read(owner, protocol)
+                } else null
                 val roster = if (encrypted) identity.open().use { account ->
                     phones = account.phones
                     account.peers.map { it.computer }
                 } else directory.computers()
+                val disk = archive?.await().orEmpty()
+                ensureActive()
+                if (owner != auth.accountId || protocol != encrypted) return@launch
                 computers = roster
-                val locals = mutableMapOf<Computer, List<Buddy>>()
-                var results = emptyList<BoardSnapshot>()
-                var failures = emptyList<Computer>()
-                val firstLoad = collected.isEmpty()
-                collectBoards(roster, read = { pc ->
-                    readBoard(pc) { list -> locals[pc] = list }
-                }) { snapshots, failed ->
-                    results = snapshots
-                    failures = failed
-                    if (firstLoad) {
-                        collected = snapshots
-                        localRoster = locals.toMap()
+                restoredBoards = true
+                if (disk.isNotEmpty()) {
+                    collected = mergeBoards(roster, disk, collected)
+                    for (board in collected) for (task in board.tasks) {
+                        previews.resolve(RecentHistory.Key(owner.orEmpty(), board.computer.id, task.id), task)
                     }
                 }
+                restrictBoards(roster)
+                val revoked = mutableSetOf<String>()
+                var failures = emptyList<Computer>()
+                collectBoards(roster, read = { pc ->
+                    try {
+                        readBoard(pc, publish = { rows ->
+                            val old = collected.firstOrNull { it.computer.id == pc.id }
+                            val previous = old?.tasks.orEmpty().associateBy { it.id }
+                            val snapshot = BoardSnapshot(pc, rows.map { it.withCachedBuddy(previous[it.id]) },
+                                old?.attention.orEmpty(), old?.inboxUnavailable ?: true).withoutPrivateRooms(localRoster[pc].orEmpty())
+                            collected = mergeBoards(computers, collected, listOf(snapshot))
+                        }) { list ->
+                            localRoster = localRoster + (pc to list)
+                            preloadBuddyAvatars(getApplication(), list.map { it.avatar })
+                        }
+                    } catch (e: LinkError) {
+                        if (e.code in revokedCodes) {
+                            revoked += pc.id
+                            revokeBoard(pc.id)
+                        }
+                        throw e
+                    } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        checkEnrollment(e)
+                        throw e
+                    }
+                }) { snapshots, failed ->
+                    failures = failed
+                    collected = mergeBoards(computers, collected, snapshots.filterNot { it.computer.id in revoked })
+                }
                 ensureActive()
-                // A refresh replaces the visible result once. Retain unavailable rows only
-                // for a still-authorized computer and label the snapshot as incomplete.
-                val failedIds = failures.map { it.id }.toSet()
-                collected = results + collected.filter { it.computer.id in failedIds }
-                localRoster = localRoster.filterKeys { it.id in failedIds } + locals
+                if (collected.any { board -> failures.none { it.id == board.computer.id } }) saveBoards()
                 val missing = failures.map { it.name }
                 inboxError = if (collected.any { it.inboxUnavailable }) "部分电脑的待处理状态无法读取" else null
                 collectionIssue = when {
@@ -334,14 +578,14 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 loginError = e.message
             } catch (e: Exception) {
                 ensureActive()
+                checkEnrollment(e)
                 collectionIssue = explain(e)
             } finally { if (isActive) loading = false }
         }
     }
 
-    // Snapshot reads never enqueue input or subscribe. One relay at a time keeps the
-    // device identity unique on servers which replace an existing handset connection.
-    private suspend fun readBoard(pc: Computer, roster: (List<Buddy>) -> Unit): BoardSnapshot {
+    // Open just one transient relay for a board read or an explicit row action.
+    private suspend fun <T> withBoardLink(pc: Computer, block: suspend (TaskRpc) -> T): T {
         val link = DeviceLink(http, auth.deviceId, pc.id, "${Build.MODEL} · Cindy Lite")
         var agent: AgentAccount? = null
         try {
@@ -353,19 +597,75 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 val access = auth.accessToken() ?: throw LoginRequired()
                 identity.legacySigner().use { link.connect(access, it) }
             }
-            val remote = WorkspaceApi(link)
-            val sessions = TaskApi(link).list()
-            var pending: List<Attention>? = null
-            var people = emptyList<Buddy>()
-            coroutineScope {
-                launch { optional { pending = remote.pending() } }
-                launch { optional { people = remote.buddies(); roster(people) } }
-            }
-            val attributed = remote.attribute(sessions, people)
-            return BoardSnapshot(pc, attributed, pending.orEmpty(), pending == null)
+            currentCoroutineContext().ensureActive()
+            return block(link)
         } finally {
             link.close()
             agent?.close()
+        }
+    }
+
+    private suspend fun readBoard(pc: Computer, publish: (List<Task>) -> Unit, roster: (List<Buddy>) -> Unit): BoardSnapshot =
+        withBoardLink(pc) { link ->
+            val remote = WorkspaceApi(link)
+            val sessions = TaskApi(link).list().map {
+                val key = RecentHistory.Key(auth.accountId.orEmpty(), pc.id, it.id)
+                observe(key, it)
+                previews.resolve(key, it)
+            }
+            currentCoroutineContext().ensureActive()
+            publish(sessions)
+            var pending: TaskAlerts? = null
+            var people = emptyList<Buddy>()
+            coroutineScope {
+                launch { optionalBoardRead { pending = remote.taskAlerts(sessions, localRoster[pc].orEmpty()) } }
+                launch { optionalBoardRead { people = remote.buddies(); roster(people) } }
+            }
+            val alerts = pending
+            val attributed = remote.attribute(sessions + alerts?.extraTasks.orEmpty(), people)
+            BoardSnapshot(pc, attributed, alerts?.items.orEmpty(), alerts?.incomplete != false)
+                .withoutPrivateRooms(people)
+        }
+
+    fun changeTask(computer: Computer, task: Task, action: TaskAction) {
+        if (page != Page.TASKS || sending) return
+        val source = boards.singleOrNull { it.computer.id == computer.id } ?: return
+        val item = source.tasks.singleOrNull { it.id == task.id } ?: return
+        if (!computer.online || !computer.enabled || item != task) {
+            notices.trySend("任务或设备状态已变化，请刷新后再操作")
+            return
+        }
+        val multiple = allDevices
+        val service = sessionRpc
+        if (!multiple && (!connected || service == null)) {
+            notices.trySend("请等待电脑重新连接")
+            return
+        }
+        perform {
+            if (multiple) collectionJob?.cancelAndJoin() else listJob?.cancelAndJoin()
+            loading = false
+            val changed = if (multiple) withBoardLink(computer) { it.changeTask(item, action) }
+                else checkNotNull(service).changeTask(item, action)
+            currentCoroutineContext().ensureActive()
+            fun List<Task>.merge() = map {
+                if (it.id == changed.id) it.copy(pinnedAt = changed.pinnedAt, inboxHandledAt = changed.inboxHandledAt)
+                else it
+            }
+            if (multiple && allDevices) {
+                collected = collected.map {
+                    if (it.computer.id == computer.id) it.copy(tasks = it.tasks.merge()) else it
+                }
+                saveBoards()
+            } else if (this.computer?.id == computer.id && !allDevices) {
+                tasks = tasks.merge()
+                cacheCurrent()
+            }
+            notices.trySend(when (action) {
+                TaskAction.PIN -> "已置顶"
+                TaskAction.UNPIN -> "已取消置顶"
+                TaskAction.COMPLETE -> "已标记完成"
+                TaskAction.REOPEN -> "已撤销完成"
+            })
         }
     }
 
@@ -381,6 +681,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val alert = board.attention.firstOrNull { it.taskId == id }
         val partner = if (tab == Tab.PEOPLE) localRoster[pc]?.firstOrNull { it.sessionId == id } else null
         if (item == null && alert == null && partner == null) return
+        collectionInterrupted = collectionJob?.isActive == true
         collectionJob?.cancel()
         devicesJob?.cancel()
         computer = pc
@@ -415,6 +716,11 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         if (item != computer || allDevices) disconnect()
         tab = Tab.TASKS
         computer = item
+        collected.firstOrNull { it.computer.id == item.id }?.let { cached ->
+            tasks = cached.tasks
+            attention = cached.attention
+            buddies = localRoster.entries.firstOrNull { it.key.id == item.id }?.value.orEmpty()
+        }
         page = Page.TASKS
         loading = true
         startLink()
@@ -425,9 +731,12 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         conversations.foreground(active)
         backgroundJob?.cancel()
         if (!active) {
+            // Release the desktop's edit lock before a background link can be closed.
+            editJob?.cancel()
             backgroundJob = viewModelScope.launch {
                 delay(15_000)
                 if (!foreground && allDevices && page != Page.CHAT) {
+                    if (collectionJob?.isActive == true) collectionInterrupted = true
                     collectionJob?.cancel()
                     loading = false
                 }
@@ -437,7 +746,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         } else if (restoreOpen && computer != null) startLink()
-        else if (allDevices && collected.isEmpty() && page == Page.TASKS) collectAll()
+        else if (allDevices && (collectionInterrupted || collected.isEmpty()) && page == Page.TASKS) collectAll()
     }
 
     private fun startLink() {
@@ -471,6 +780,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     api = remote
                     workspace = WorkspaceApi(link)
                     modelApi = ModelOptions(link)
+                    sessionRpc = link
                     if (tab == Tab.PEOPLE && !allDevices && page != Page.CHAT) loadBuddies()
                     coroutineScope {
                         launch { listen(link) }
@@ -482,7 +792,12 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                             while (isActive) {
                                 delay(if (selected?.running == true) 5_000 else 25_000)
                                 if (page == Page.TASKS) refreshList(true)
-                                if (page == Page.CHAT && !verifyingLink) refreshHistory(quiet = true)
+                                if (page == Page.CHAT && !verifyingLink) {
+                                    refreshHistory(quiet = true)
+                                    if (selected?.running == true || !queueState?.snapshot?.entries.isNullOrEmpty()) {
+                                        queueState?.refresh()
+                                    }
+                                }
                             }
                         }
                         link.monitor()
@@ -499,7 +814,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         force = true
                     }
                     issue = explain(e)
-                    if (e is LinkError && e.code in listOf("ACCESS_REVOKED","REMOTE_DISABLED","VERSION_MISMATCH")) break
+                    checkEnrollment(e)
+                    if (e is LinkError && e.code in revokedCodes) revokeBoard(target.id)
+                    if (e is LinkError && (e.code in revokedCodes || e.code == "VERSION_MISMATCH")) break
                 } finally {
                     link.close()
                     agent?.close()
@@ -507,6 +824,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         api = null
                         workspace = null
                         modelApi = null
+                        sessionRpc = null
                         connected = false
                         cancelReads()
                     }
@@ -533,9 +851,40 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             var buffer: StringBuilder? = null
             for (change in batch) {
                 if (page == Page.CHAT && change.sessionId == selected?.id) {
-                    change.running?.let {
-                        selected = selected?.copy(running = it)
-                        if (!it) terminal = true
+                    val current = selected ?: continue
+                    if (change.hostTurn != null) {
+                        val reading = rates[keyFor(current.id)]
+                        if (reading != null) {
+                            if (!reading.segment.accept(change.hostTurn, android.os.SystemClock.elapsedRealtime())) continue
+                            if (reading.since != reading.segment.since) {
+                                reading.since = reading.segment.since
+                                reading.tracker.reset()
+                                reading.speed = null
+                            }
+                        }
+                    }
+                    change.running?.let { running ->
+                        val task = selected ?: return@let
+                        activityRevision++
+                        val next = task.copy(running = running, startedAt = when {
+                            !running -> null
+                            change.startedAt != null -> change.startedAt
+                            task.running && task.startedAt != null -> task.startedAt
+                            else -> System.currentTimeMillis()
+                        }, estimatedStart = running && change.startedAt == null &&
+                            (!task.running || task.startedAt == null || task.estimatedStart))
+                        syncTurn(task, next)
+                        if (running && !task.running) {
+                            rates[keyFor(task.id)]?.segment?.accept(change.hostTurn, android.os.SystemClock.elapsedRealtime())
+                        }
+                        selected = next
+                        if (!running) terminal = true
+                    }
+                    if (change.tokenRate != null || change.generation != null || change.generationReliable != null) {
+                        selected?.takeIf { it.running }?.let { task ->
+                            val reading = observe(keyFor(task.id), task) ?: return@let
+                            reading.speed = reading.tracker.update(change)
+                        }
                     }
                     change.text?.let { text ->
                         val stream = buffer ?: StringBuilder(live).also { buffer = it }
@@ -547,7 +896,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 } else if (page == Page.TASKS) {
                     change.running?.let { running ->
                         if (tasks.any { it.id == change.sessionId && it.running != running }) {
-                            tasks = tasks.map { if (it.id == change.sessionId) it.copy(running = running) else it }
+                            tasks = tasks.map { if (it.id == change.sessionId) it.copy(running = running,
+                                estimatedStart = running && change.startedAt == null,
+                                startedAt = if (running) change.startedAt ?: System.currentTimeMillis() else null) else it }
                         }
                     }
                     refresh = refresh || change.refresh
@@ -566,6 +917,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private fun pushChanges(push: Push): List<TaskChange> {
         val data = push.data as? org.json.JSONObject
         if (data != null && selected?.id == data.optString("sessionId")) {
+            if (push.channel == "maker:input:projection") queueState?.pushed(data)
             if (push.channel == "maker:interaction-dismissed") interactionPending = false
             if (!interactionPending && (push.channel == "maker:interaction-request" ||
                     data.optString("phase") == "needs-interaction")) {
@@ -580,13 +932,20 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         try { block() } catch (_: Exception) { currentCoroutineContext().ensureActive() }
     }
 
+    private suspend fun optionalBoardRead(block: suspend () -> Unit) {
+        try { block() } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (e is LoginRequired || e is LinkError && e.code in revokedCodes) throw e
+        }
+    }
+
     fun refresh() {
         when {
             page == Page.TASKS && allDevices -> collectAll()
             page == Page.TASKS && tab == Tab.PEOPLE && connected -> loadBuddies()
             !connected -> startLink()
             page == Page.CHAT && verifyingLink -> enterChat()
-            page == Page.CHAT -> refreshHistory()
+            page == Page.CHAT -> { queueState?.refresh(); refreshHistory() }
             else -> refreshList()
         }
     }
@@ -599,41 +958,57 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         listJob = viewModelScope.launch {
             try {
                 val list = remote.list()
-                tasks = list
+                ensureActive()
+                if (api !== remote) return@launch
+                val previous = tasks.associateBy { it.id }
+                val fresh = list.map {
+                    if (it.id != selected?.id) observe(keyFor(it.id), it)
+                    previews.resolve(keyFor(it.id), it)
+                }
+                tasks = fresh.map { it.withCachedBuddy(previous[it.id]) }
+                cacheCurrent()
                 val space = workspace
                 if (space != null) {
                     enrichment?.cancel()
                     enrichment = viewModelScope.launch {
                         optional {
-                            val peers = buddies.ifEmpty { space.buddies().also { buddies = it } }
-                            val before = tasks
-                            val updated = space.attribute(before, peers)
+                            val peers = space.buddies()
+                            ensureActive()
+                            if (workspace !== space) return@optional
+                            buddies = peers
+                            preloadBuddyAvatars(getApplication(), peers.map { it.avatar })
+                            val updated = space.attribute(fresh, peers)
                             ensureActive()
                             if (workspace === space) {
                                 val names = updated.associateBy { it.id }
                                 tasks = tasks.map { task ->
                                     val ref = names[task.id]
-                                    if (ref?.buddyId == null) task else task.copy(buddyId = ref.buddyId,
+                                    if (ref == null) task else task.copy(buddyId = ref.buddyId,
                                         buddyName = ref.buddyName, avatar = ref.avatar)
                                 }
+                                cacheCurrent()
                             }
                         }
                     }
                     try {
-                        attention = space.pending()
-                        inboxError = null
-                        val waiting = attention.filter { it.kind == "needs-interaction" }.map { it.taskId }.toSet()
-                        if (waiting.isNotEmpty()) tasks = tasks.map {
-                            if (it.id in waiting) it.copy(needsInput = true) else it
-                        }
+                        val alerts = space.taskAlerts(fresh, buddies)
+                        ensureActive()
+                        if (workspace !== space) return@launch
+                        attention = alerts.items
+                        inboxError = if (alerts.incomplete) "部分任务的待处理状态无法读取" else null
+                        tasks = (tasks + alerts.extraTasks).distinctBy { it.id }
                     } catch (e: Exception) {
                         ensureActive()
+                        if (e is LoginRequired || e is LinkError && e.code in revokedCodes) throw e
+                        attention = emptyList()
                         inboxError = explain(e)
                     }
                 }
+                cacheCurrent()
                 if (page == Page.TASKS) issue = null
             } catch (e: Exception) {
                 ensureActive()
+                if (e is LinkError && e.code in revokedCodes) computer?.let { revokeBoard(it.id) }
                 if (page == Page.TASKS) issue = explain(e)
             } finally {
                 if (isActive && page == Page.TASKS) loading = false
@@ -647,7 +1022,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         buddyLoading = true
         buddyError = null
         rosterJob = viewModelScope.launch {
-            try { buddies = space.buddies() }
+            try {
+                buddies = space.buddies()
+                preloadBuddyAvatars(getApplication(), buddies.map { it.avatar })
+            }
             catch (e: Exception) { ensureActive(); buddyError = explain(e) }
             finally { if (isActive) buddyLoading = false }
         }
@@ -666,18 +1044,20 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun open(task: Task) {
+        clearQueue()
         readingBuddy = tab == Tab.PEOPLE
         selected = task
         attachments = emptyList()
         historyDue = false
         interactionPending = false
         val key = keyFor(task.id)
+        observe(key, task)
         val snapshot = recent.get(key)
         messages = snapshot?.rows.orEmpty()
         live = ""
         liveId = null
         draft = drafts[key].orEmpty()
-        hasOlder = snapshot?.cursor != null
+        historyCursor = snapshot?.cursor
         issue = null
         page = Page.CHAT
         enterChat()
@@ -705,7 +1085,28 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             return
         }
         subscription?.cancel()
-        subscription = viewModelScope.launch { optional { remote.subscribe(id) } }
+        subscription = viewModelScope.launch {
+            for (attempt in 0..2) {
+                if (api !== remote || selected?.id != id) break
+                try {
+                    remote.subscribe(id)
+                    break
+                } catch (e: Exception) {
+                    ensureActive()
+                    if (e is LoginRequired || e is LinkError && e.code in revokedCodes || attempt == 2) break
+                    delay(500L shl attempt)
+                }
+            }
+        }
+        if (!readingBuddy) sessionRpc?.let { rpc ->
+            clearQueue()
+            queueState = QueueState(viewModelScope, id, TaskQueue(rpc)) { snapshot ->
+                // The queue temporarily hides the local echo. Keep it through dispatch until
+                // the history page confirms persistence, unless the host withdrew it.
+                if (snapshot.withdrawn.isNotEmpty())
+                    messages = messages.filterNot { it.id.startsWith("pending/") && it.clientId in snapshot.withdrawn }
+            }.also { it.refresh() }
+        }
         refreshHistory()
     }
 
@@ -717,7 +1118,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             return
         }
         historyDue = false
-        val before = if (older) messages.firstOrNull()?.id else null
+        val before = if (older) historyCursor ?: return else null
+        historyBusy = true
         if (!quiet) loading = true
         historyJob = viewModelScope.launch {
             try {
@@ -727,15 +1129,14 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 if (selected?.id != id) return@launch
                 if (older) {
                     val combined = (rows + messages).distinctBy { it.id }
-                    hasOlder = history.hasOlder && combined.size > messages.size
+                    historyCursor = history.before?.takeIf { it != before && (rows.isEmpty() || combined.size > messages.size) }
                     messages = combined
                 } else {
-                    if (messages.none { !it.id.startsWith("pending/") }) hasOlder = history.hasOlder
                     val first = rows.firstOrNull()?.id
                     val overlap = messages.indexOfFirst { it.id == first }
-                    if (overlap < 0) hasOlder = history.hasOlder
+                    if (overlap <= 0) historyCursor = history.before
                     val optimistic = messages.filter { old -> old.id.startsWith("pending/") &&
-                        rows.none { it.clientId == old.clientId || (it.role == "user" && it.text == old.text &&
+                        rows.none { it.clientId == old.clientId || (it.clientId.isEmpty() && it.role == "user" && it.text == old.text &&
                             kotlin.math.abs(it.createdAt - old.createdAt) < 60_000) } }
                     messages = (messages.take(overlap.coerceAtLeast(0)).filterNot { it.id.startsWith("pending/") } +
                         rows + optimistic).distinctBy { it.id }
@@ -745,10 +1146,18 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         liveId = null
                     }
                     optional {
-                        val current = remote.get(id)
+                        val revision = activityRevision
+                        val titleAtRead = titleRevision
+                        val received = remote.get(id)
                         if (selected?.id == id) {
-                            selected = current
-                            if (!current.running && !historyDue && rows.any {
+                            val latest = checkNotNull(selected)
+                            val current = if (titleAtRead == titleRevision) received else received.copy(title = latest.title)
+                            val resolved = if (revision == activityRevision) current else current.copy(
+                                running = latest.running, startedAt = latest.startedAt,
+                                estimatedStart = latest.estimatedStart, needsInput = latest.needsInput)
+                            syncTurn(latest, resolved)
+                            selected = previews.resolve(keyFor(id), resolved.withCachedBuddy(latest), rows)
+                            if (!resolved.running && !historyDue && rows.any {
                                     it.role == "assistant" && (it.id == liveId || it.clientId == liveId ||
                                         live.isNotBlank() && it.text.startsWith(live))
                                 }) {
@@ -758,18 +1167,21 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
-                recent.put(keyFor(id), messages, if (hasOlder) messages.firstOrNull()?.id else null)
+                recent.put(keyFor(id), messages, historyCursor)
                 issue = null
             } catch (e: Exception) {
                 ensureActive()
-                if (e is LinkError && e.code in listOf("ACCESS_REVOKED", "REMOTE_DISABLED")) {
+                if (e is LinkError && e.code in revokedCodes) {
+                    computer?.let { revokeBoard(it.id) }
                     recent.clear()
+                    previews.clear()
                     messages = emptyList()
                 }
                 issue = explain(e)
             } finally {
                 if (isActive) {
                     loading = false
+                    historyBusy = false
                     historyJob = null
                     if (historyDue && selected?.id == id) refreshHistory(quiet = true)
                 }
@@ -791,24 +1203,138 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         if (!sending) attachments = attachments - file
     }
 
+    fun usePlugin(task: Task, plugin: ComposerPlugin, roster: List<ComposerPlugin>) {
+        if (selected?.id != task.id || sending || !connected || readingBuddy || verifyingLink) return
+        plugins[keyFor(task.id)] = plugin
+        draft = plugin.insert(draft, roster)
+    }
+
+    fun editDraft(text: String) {
+        draft = text
+        val key = selected?.let { keyFor(it.id) } ?: return
+        if (plugins[key]?.matches(text) == false) plugins.remove(key)
+    }
+
     suspend fun models(): List<ModelOption> {
         val current = selected ?: return emptyList()
         return modelApi?.list(current).orEmpty()
     }
 
+    suspend fun toolDetails(call: ToolCall): ToolCall {
+        val service = api ?: throw IOException("电脑未连接")
+        val id = selected?.id ?: throw IOException("任务已关闭")
+        if (verifyingLink || messages.none { it.tool == call }) throw IOException("记录已更新")
+        val detail = service.toolDetails(id, call)
+        if (api !== service || selected?.id != id) throw IOException("连接已切换")
+        return detail
+    }
+
     fun selectModel(choice: ModelOption, effort: String) {
         val current = selected ?: return
         val service = modelApi ?: return
-        if (current.running || sending || readingBuddy) return
+        if (!connected || verifyingLink || sending || readingBuddy) return
         perform {
-            historyJob?.cancel()
-            loading = false
-            val updated = service.select(current, choice, effort)
-            if (selected?.id == updated.id) {
-                selected = updated
-                tasks = tasks.map { if (it.id == updated.id) updated else it }
+            val result = service.select(current, choice, effort)
+            val latest = selected
+            if (modelApi === service && latest?.id == current.id) {
+                if (!result.deferred) {
+                    val updated = latest.copy(agent = result.task.agent, model = result.task.model,
+                        providerId = result.task.providerId, effort = result.task.effort)
+                    selected = updated
+                    tasks = tasks.map { if (it.id == updated.id) updated else it }
+                }
+                notices.trySend(if (result.deferred) "电脑已接收设置，将在本轮结束后或下次发送时尝试应用"
+                    else "电脑已保存模型设置")
+                refreshHistory(quiet = true)
             }
         }
+    }
+
+    internal fun titleSaved(rpc: TaskRpc, id: String, title: String) {
+        val pc = computer ?: return
+        if (sessionRpc !== rpc || selected?.id != id || readingBuddy) return
+        titleRevision++
+        selected = selected?.copy(title = title)
+        fun List<Task>.renamed() = map { if (it.id == id) it.copy(title = title) else it }
+        tasks = tasks.renamed()
+        collected = collected.map { if (it.computer.id == pc.id) it.copy(tasks = it.tasks.renamed()) else it }
+        saveBoards()
+    }
+
+    private fun clearQueue() {
+        editJob?.cancel()
+        queueState?.close()
+        queueState = null
+    }
+
+    private fun queueAction(item: QueuedInput? = null, action: suspend (QueueState) -> Unit) {
+        val state = queueState ?: return
+        if (!connected || readingBuddy || verifyingLink || sending || selected?.id != state.sessionId) return
+        if (item != null && state.snapshot?.entries?.contains(item) != true) {
+            state.refresh()
+            notices.trySend("队列已更新，请重新选择")
+            return
+        }
+        perform {
+            try {
+                action(state)
+            } finally {
+                if (queueState === state) {
+                    state.refresh()
+                    refreshHistory(quiet = true)
+                }
+            }
+        }
+    }
+
+    internal fun steer(item: QueuedInput) = queueAction(item) { state ->
+        if ((state.snapshot?.running ?: selected?.running) != true || !item.canSteer) return@queueAction
+        state.api.steer(state.sessionId, item)
+    }
+
+    internal suspend fun editQueued(item: QueuedInput, replacement: suspend () -> String?) {
+        val state = queueState
+        if (state == null || !connected || readingBuddy || verifyingLink || sending || editJob?.isActive == true ||
+            state.sessionId != selected?.id || state.snapshot?.entries?.contains(item) != true) {
+            throw IOException("排队消息已变化")
+        }
+        val job = currentCoroutineContext().job
+        editJob = job
+        try {
+            val text = state.api.edit(state.sessionId, item) {
+                withContext(Dispatchers.Main.immediate) {
+                    val next = replacement()
+                    if (queueState !== state || !connected || !foreground || selected?.id != state.sessionId)
+                        throw IOException("连接已变化")
+                    next
+                }
+            }
+            if (text != null && queueState === state) {
+                messages = messages.map { message ->
+                    if (message.id == "pending/" + item.clientId) message.copy(text = text) else message
+                }
+            }
+        } finally {
+            if (editJob === job) editJob = null
+            if (queueState === state) state.refresh()
+        }
+    }
+
+    internal fun cancelQueued(item: QueuedInput) = queueAction(item) { state ->
+        if (!item.canCancel) return@queueAction
+        val at = state.epoch
+        val result = state.api.cancel(state.sessionId, item)
+        if (queueState === state) {
+            state.apply(result.snapshot, at)
+            if (result.text.isNotBlank()) {
+                draft = listOf(draft, result.text).filter { it.isNotBlank() }.joinToString("\n")
+                notices.trySend("已取消发送，文字已放回草稿")
+            } else notices.trySend("已取消发送")
+        }
+    }
+
+    internal fun resumeQueue() = queueAction { state ->
+        if (state.snapshot?.paused == true) state.api.resume(state.sessionId)
     }
 
     fun send() {
@@ -821,24 +1347,42 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val client = UUID.randomUUID().toString()
         val display = (files.map { "［附件 · ${it.name}］" } + text).joinToString("\n").trim()
         val optimistic = Message("pending/$client", "user", display, System.currentTimeMillis(), client)
+        if (files.isNotEmpty()) sentImages.put(keyFor(item.id), client, files)
+        if (item.running || !queueState?.snapshot?.entries.isNullOrEmpty()) {
+            sendingInput = QueuedInput(item.id, client, display, "正在发送", files.isNotEmpty(), false, false)
+        }
         messages = messages + optimistic
         draft = ""
-        drafts.remove(keyFor(item.id))
+        val key = keyFor(item.id)
+        drafts.remove(key)
+        val plugin = plugins[key]
         perform {
             try {
-                remote.send(item.id, text, client, files)
+                val queue = queueState
+                val at = queue?.epoch
+                remote.send(item.id, text, client, files, plugin) { snapshot ->
+                    if (queue != null && at != null) queue.apply(snapshot, at)
+                }
+                plugins.remove(key)
                 attachments = emptyList()
-                if (item.running) notices.trySend("已提交到电脑。排队中的消息可在官方客户端管理。")
-                if (selected?.id == item.id) {
-                    selected = selected?.copy(running = true)
+                if (selected?.id == item.id && api === remote) {
+                    queue?.refresh()
+                    if (queue?.snapshot?.entries?.none { it.clientId == client } != false) {
+                        selected = selected?.let { it.copy(running = true,
+                            estimatedStart = it.startedAt == null || it.estimatedStart,
+                            startedAt = it.startedAt ?: System.currentTimeMillis()) }?.also { observe(key, it) }
+                    }
                     refreshHistory(quiet = true)
                 }
             } catch (e: Exception) {
+                sentImages.put(key, client, emptyList())
                 if (selected?.id == item.id) {
                     messages = messages.filterNot { it.id == optimistic.id }
                     draft = listOf(text, draft).filter { it.isNotBlank() }.joinToString("\n")
                 } else if (computer != null) drafts[keyFor(item.id)] = text
                 throw e
+            } finally {
+                if (sendingInput?.clientId == client) sendingInput = null
             }
         }
     }
@@ -850,7 +1394,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         perform {
             remote.stop(id)
             if (selected?.id == id) {
-                selected = selected?.copy(running = false)
+                selected = selected?.copy(running = false, startedAt = null)
+                rates.remove(keyFor(id))
+                queueState?.refresh()
                 refreshHistory(quiet = true)
             }
             notices.trySend("已请求停止任务")
@@ -914,6 +1460,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun depart(destination: Computer?) {
+        clearQueue()
         selected?.let { old ->
             if (draft.isBlank()) drafts.remove(keyFor(old.id)) else drafts[keyFor(old.id)] = draft
             api?.let { remote -> viewModelScope.launch { optional { remote.unsubscribe(old.id) } } }
@@ -921,6 +1468,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         collectionJob?.cancel()
         subscription?.cancel()
         historyJob?.cancel()
+        historyBusy = false
         resolveJob?.cancel()
         pendingRefresh?.cancel()
         historyDue = false
@@ -960,14 +1508,20 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 page = Page.TASKS
             }
             Page.CREATE, Page.CHAT -> {
+                clearQueue()
                 subscription?.cancel()
                 historyJob?.cancel()
+                historyBusy = false
                 selected?.let { item ->
                     if (draft.isNotBlank()) drafts[keyFor(item.id)] = draft else drafts.remove(keyFor(item.id))
                     api?.let { remote -> viewModelScope.launch { optional { remote.unsubscribe(item.id) } } }
                 }
                 attachments = emptyList()
-                val selectedAtExit = selected
+                val selectedAtExit = selected?.let { previews.resolve(keyFor(it.id), it, messages, live) }
+                if (selectedAtExit != null && !readingBuddy && !allDevices) {
+                    tasks = tasks.map { if (it.id == selectedAtExit.id) selectedAtExit else it }
+                    cacheCurrent()
+                }
                 selected = null
                 live = ""
                 messages = emptyList()
@@ -981,7 +1535,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         if (board.computer.id != source) board else board.copy(
                             tasks = board.tasks.map { if (it.id == updated.id) updated else it })
                     }
+                    if (updated != null && !readingBuddy) saveBoards()
                     disconnect(resetScope = false)
+                    if (collectionInterrupted) collectAll()
                 } else if (connected) { issue = null; refreshList(quiet = true) }
             }
             Page.TASKS -> tab = Tab.TASKS
@@ -990,6 +1546,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun cancelReads() {
+        clearQueue()
         resolveJob?.cancel()
         enrichment?.cancel()
         lookup?.cancel()
@@ -998,6 +1555,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         subscription?.cancel()
         listJob?.cancel()
         historyJob?.cancel()
+        historyBusy = false
         historyDue = false
         pendingRefresh?.cancel()
     }
@@ -1009,15 +1567,14 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             verifyingLink = false
             targetMessage = null
             allDevices = false
-            collected = emptyList()
             collectionIssue = null
-            localRoster = emptyMap()
         }
         restoreOpen = false
         computer = null
         linkJob?.cancel()
         cancelReads()
         sendingJob?.cancel()
+        sendingInput = null
         api = null
         connected = false
         issue = null
@@ -1025,6 +1582,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         sending = false
         selected = null
         modelApi = null
+        sessionRpc = null
         attachments = emptyList()
         workspace = null
         attention = emptyList()
@@ -1040,6 +1598,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         liveId = null
     }
 }
+
+private val revokedCodes = setOf("ACCESS_REVOKED", "DEVICE_REVOKED", "REMOTE_DISABLED")
 
 internal fun explain(e: Exception) = when (e) {
     is java.net.UnknownHostException, is java.net.ConnectException -> "无法连接国际版服务，请检查网络"

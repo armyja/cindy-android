@@ -25,6 +25,27 @@ class BoardSnapshotTest {
 
     private fun board(pc: Computer) = BoardSnapshot(pc, listOf(task), emptyList())
 
+    @Test fun cachedScopesShareSnapshotsWithoutCrossingComputerBoundaries() {
+        val original = listOf(board(a), board(b))
+        val single = board(b).copy(tasks = listOf(task.copy(title = "仅更新第二台")))
+        val merged = mergeBoards(listOf(a, b, c), original, listOf(single))
+        assertSame(original[0], merged[0])
+        assertSame(single, merged[1])
+        assertEquals("测试", merged[0].tasks.single().title)
+        assertEquals("仅更新第二台", merged[1].tasks.single().title)
+        val empty = single.copy(tasks = emptyList())
+        assertEquals(listOf(original[0], empty), mergeBoards(listOf(a, b), merged, listOf(empty)))
+    }
+
+    @Test fun restoredSnapshotsRequireCurrentAuthorizationAndFreshComputerInfo() {
+        val archive = listOf(a, b, c).map { board(it.copy(online = false, enabled = false)) }
+        val renamed = a.copy(name = "新名称")
+        assertEquals(listOf(board(renamed)), mergeBoards(listOf(renamed, b.copy(enabled = false),
+            c.copy(online = false)), archive))
+        assertTrue(mergeBoards(listOf(b.copy(platform = "android")), archive).isEmpty())
+        assertTrue(mergeBoards(emptyList(), archive).isEmpty())
+    }
+
     @Test fun oneSerialReadPerEligibleComputerWithSeparateTaskNamespaces() = runTest {
         val changes = mutableListOf<List<BoardSnapshot>>()
         val reads = mutableListOf<String>()
@@ -47,13 +68,16 @@ class BoardSnapshotTest {
         assertEquals(listOf(1, 0), changes.last().map { it.pendingCount() })
     }
 
-    @Test fun pendingCountIncludesUnloadedSessionsAndDeduplicatesByTaskOnEachComputer() {
-        val snapshot = BoardSnapshot(a, listOf(task.copy(needsInput = true), task.copy(id = "done")),
+    @Test fun pendingCountRequiresARealTaskAndDeduplicatesWithinEachComputer() {
+        val input = task.copy(needsInput = true)
+        val snapshot = BoardSnapshot(a, listOf(input, input, task.copy(id = "done"), task.copy(id = "info")),
             listOf(waiting, waiting.copy(kind = "error"), Attention("missing", "出错", "error"),
-                Attention("done", "完成", "completed")))
-        assertEquals(2, snapshot.pendingCount())
-        assertEquals(4, listOf(snapshot, snapshot.copy(computer = b)).sumOf { it.pendingCount() })
+                Attention("done", "完成", "completed"), Attention("info", "提示", "notice")))
+        assertEquals(1, snapshot.pendingCount())
+        assertEquals(2, listOf(snapshot, snapshot.copy(computer = b)).sumOf { it.pendingCount() })
+        assertEquals(0, snapshot.copy(tasks = emptyList()).pendingCount())
         assertEquals(1, snapshot.copy(inboxUnavailable = true, attention = emptyList()).pendingCount())
+        assertEquals(2, snapshot.copy(tasks = listOf(input, task.copy(id = "missing"))).pendingCount())
     }
 
     @Test fun partialResultSurvivesReadFailureAndMismatchedDevice() = runTest {

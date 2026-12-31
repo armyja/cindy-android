@@ -25,6 +25,7 @@ fun ConversationScreen(vm: LiteModel) {
         ChatScreen(task, state.messages, "", state.draft, state.ready, state.sending,
             state.loading, state.hasOlder, { state.draft = it }, vm::back, { state.refresh() },
             { state.refresh(older = true) }, state::send, {}, source.orEmpty(),
-            group = if (room.group != null) state else null, readOnly = room.readOnly, readOnlyHint = "话题群 · 请在官方客户端发起或回复话题")
+            historyCursor = state.cursor, historyBusy = state.historyBusy, failed = state.error != null,
+            group = state, readOnly = room.readOnly, readOnlyHint = "话题群 · 请在官方客户端发起或回复话题")
     }
 }

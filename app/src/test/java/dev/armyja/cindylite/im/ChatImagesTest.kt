@@ -2,6 +2,7 @@ package dev.armyja.cindylite.im
 
 import dev.armyja.cindylite.tasks.TaskAttachment
 import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -27,6 +28,13 @@ class ChatImagesTest {
     private var location = "https://store.example.invalid/item?sig=not-real"
     private var putStatus = 200
     private var switchOwner = false
+    private val signed = "https://oss.cindy.app/fixture/image?signature=fixture-only"
+    private fun metadata() = JSONObject().put("name", png.name).put("type", png.mime)
+        .put("size", png.bytes.size.toString()).put("url", signed)
+    private var download = metadata()
+    private var file = png.bytes
+    private var downloadStatus = 200
+    private var contentType = png.mime
 
     private fun Request.bodyBytes(): ByteArray = Buffer().apply { body!!.writeTo(this) }.readByteArray()
     private fun Request.json() = JSONObject(bodyBytes().decodeToString())
@@ -41,6 +49,7 @@ class ChatImagesTest {
         when (request.url.pathSegments.last()) {
             "me" -> request.reply(200, JSONObject().put("actor", JSONObject().put("id", human).put("kind", "human")))
             "media" -> request.reply(200, JSONObject().put("id", media).put("uploadUrl", location))
+            media -> request.reply(200, download)
             "complete" -> request.reply(204, "")
             "messages" -> request.reply(201, request.json().put("id", UUID.randomUUID().toString())
                 .put("seq", "5").put("authorId", human).put("createdAt", "2026-03-01T04:00:00Z")
@@ -53,12 +62,17 @@ class ChatImagesTest {
         val request = chain.request()
         seen.add(request)
         if (switchOwner) account = "other"
-        request.reply(putStatus, "")
+        if (request.method == "GET") {
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(downloadStatus).message("fixture").body(file.toResponseBody(contentType.toMediaType()))
+                .build()
+        } else request.reply(putStatus, "")
     }.build()
 
     @Test fun transferIsIsolatedAndMessageUsesSealedId() = runBlocking {
         val line = api.sendImageVia(room, png, "图片说明", storage)
         assertTrue(line.mine)
+        assertEquals(listOf(media), line.imageIds)
         assertTrue(line.text.contains("图片说明"))
         assertEquals(listOf("GET", "POST", "PUT", "POST", "POST"), seen.map { it.method })
         val requests = seen.toList()
@@ -77,6 +91,72 @@ class ChatImagesTest {
         val message = requests[4].json()
         assertFalse(message.toString().contains("not-real"))
         assertEquals(media, message.getJSONArray("content").getJSONObject(1).getString("mediaId"))
+    }
+
+    @Test fun readsMetadataFromTheRoomAndDownloadsWithoutChatCredentials() = runBlocking {
+        val image = api.readImageVia(room, media, storage)
+        assertEquals(png.name, image.name)
+        assertEquals(png.mime, image.mime)
+        assertArrayEquals(png.bytes, image.bytes)
+        assertEquals(listOf("GET", "GET"), seen.map { it.method })
+        val request = seen.first()
+        assertEquals("https://chat.cindy.app/v1/conversations/$room/media/$media", request.url.toString())
+        assertEquals("Bearer test-token", request.header("Authorization"))
+        val objectRequest = seen.last()
+        assertEquals(signed, objectRequest.url.toString())
+        for (header in listOf("Authorization", "Cookie", "X-Chat-Actor", "X-Chat-Join-Control")) {
+            assertNull(objectRequest.header(header))
+        }
+        assertFalse(storage.followRedirects)
+        assertFalse(storage.followSslRedirects)
+        download = metadata().put("size", png.bytes.size).put("conversationId", room).put("id", media)
+        contentType = "application/octet-stream"
+        assertArrayEquals(png.bytes, api.readImageVia(room, media, storage).bytes)
+    }
+
+    @Test fun metadataIsBoundToTheRequestedRoomAndAValidatedDownloadTarget() = runBlocking {
+        assertTrue(runCatching { api.readImageVia("../$room", media, storage) }.isFailure)
+        assertTrue(runCatching { api.readImageVia(room, "https://oss.cindy.app/", storage) }.isFailure)
+        assertTrue(seen.isEmpty())
+        for (value in listOf(
+            metadata().put("url", "https://oss.cindy.app.example.invalid/photo"),
+            metadata().put("url", "https://oss.cindy.app:8080/photo"),
+            metadata().put("url", "http://oss.cindy.app/photo"),
+            metadata().put("url", "https://other.invalid@oss.cindy.app/photo"),
+            metadata().put("url", "https://127.0.0.1/photo"),
+            metadata().put("name", "../photo.png"),
+            metadata().put("type", "image/svg+xml"),
+            metadata().put("type", "application/pdf"),
+            metadata().put("size", 1.25),
+            metadata().put("size", 0),
+            metadata().put("size", TaskAttachment.MAX_BYTES + 1),
+            metadata().put("id", UUID.randomUUID().toString()),
+            metadata().put("conversationId", UUID.randomUUID().toString())
+        )) {
+            download = value
+            assertTrue(runCatching { api.readImageVia(room, media, storage) }.isFailure)
+        }
+        assertTrue(seen.all { it.url.host == "chat.cindy.app" })
+    }
+
+    @Test fun noPartialRedirectedSpoofedOrPreviousAccountBytesAreReturned() = runBlocking {
+        for (bytes in listOf(png.bytes + byteArrayOf(1), png.bytes.dropLast(1).toByteArray(),
+            ByteArray(png.bytes.size))) {
+            file = bytes
+            assertTrue(runCatching { api.readImageVia(room, media, storage) }.isFailure)
+        }
+        file = png.bytes
+        contentType = "text/html"
+        assertTrue(runCatching { api.readImageVia(room, media, storage) }.isFailure)
+        contentType = png.mime
+        downloadStatus = 307
+        val failure = runCatching { api.readImageVia(room, media, storage) }.exceptionOrNull()
+        assertTrue(failure is IOException)
+        assertFalse(failure?.message.orEmpty().contains("fixture-only"))
+        downloadStatus = 200
+        switchOwner = true
+        val stale = runCatching { api.readImageVia(room, media, storage) }.exceptionOrNull() as ChatError
+        assertEquals("OWNER_CHANGED", stale.code)
     }
 
     @Test fun rejectsUnsafeDestinationOrInvalidImage() = runBlocking {

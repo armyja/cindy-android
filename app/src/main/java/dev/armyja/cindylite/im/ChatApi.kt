@@ -145,7 +145,7 @@ class ChatApi internal constructor(
             val self = identity(owner).id
             val path = "/conversations/$roomId/messages?limit=100" + (before?.let { "&before=$it" } ?: "")
             val page = request(owner, path) as? JSONArray ?: invalidResponse()
-            page.chatPage(self, before).also { checkOwner(owner) }
+            page.chatPage(self, before, roomId).also { checkOwner(owner) }
         }
     }
 
@@ -164,7 +164,7 @@ class ChatApi internal constructor(
             .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", text)))
             .put("mentions", JSONArray(mentions.distinct()))
         val receipt = request(owner, "/conversations/$roomId/messages", body) as? JSONObject
-        return receipt?.chatLine(self)?.takeIf { it.mine } ?: throw ChatError(0, "MESSAGE_UNCONFIRMED")
+        return receipt?.chatLine(self, roomId)?.takeIf { it.mine } ?: throw ChatError(0, "MESSAGE_UNCONFIRMED")
     }
 
     internal suspend fun request(owner: String, path: String, body: JSONObject? = null, actorId: String? = null): Any {

@@ -56,6 +56,41 @@ class TaskApiTest {
         assertEquals(listOf("A", "B", "B"), tasks.map { it.buddyId })
     }
 
+    @Test fun directAlertLookupsAndPagesExcludeAuxiliarySessionsAndKeepPromotedTasks() = runBlocking {
+        val rows = JSONArray("""[
+            {"id":"ordinary","source":"desktop","status":"active","hiddenAt":null},
+            {"id":"hidden","source":"desktop","status":"active","hiddenAt":"2026-01-08T10:01:23Z"},
+            {"id":"review","source":"review","status":"active"},
+            {"id":"side","source":"side-chat","status":"active"},
+            {"id":"promoted","source":"side-chat","sideChatPromoted":true,"status":"active"},
+            {"id":"worker","source":"desktop","status":"active","orcaRole":"worker"},
+            {"id":"remote","source":"desktop","status":"active","orcaRemoteLead":{"leadSessionId":"lead"}},
+            {"id":"private","source":"desktop","status":"active","companion":{"id":"bot","role":"home"}},
+            {"id":"old","source":"desktop","status":"archived"},
+            {"id":"room","source":"bot","status":"active","companion":{"id":"bot","role":"thread"}},
+            {"id":"assigned","source":"bot","status":"active","companion":{"id":"bot","role":"channel"}}
+        ]""")
+        val api = TaskApi { channel, args ->
+            when (channel) {
+                "local-db:sessions:list" -> JSONObject().put("sessions", rows)
+                "local-db:sessions:get" -> rows.objects().single { it.string("id") == args.getString(0) }
+                else -> error("Unexpected request")
+            }
+        }
+        val expected = listOf("ordinary", "promoted", "assigned")
+        assertEquals(expected, api.list().map { it.id })
+        val ids = rows.objects().map { it.getString("id") }.toList()
+        assertEquals(expected, ids.mapNotNull { api.visibleTask(it)?.id })
+    }
+
+    @Test fun directAlertLookupRequiresIdentitySourceAndActiveStatus() = runBlocking {
+        for (raw in listOf("""{"id":"other","status":"active","source":"desktop"}""",
+            """{"id":"t","status":"active"}""", """{"id":"t","source":"desktop"}""")) {
+            val api = TaskApi { _, _ -> JSONObject(raw) }
+            assertTrue(runCatching { api.visibleTask("t") }.exceptionOrNull() is IOException)
+        }
+    }
+
     @Test fun taskAttributionUsesExplicitIdsAndKeepsMatchingMetadataTogether() {
         val row = JSONObject("""{
           "id":"task",
@@ -114,6 +149,38 @@ class TaskApiTest {
         assertTrue(api.history("s").hasOlder)
     }
 
+    @Test fun pagesContinueFromTheOldestDatabaseRowAndStopAtRepeatedCursors() = runBlocking {
+        val api = TaskApi { _, _ ->
+            JSONArray("""[
+                {"sessionId":"s","id":"visible","role":"user","content":"Hi","agentMeta":{"remoteRowsTrimmed":true}},
+                {"sessionId":"s","id":"hidden","role":"tool_result","content":"internal"}
+            ]""")
+        }
+        val page = api.history("s")
+        assertEquals("visible", page.messages.single().id)
+        assertEquals("hidden", page.before)
+        assertFalse(api.history("s", page.before).hasOlder)
+    }
+
+    @Test fun aRunOfInternalPagesYieldsAndCanContinueToOlderVisibleMessages() = runBlocking {
+        var calls = 0
+        val api = TaskApi { _, args ->
+            val cursor = args.getJSONObject(1).optString("before")
+            if (calls != 0) assertEquals("row-$calls", cursor)
+            calls++
+            if (calls <= 7) JSONArray().put(JSONObject().put("sessionId", "s")
+                .put("id", "row-$calls").put("role", "tool_result")
+                .put("agentMeta", JSONObject().put("remoteRowsTrimmed", true)))
+            else JSONArray("""[{"sessionId":"s","id":"old","role":"user","content":"Hello"}]""")
+        }
+        val first = api.history("s")
+        assertTrue(first.hasOlder)
+        assertTrue(first.messages.isEmpty())
+        val second = api.history("s", first.before)
+        assertEquals("old", second.messages.single().id)
+        assertFalse(second.hasOlder)
+    }
+
     @Test fun payloadTooLargeOnlyRetriesBoundedReads() = runBlocking {
         val limits = mutableListOf<Int>()
         val api = TaskApi { _, args ->
@@ -165,6 +232,83 @@ class TaskApiTest {
             }
         }
         api.send("s", "  hello ", "c1")
+    }
+
+    @Test fun existingLocalPluginTasksResumeViaTheMobileUserQueue() = runBlocking {
+        for ((provider, model) in listOf(
+            "acp-plugin:antigravity:agy" to "default",
+            "acp-plugin:gemini:cli~account" to "gemini-model",
+            "acp-plugin:example:engine@byok-team" to "custom-model"
+        )) {
+            val calls = mutableListOf<String>()
+            val api = TaskApi { channel, args ->
+                calls.add(channel)
+                assertEquals("s", args.getString(0))
+                when (channel) {
+                    "local-db:sessions:get" -> JSONObject("""{"id":"s","status":"active",
+                        "agentKind":"acp","providerId":"$provider","model":"$model","effort":"high",
+                        "workingDir":"/project","projectDir":"/root","permissionMode":"ask",
+                        "sdkSessionId":"plugin-session","planModeEnabled":true,"clearedAt":1234,
+                        "remoteHostId":null,"agentDeviceId":null}""")
+                    "maker:input:enqueue" -> {
+                        val item = args.getJSONObject(1)
+                        val opts = item.getJSONObject("createOpts")
+                        assertEquals("claude-code", opts.getString("agentKind"))
+                        assertEquals(provider, opts.getString("providerId"))
+                        assertEquals("plugin-session", opts.getString("resumeSessionId"))
+                        assertEquals("/project", opts.getString("workingDir"))
+                        assertEquals("/root", opts.getString("projectDir"))
+                        assertTrue(opts.getBoolean("planMode"))
+                        assertFalse(opts.has("agentDeviceId"))
+                        assertFalse(opts.has("remoteHostId"))
+                        for (record in listOf(item, opts)) {
+                            assertEquals(model, record.getString("model"))
+                            assertEquals("high", record.getString("effort"))
+                            assertEquals("ask", record.getString("permissionMode"))
+                        }
+                        assertEquals("next", item.getString("text"))
+                        assertEquals("c2", item.getString("clientId"))
+                        assertEquals(1234L, args.getJSONObject(2).getLong("expectedClearBoundaryMs"))
+                        JSONObject("""{"sessionId":"s","accepted":true}""")
+                    }
+                    else -> error("Unexpected RPC $channel")
+                }
+            }
+            api.send("s", "next", "c2")
+            assertEquals(listOf("local-db:sessions:get", "maker:input:enqueue"), calls)
+        }
+    }
+
+    @Test fun rejectsInvalidOrNonlocalPluginRoutesBeforeSending() {
+        fun local() = JSONObject("""{"id":"s","status":"active","agentKind":"acp",
+            "providerId":"acp-plugin:gemini:cli","model":"default"}""")
+        val invalid = listOf("other", "acp-plugin:gemini", "acp-plugin::cli", "acp-plugin:p:",
+            "acp-plugin:p:h@", "acp-plugin:p:h@one@two", "acp-plugin:p:h~account@host",
+            "acp-plugin:p:h@bad host", "acp-plugin:p:h@" + "x".repeat(129))
+        val rows = invalid.map { local().put("providerId", it) } + listOf(
+            local().put("providerId", JSONObject.NULL),
+            local().put("agentDeviceId", "another-computer"),
+            local().put("remoteHostId", "ssh-host"),
+            local().put("agentSwitchIntent", JSONObject().put("targetAgentDeviceId", "peer")),
+            local().put("pluginEngineSwitchIntent", JSONObject().put("agentDeviceId", "peer")),
+            local().put("orcaRole", "worker"),
+            local().put("source", "bot").put("companion", JSONObject().put("id", "b").put("role", "canonical"))
+        )
+        for (row in rows) {
+            val api = TaskApi { channel, _ ->
+                assertEquals("local-db:sessions:get", channel)
+                row
+            }
+            assertThrows(IOException::class.java) { runBlocking { api.send("s", "next") } }
+        }
+    }
+
+    @Test fun pluginFollowUpDoesNotEnablePluginTaskCreation() {
+        val api = TaskApi { channel, _ -> error("Unexpected RPC $channel") }
+        val template = Task("old", "old", null, "acp", "default", 0, false, "",
+            providerId = "acp-plugin:gemini:cli")
+        assertThrows(IOException::class.java) { runBlocking { api.create("first", agent = "acp") } }
+        assertThrows(IOException::class.java) { runBlocking { api.create("first", template = template) } }
     }
 
     @Test fun unrelatedAndArchivedSessionsCannotAcceptMessages() {

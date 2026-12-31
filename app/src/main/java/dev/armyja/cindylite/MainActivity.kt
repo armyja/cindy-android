@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
                         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-                            if (vm.computer != null && vm.issue != null && vm.page != Page.ROOM && (vm.page != Page.TASKS || vm.tab in listOf(Tab.TASKS, Tab.INBOX))) {
+                            if (vm.computer != null && vm.issue != null && vm.page != Page.ROOM && (vm.page != Page.TASKS || vm.tab == Tab.TASKS)) {
                                 Issue(vm.issue.orEmpty(), vm::refresh)
                             }
                             CompositionLocalProvider(LocalTaskJump provides vm::jump) {
@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
                                     Page.CHAT -> vm.selected?.let { task ->
                                         PageArrival(forward = true) {
                                             ChatScreen(task, vm.messages, vm.live, vm.draft, vm.connected && !vm.verifyingLink, vm.sending,
-                                                vm.loading, vm.hasOlder, { vm.draft = it }, vm::back, vm::refresh,
+                                                vm.loading, vm.hasOlder, vm::editDraft, vm::back, vm::refresh,
                                                 { vm.refreshHistory(older = true) }, vm::send, vm::stop,
                                                 vm.computer?.name.orEmpty(), readOnly = vm.readingBuddy, taskController = vm)
                                         }

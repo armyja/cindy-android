@@ -1,0 +1,196 @@
+package dev.armyja.cindylite.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
+import android.os.PersistableBundle
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.armyja.cindylite.LiteModel
+import dev.armyja.cindylite.tasks.ToolCall
+import dev.armyja.cindylite.tasks.ToolKind
+import dev.armyja.cindylite.tasks.label
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+@Composable
+internal fun ToolEntry(call: ToolCall, active: Boolean, open: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val failed = call.result?.failed == true
+    val running = active && call.result == null
+    val label = remember(call.name, call.input) { call.label() }
+    val tint = when {
+        failed -> colors.error
+        running -> colors.primary
+        else -> colors.onSurfaceVariant
+    }
+    val icon = when (label.kind) {
+        ToolKind.COMMAND -> Icons.Rounded.Terminal
+        ToolKind.READ -> Icons.Rounded.Description
+        ToolKind.EDIT -> Icons.Rounded.Edit
+        ToolKind.DIRECTORY -> Icons.Rounded.FolderOpen
+        ToolKind.SEARCH -> Icons.Rounded.Search
+        ToolKind.WEB -> Icons.Rounded.Language
+        ToolKind.PLAN -> Icons.Rounded.Checklist
+        ToolKind.TEAM -> Icons.Rounded.Groups
+        ToolKind.WAIT -> Icons.Rounded.Schedule
+        ToolKind.PLUGIN -> Icons.Rounded.Extension
+        ToolKind.OTHER -> Icons.Rounded.Build
+    }
+    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "查看工具详情", onClick = open)
+        .heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(icon, null, Modifier.size(16.dp), tint = tint)
+        Text(label.title(running), Modifier.weight(1f), fontSize = 13.sp, color = tint,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (failed) Text("执行出错", style = MaterialTheme.typography.labelSmall, color = tint)
+        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "查看工具详情", Modifier.size(17.dp), tint = tint)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ToolDetailSheet(call: ToolCall, vm: LiteModel?, connected: Boolean, close: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var attempt by remember { mutableIntStateOf(0) }
+    var detail by remember(call) { mutableStateOf(call) }
+    var reading by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(call, attempt, connected) {
+        failed = false
+        reading = false
+        if (vm == null || !connected) return@LaunchedEffect
+        if (call.inputPartial || call.input == null || call.result?.partial != false || call.result.text == null) {
+            reading = true
+            try {
+                detail = vm.toolDetails(call)
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                failed = true
+            } finally {
+                reading = false
+            }
+        }
+    }
+    val output = detail.result
+    val inputLines = formatted(detail.input)
+    val outputLines = formatted(output?.text)
+    ModalBottomSheet(onDismissRequest = close, containerColor = colors.surface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Terminal, "工具详情", tint = colors.primary)
+            Spacer(Modifier.width(10.dp))
+            Text(call.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (vm != null && connected && !reading && (failed || output == null))
+                IconButton({ attempt++ }) { Icon(Icons.Rounded.Refresh, "重新读取详情") }
+            IconButton(close) { Icon(Icons.Rounded.Close, "关闭工具详情") }
+        }
+        if (reading || failed) Text(if (failed) "未能补全详情，可重试" else "正在读取工具详情…",
+            Modifier.padding(horizontal = 18.dp), style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant)
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp)) {
+            section("请求参数", detail.input, inputLines, detail.inputPartial, "未提供参数")
+            section("执行结果", output?.text, outputLines, output?.partial == true,
+                if (output == null) "暂无返回结果" else "没有文本输出", output?.failed == true)
+        }
+    }
+}
+
+private fun LazyListScope.section(
+    title: String, raw: String?, lines: List<String>, partial: Boolean, empty: String, failed: Boolean = false
+) {
+    item {
+        val colors = MaterialTheme.colorScheme
+        val ctx = LocalContext.current
+        Row(Modifier.fillMaxWidth().heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+            if (failed) Text("  执行出错", color = colors.error, fontSize = 12.sp)
+            if (partial) Text("  仅部分内容", color = colors.onSurfaceVariant, fontSize = 12.sp)
+            Spacer(Modifier.weight(1f))
+            if (!raw.isNullOrEmpty()) IconButton({
+                val ok = runCatching {
+                    val clip = ClipData.newPlainText(title, raw)
+                    clip.description.extras = PersistableBundle().apply {
+                        putBoolean("android.content.extra.IS_SENSITIVE", true)
+                    }
+                    checkNotNull(ctx.getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
+                }.isSuccess
+                if (!ok || Build.VERSION.SDK_INT < 33) Toast.makeText(ctx,
+                    if (ok) "已复制" else "复制失败", Toast.LENGTH_SHORT).show()
+            }, Modifier.size(40.dp)) {
+                Icon(Icons.Rounded.ContentCopy, "复制$title", Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+            }
+        }
+    }
+    if (lines.isEmpty()) item {
+        Text(empty, Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall)
+    }
+    items(lines.size) { index ->
+        val top = if (index == 0) 12.dp else 0.dp
+        val bottom = if (index == lines.lastIndex) 12.dp else 0.dp
+        Text(lines[index], Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh,
+            RoundedCornerShape(top, top, bottom, bottom)).padding(horizontal = 12.dp)
+            .padding(top = top, bottom = bottom), fontFamily = FontFamily.Monospace, fontSize = 13.sp,
+            lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+// Treat all output as untrusted plain text. Bound measurement even for a single huge line.
+@Composable
+private fun formatted(raw: String?): List<String> = key(raw) {
+    val lines by produceState(emptyList<String>()) {
+        if (raw.isNullOrEmpty()) return@produceState
+        value = withContext(Dispatchers.Default) {
+            val json = raw.trim()
+            val text = if (json.length <= 32768 && json.count { it == '[' || it == '{' } < 128) {
+                try {
+                    when {
+                        json.startsWith('{') && json.endsWith('}') -> JSONObject(json).toString(2)
+                        json.startsWith('[') && json.endsWith(']') -> JSONArray(json).toString(2)
+                        else -> raw
+                    }
+                } catch (_: Exception) { raw }
+            } else raw
+            buildList {
+                var start = 0
+                while (start < text.length) {
+                    var end = minOf(start + 1400, text.length)
+                    if (end < text.length) {
+                        val newline = text.lastIndexOf('\n', end)
+                        if (newline > start + 500) end = newline
+                        if (text[end].isLowSurrogate()) end--
+                    }
+                    add(text.substring(start, end))
+                    start = if (text.getOrNull(end) == '\n') end + 1 else end
+                }
+            }
+        }
+    }
+    lines
+}

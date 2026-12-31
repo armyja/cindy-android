@@ -15,13 +15,47 @@ data class BoardSnapshot(
     val inboxUnavailable: Boolean = false
 )
 
-/** Session IDs are local to one computer. The inbox may extend beyond the loaded task page. */
-fun BoardSnapshot.pendingCount(): Int = buildSet<String> {
-    for (item in attention) if (item.kind != "completed") add(item.taskId)
-    for (task in tasks) if (task.needsInput) add(task.id)
-}.size
+internal fun BoardSnapshot.withoutPrivateRooms(buddies: List<Buddy>): BoardSnapshot {
+    val rooms = buddies.mapNotNullTo(hashSetOf()) { it.sessionId }
+    if (rooms.isEmpty()) return this
+    return copy(tasks = tasks.filterNot { it.id in rooms }, attention = attention.filterNot { it.taskId in rooms })
+}
+
+internal fun Task.requiresAttention(alert: Attention?): Boolean =
+    needsInput || alert?.kind == "needs-interaction" || alert?.kind == "error"
+
+/** Unmatched notifications never create task rows or a badge on their own. */
+fun BoardSnapshot.pendingCount(): Int {
+    val alerts = attention.associateBy { it.taskId }
+    return tasks.distinctBy { it.id }.count { it.requiresAttention(alerts[it.id]) }
+}
 
 private val mobilePlatforms = setOf("android", "ios", "ipados", "iphone", "ipad", "harmony", "harmonyos")
+
+private fun List<Computer>.availableDesktops() = filter {
+    it.online && it.enabled && it.id.isNotBlank() && it.platform.trim().lowercase() !in mobilePlatforms
+}.distinctBy { it.id }
+
+/** Every computer owns its own snapshot. A successful empty read replaces a nonempty
+ * cache; a slow or unreachable host leaves other computers' rows undisturbed. */
+internal fun mergeBoards(
+    roster: List<Computer>,
+    cached: List<BoardSnapshot>,
+    fresh: List<BoardSnapshot> = emptyList()
+): List<BoardSnapshot> {
+    val byId = (cached + fresh).associateBy { it.computer.id }
+    return roster.availableDesktops().mapNotNull { pc ->
+        byId[pc.id]?.let { if (it.computer == pc) it else it.copy(computer = pc) }
+    }
+}
+
+/** Interim presentation only. Resolve ownership again using the untouched server rows. */
+internal fun Task.withCachedBuddy(previous: Task?): Task {
+    if (previous?.buddyId == null || id != previous.id || clearedAt != previous.clearedAt ||
+        buddyId != null && buddyId != previous.buddyId) return this
+    return copy(buddyId = previous.buddyId, buddyName = buddyName ?: previous.buddyName,
+        avatar = avatar ?: previous.avatar)
+}
 
 /** Open one desktop at a time, publishing a stable copy after each read finishes. */
 internal suspend fun collectBoards(
@@ -31,9 +65,7 @@ internal suspend fun collectBoards(
 ) {
     val context = currentCoroutineContext()
     context.ensureActive()
-    val desktops = computers.filter {
-        it.online && it.enabled && it.id.isNotBlank() && it.platform.trim().lowercase() !in mobilePlatforms
-    }.distinctBy { it.id }
+    val desktops = computers.availableDesktops()
     val boards = mutableListOf<BoardSnapshot>()
     val failed = mutableListOf<Computer>()
     if (desktops.isEmpty()) update(emptyList(), emptyList())
