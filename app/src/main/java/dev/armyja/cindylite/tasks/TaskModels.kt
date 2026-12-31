@@ -31,7 +31,8 @@ data class Task(
     val startedAt: Long? = null,
     val estimatedStart: Boolean = false,
     val contextTokens: Long? = null,
-    val contextWindow: Long? = null
+    val contextWindow: Long? = null,
+    val archived: Boolean = false
 ) {
     val contextPercent: Int? get() {
         val used = contextTokens?.takeIf { it >= 0 } ?: return null
@@ -107,6 +108,7 @@ internal fun JSONObject.task(): Task {
         providerId = string("providerId"),
         effort = string("effort"),
         needsInput = waiting,
+        archived = string("status") == "archived",
         completed = !unfinished && !waiting && ended > cleared && ended >= (millis("userSendAt") ?: 0),
         buddyId = buddyId,
         buddyName = teammate?.string("name") ?: creatorName,
@@ -139,7 +141,7 @@ internal fun JSONObject.message(): Message? {
         "ask_user", "plan_review" -> {
             val prompt = fields?.string("question") ?: fields?.optJSONArray("questions")
                 ?.objects()?.mapNotNull { it.string("question") }?.joinToString("\n")
-            listOfNotNull(prompt, tr(R.string.lite_open_official)).joinToString("\n")
+            if (role == "ask_user") prompt else listOfNotNull(prompt, tr(R.string.lite_open_official)).joinToString("\n")
         }
         else -> null
     }?.takeIf { it.isNotBlank() } ?: return null

@@ -53,8 +53,13 @@ internal fun sendButtonColors() = IconButtonDefaults.filledIconButtonColors(
 )
 
 @Composable
-fun LiteTheme(dark: Boolean = true, motion: Boolean = true, content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalMotion provides motion) {
+fun LiteTheme(dark: Boolean = true, motion: Boolean = true, fontStep: Int = 2,
+              content: @Composable () -> Unit) {
+    val system = androidx.compose.ui.platform.LocalDensity.current
+    val scaled = remember(system, fontStep) {
+        androidx.compose.ui.unit.Density(system.density, system.fontScale * fontFactor(fontStep))
+    }
+    CompositionLocalProvider(LocalMotion provides motion, androidx.compose.ui.platform.LocalDensity provides scaled) {
         MaterialTheme(colorScheme = if (dark) night else light, content = content)
     }
 }

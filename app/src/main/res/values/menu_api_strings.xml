@@ -1,0 +1,9 @@
+<resources>
+    <string name="menu_api_busy">任务仍在运行或准备运行，请先停止再归档。</string>
+    <string name="menu_api_delete_unknown">无法确认任务是否已删除，请刷新列表或在电脑上查看。</string>
+    <string name="menu_api_days">%1$d天</string>
+    <string name="menu_api_hours">%1$d小时</string>
+    <string name="menu_api_minutes">%1$d分钟</string>
+    <string name="menu_api_model">模型</string>
+    <string name="menu_api_resets">重置还需 %1$s</string>
+</resources>

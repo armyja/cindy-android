@@ -1,0 +1,22 @@
+<resources>
+    <string name="usage_history_title">用量趋势</string>
+    <string name="usage_history_recent">%1$d 天 · %2$s 个 Token</string>
+    <string name="usage_history_summary">设备汇总</string>
+    <string name="usage_history_period">%1$d 天</string>
+    <string name="usage_history_reading">正在读取这台电脑的用量…</string>
+    <string name="usage_history_limited">暂时无法读取完整明细，仅显示已有记录。</string>
+    <string name="usage_history_retry">重试</string>
+    <string name="usage_history_all">采用最新的全设备汇总，已排除重复数据。</string>
+    <string name="usage_history_local">按电脑合并本地记录，未上报的设备不计入。</string>
+    <string name="usage_history_empty">此时段暂无用量记录</string>
+    <string name="usage_history_span">%1$s – %2$s · 有记录 %3$d 天</string>
+    <string name="usage_history_unit">Token 用量</string>
+    <string name="usage_history_reset">查看整段</string>
+    <string name="usage_history_heatmap">每日用量</string>
+    <string name="usage_history_hint">点柱形或日期查看当天用量。颜色越深用量越高，短横线表示暂无记录。</string>
+    <string name="usage_history_models">模型用量排行</string>
+    <string name="usage_history_no_models">暂无模型明细</string>
+    <string name="usage_history_less">收起</string>
+    <string name="usage_history_more">查看全部 %1$d 个模型</string>
+    <string name="usage_history_other">未细分用量 · %1$s 个 Token</string>
+</resources>

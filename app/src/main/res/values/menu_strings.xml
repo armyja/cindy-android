@@ -1,0 +1,18 @@
+<resources>
+    <string name="menu_copy_link">复制任务链接</string>
+    <string name="menu_rename">重命名</string>
+    <string name="menu_archive">归档</string>
+    <string name="menu_archived">已归档</string>
+    <string name="menu_loading_archived">正在读取已归档任务…</string>
+    <string name="menu_empty_archived">暂无已归档任务</string>
+    <string name="menu_connect_archived">连接电脑后可查看已归档任务</string>
+    <string name="menu_unarchive">取消归档</string>
+    <string name="menu_delete">删除任务</string>
+    <string name="menu_delete_title">删除这个任务？</string>
+    <string name="menu_archive_title">归档这个任务？</string>
+    <string name="menu_delete_note">删除后无法恢复，附属支线也会删除，任务专属工作树可能会被回收。删除任务不会自动结束协同。</string>
+    <string name="menu_archive_note">归档后，关联的定时任务仍会运行，可能会自动恢复这个任务。任务专属工作树可能会被回收。</string>
+    <string name="menu_confirm_delete">确认删除</string>
+    <string name="menu_quota">套餐余量</string>
+    <string name="menu_balance">余额</string>
+</resources>

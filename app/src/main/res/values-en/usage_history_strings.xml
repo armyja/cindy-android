@@ -1,0 +1,22 @@
+<resources>
+    <string name="usage_history_title">Usage trends</string>
+    <string name="usage_history_recent">%1$d days · %2$s tokens</string>
+    <string name="usage_history_summary">Combined usage</string>
+    <string name="usage_history_period">%1$d days</string>
+    <string name="usage_history_reading">Loading usage from this computer…</string>
+    <string name="usage_history_limited">Full history unavailable. Showing available records.</string>
+    <string name="usage_history_retry">Retry</string>
+    <string name="usage_history_all">Using the most recent all-device report.</string>
+    <string name="usage_history_local">Includes local records from reporting computers.</string>
+    <string name="usage_history_empty">No usage records for this period</string>
+    <string name="usage_history_span">%1$s – %2$s · %3$d days reported</string>
+    <string name="usage_history_unit">Tokens used</string>
+    <string name="usage_history_reset">Full range</string>
+    <string name="usage_history_heatmap">Daily usage</string>
+    <string name="usage_history_hint">Tap a bar or date for that day. Stronger color means higher usage. A dash means no record.</string>
+    <string name="usage_history_models">Usage by model</string>
+    <string name="usage_history_no_models">No model breakdown available</string>
+    <string name="usage_history_less">Show less</string>
+    <string name="usage_history_more">Show all %1$d models</string>
+    <string name="usage_history_other">Unattributed usage · %1$s tokens</string>
+</resources>

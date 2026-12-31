@@ -57,18 +57,29 @@ internal val dockClearance = 68.dp
 fun Workbench(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
     val state = rememberSaveableStateHolder()
     val focus = vm.tab
+    var plugins by rememberSaveable { mutableStateOf(false) }
+    if (plugins && focus == Tab.PROFILE) {
+        PageArrival(forward = true) { InstalledPlugins(vm) { plugins = false } }
+        return
+    }
+    var automations by rememberSaveable { mutableStateOf(false) }
+    if (automations && focus == Tab.PROFILE) {
+        PageArrival(forward = true) { Automations(vm) { automations = false } }
+        return
+    }
     var settings by rememberSaveable { mutableStateOf(false) }
     if (settings && focus == Tab.PROFILE) {
         PageArrival(forward = true) { Settings(vm) { settings = false } }
         return
     }
     Box(Modifier.fillMaxSize()) {
+        val backdrop = dockBackdrop(vm.frosted)
         val boards = vm.boards
         val pending = remember(boards) { boards.sumOf { it.pendingCount() } }
         state.SaveableStateProvider(focus.name) {
-            Column(Modifier.fillMaxSize()) {
+            Column(backdrop?.capture(Modifier.fillMaxSize()) ?: Modifier.fillMaxSize()) {
                 when {
-                    focus == Tab.PROFILE -> Profile(vm) { settings = true }
+                    focus == Tab.PROFILE -> Profile(vm, { automations = true }, { plugins = true }) { settings = true }
                     focus == Tab.PEOPLE -> People(vm)
                     else -> {
                         if (vm.page == Page.TASKS) {
@@ -80,19 +91,19 @@ fun Workbench(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                 }
             }
         }
-        Dock(focus, pending, vm.animate, Modifier.align(Alignment.BottomCenter)) { page ->
+        Dock(focus, pending, vm.animate, Modifier.align(Alignment.BottomCenter), backdrop) { page ->
             vm.fromTaskList { vm.navigate(page) }
         }
     }
 }
 
 @Composable
-internal fun Dock(active: Tab, pending: Int, animate: Boolean, modifier: Modifier = Modifier, navigate: (Tab) -> Unit) {
+internal fun Dock(active: Tab, pending: Int, animate: Boolean, modifier: Modifier = Modifier,
+                  backdrop: DockBackdrop? = null, navigate: (Tab) -> Unit) {
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1f else -1f
     Row(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Surface(Modifier.weight(1f), color = c.surfaceContainerHigh, shape = CircleShape,
-            border = BorderStroke(1.dp, c.outlineVariant)) {
+        Box(Modifier.weight(1f).dockGlass(backdrop)) {
             BoxWithConstraints(Modifier.fillMaxWidth().padding(3.dp)) {
                 val width = maxWidth / Tab.entries.size
                 val position = animateFloatAsState(active.ordinal.toFloat(),
@@ -100,7 +111,13 @@ internal fun Dock(active: Tab, pending: Int, animate: Boolean, modifier: Modifie
                     label = "Dock selection")
                 Box(Modifier.size(width, 48.dp).graphicsLayer {
                     translationX = direction * position.value * size.width
-                }.background(c.background, CircleShape))
+                    if (backdrop != null && animate) {
+                        val distance = kotlin.math.abs(active.ordinal - position.value).coerceIn(0f, 1f)
+                        val stretch = 4f * distance * (1f - distance)
+                        scaleX = 1f + stretch * .09f
+                        scaleY = 1f - stretch * .055f
+                    }
+                }.dockLens(backdrop != null))
                 Row(Modifier.fillMaxWidth()) {
                     Tab.entries.forEachIndexed { i, page ->
                         val current = page == active
@@ -254,8 +271,10 @@ private fun Settings(vm: LiteModel, back: () -> Unit) {
             Label(tr(R.string.wb_appearance))
             Surface(shape = tile) {
                 Column {
+                    FontScalePreference(vm.fontStep, vm::setFontSize)
                     Preference(Icons.Rounded.DarkMode, tr(R.string.wb_dark_mode), vm.dark, vm::theme)
                     Preference(Icons.AutoMirrored.Rounded.ViewList, tr(R.string.wb_compact_list), vm.compact, vm::density)
+                    if (Build.VERSION.SDK_INT >= 31) Preference(Icons.Rounded.BlurOn, tr(R.string.wb_glass), vm.frosted, vm::frost)
                     Preference(Icons.Rounded.Animation, tr(R.string.wb_motion), vm.animate, vm::motion)
                     HorizontalDivider(Modifier.padding(start = 48.dp), color = c.outlineVariant)
                     LanguagePreference()
@@ -366,15 +385,14 @@ private fun People(vm: LiteModel) {
             }
             if (folded and 1 == 0) {
                 itemsIndexed(actors, key = { _, actor -> "cloud/" + actor.id }) { i, actor ->
-                    val home = vm.computers.firstOrNull { it.id == actor.homeDeviceId }
-                    RosterRow(i, count, actor.name, home?.name ?: tr(R.string.wb_cloud), false, actor.avatar) {
+                    RosterRow(i, count, actor.name, cloud.preview(actor), false, actor.avatar) {
                         vm.openRoom(ConversationTarget(actor = actor))
                     }
                 }
                 itemsIndexed(locals, key = { _, pair -> "local/" + pair.first.id + "/" + pair.second.id }) { i, (pc, buddy) ->
                     val go = buddy.sessionId?.let { id -> { vm.openBoardTask(pc, null, id) } }
                     RosterRow(actors.size + i, count, buddy.name,
-                        listOf(pc.name, buddy.detail).filter { it.isNotBlank() }.joinToString(" · "), false, buddy.avatar, go)
+                        buddy.preview, false, buddy.avatar, go)
                 }
                 if (!loading && count == 0 && cloud.rosterError == null && vm.buddyError == null) item {
                     RosterEmpty(if (vm.computer == null && !vm.allDevices) tr(R.string.wb_no_cloud_buddies) else tr(R.string.wb_no_buddies))
@@ -383,7 +401,7 @@ private fun People(vm: LiteModel) {
             item { RosterHeader(tr(R.string.wb_groups), groups.size, folded and 2 != 0) { folded = folded xor 2 } }
             if (folded and 2 == 0) {
                 itemsIndexed(groups, key = { _, group -> "room/" + group.id }) { i, group ->
-                    RosterRow(i, groups.size, group.name, group.description, true) {
+                    RosterRow(i, groups.size, group.name, cloud.preview(group), true) {
                         vm.openRoom(ConversationTarget(group = group))
                     }
                 }
@@ -412,7 +430,7 @@ private fun RosterRow(index: Int, size: Int, title: String, detail: String, grou
         else BuddyAvatar(title, avatar, 32.dp)
         Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodySmall,
+            Text(detail.ifBlank { tr(R.string.chat_no_messages) }, style = MaterialTheme.typography.bodySmall,
                 color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (open != null) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,
@@ -427,17 +445,32 @@ private fun RosterEmpty(text: String) {
 }
 
 @Composable
-private fun Profile(vm: LiteModel, settings: () -> Unit) {
+private fun Profile(vm: LiteModel, automations: () -> Unit, plugins: () -> Unit, settings: () -> Unit) {
     var confirm by remember { mutableStateOf(false) }
+    var switching by remember { mutableStateOf(false) }
+    if (switching) AlertDialog(onDismissRequest = { switching = false },
+        title = { Text(tr(R.string.accounts_switch)) }, text = { Text(tr(R.string.accounts_explain)) },
+        confirmButton = { TextButton(onClick = { switching = false; vm.switchAccount() }) { Text(tr(R.string.accounts_switch)) } },
+        dismissButton = { TextButton(onClick = { switching = false }) { Text(tr(R.string.wb_cancel)) } })
     Heading(tr(R.string.wb_profile))
     Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = dockClearance)) {
         Surface(shape = tile) {
-            Line(Icons.Rounded.AccountCircle, vm.account, tr(R.string.wb_global))
+            Line(Icons.Rounded.AccountCircle, vm.account, tr(R.string.wb_global), { switching = true }) {
+                Icon(Icons.Rounded.SwitchAccount, tr(R.string.accounts_switch), tint = c.onSurfaceVariant)
+            }
         }
         UsagePanel(vm)
         Label(tr(R.string.wb_app))
         Surface(shape = tile) {
             Column {
+                Line(Icons.Rounded.Schedule, tr(R.string.automation_title), "", automations) {
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.onSurfaceVariant)
+                }
+                HorizontalDivider(Modifier.padding(start = 50.dp), color = c.outlineVariant)
+                Line(Icons.Rounded.Extension, tr(R.string.plugin_list_title), "", plugins) {
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.onSurfaceVariant)
+                }
+                HorizontalDivider(Modifier.padding(start = 50.dp), color = c.outlineVariant)
                 Line(Icons.Rounded.Settings, tr(R.string.wb_settings), "", settings) {
                     Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.onSurfaceVariant)
                 }

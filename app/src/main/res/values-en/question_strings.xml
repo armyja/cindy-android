@@ -1,0 +1,25 @@
+<resources>
+    <string name="question_title">Your answer</string>
+    <string name="question_open">Open question</string>
+    <string name="question_collapse">Collapse question</string>
+    <string name="question_index">%1$d / %2$d</string>
+    <string name="question_unavailable">Submission is unavailable. Try again shortly.</string>
+    <string name="question_later">Later</string>
+    <string name="question_previous">Back</string>
+    <string name="question_next">Next</string>
+    <string name="question_submit">Submit</string>
+    <string name="question_submitting">Sending…</string>
+    <string name="question_single">Choose one</string>
+    <string name="question_multi">Select any</string>
+    <string name="question_optional">Optional</string>
+    <string name="question_required">Required</string>
+    <string name="question_recommended">%1$s (recommended)</string>
+    <string name="question_note">Note (optional)</string>
+    <string name="question_answer">Your answer</string>
+    <string name="question_other">Or enter your own answer</string>
+    <string name="question_length">Use %1$d to %2$d characters.</string>
+    <string name="question_min">Use at least %1$d characters.</string>
+    <string name="question_max">Use at most %1$d characters.</string>
+    <string name="question_invalid">Check the text and length of your answer.</string>
+    <string name="question_privacy">Never enter passwords, keys or verification codes.</string>
+</resources>

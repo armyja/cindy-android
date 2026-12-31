@@ -1,0 +1,18 @@
+<resources>
+    <string name="menu_copy_link">Copy task link</string>
+    <string name="menu_rename">Rename</string>
+    <string name="menu_archive">Archive</string>
+    <string name="menu_archived">Archived</string>
+    <string name="menu_loading_archived">Loading archived tasks…</string>
+    <string name="menu_empty_archived">No archived tasks</string>
+    <string name="menu_connect_archived">Connect to a computer to view archived tasks</string>
+    <string name="menu_unarchive">Unarchive</string>
+    <string name="menu_delete">Delete task</string>
+    <string name="menu_delete_title">Delete this task?</string>
+    <string name="menu_archive_title">Archive this task?</string>
+    <string name="menu_delete_note">This permanently deletes the task and its dependent branches. The task’s dedicated worktree may also be removed. Team sessions will not stop automatically.</string>
+    <string name="menu_archive_note">Linked schedules will keep running and may reopen this task. Its dedicated worktree may be removed.</string>
+    <string name="menu_confirm_delete">Delete</string>
+    <string name="menu_quota">Plan remaining</string>
+    <string name="menu_balance">Balance</string>
+</resources>

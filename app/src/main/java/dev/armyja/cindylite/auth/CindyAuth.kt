@@ -17,14 +17,14 @@ import org.json.JSONObject
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicLong
 
-/** One session per installation. Keep an instance for the lifetime of the app. */
+/** One active session per installation. Keep an instance for the lifetime of the app. */
 class CindyAuth internal constructor(
     private val vault: SessionVault,
     client: OkHttpClient,
     private val deviceName: String
 ) {
     constructor(context: Context, client: OkHttpClient) :
-        this(AndroidVault(context.applicationContext), client, "${Build.MODEL} · Cindy Lite")
+        this(AccountVault(AndroidVault(context.applicationContext)), client, "${Build.MODEL} · Cindy Lite")
 
     private class Session(val access: String, val memberId: String, val label: String) {
         val expires = expirationMs(access)
@@ -37,6 +37,48 @@ class CindyAuth internal constructor(
     val account: String? get() = session?.label
     val accountId: String? get() = session?.memberId
     val deviceId: String get() = vault.deviceId
+
+    internal var chooseMembership: (suspend (List<AccountChoice>) -> String)? = null
+
+    internal suspend fun savedAccounts() = withContext(Dispatchers.IO) {
+        stateLock.withLock { storage { (vault as? AccountVault)?.accounts().orEmpty() } }
+    }
+
+    internal suspend fun forgetAccount(id: String) = withContext(Dispatchers.IO) {
+        stateLock.withLock { storage { (vault as? AccountVault)?.forget(id) } }
+    }
+
+    internal suspend fun pauseAccount() {
+        loginGeneration.incrementAndGet()
+        withContext(Dispatchers.IO) {
+            stateLock.withLock {
+                storage { (vault as AccountVault).pause() }
+                session = null
+            }
+        }
+    }
+
+    internal suspend fun resumeAccount(id: String) {
+        val generation = loginGeneration.incrementAndGet()
+        withContext(Dispatchers.IO) {
+            stateLock.withLock {
+                checkCurrent(generation)
+                if (session != null) throw AuthException("ACCOUNT_SELECTION")
+                val token = storage { (vault as AccountVault).inactiveToken(id) }
+                val pair = try {
+                    api.post("refresh", JSONObject().put("refreshToken", token).put("deviceId", deviceId))
+                } catch (e: AuthException) {
+                    if (e.invalidRefresh()) {
+                        storage { (vault as AccountVault).forget(id) }
+                        throw AuthException("SAVED_LOGIN_EXPIRED")
+                    }
+                    throw e
+                }
+                // A successful token rotation must be saved even if the activity was stopped.
+                save(pair, id)
+            }
+        }
+    }
 
     suspend fun loginGoogle(openBrowser: (url: String) -> Unit) {
         val generation = loginGeneration.incrementAndGet()
@@ -140,21 +182,33 @@ class CindyAuth internal constructor(
 
     private suspend fun finishLogin(generation: Long, result: JSONObject) {
         checkCurrent(generation)
+        var expected: String? = null
         val pair = if (result.opt("status") == "select_account") {
             val choices = result.optJSONArray("accounts") ?: throw AuthException("INVALID_RESPONSE")
             val members = (0 until choices.length()).mapNotNull(choices::optJSONObject)
-            val selected = members.singleOrNull() ?: members.singleOrNull { it.opt("kind") == "personal" }
-                ?: throw AuthException("ACCOUNT_SELECTION")
+            val selected = members.singleOrNull() ?: run {
+                if (members.isEmpty()) throw AuthException("ACCOUNT_SELECTION")
+                val options = members.map { row ->
+                    val label = listOf("orgName", "displayName", "email").mapNotNull {
+                        (row.opt(it) as? String)?.trim()?.takeIf(String::isNotEmpty)
+                    }.distinct().joinToString(" · ")
+                    AccountChoice(row.requiredText("id"), label.ifEmpty { row.optString("kind", "Cindy") })
+                }
+                val choice = chooseMembership?.invoke(options) ?: throw AuthException("ACCOUNT_SELECTION")
+                checkCurrent(generation)
+                members.singleOrNull { it.opt("id") == choice } ?: throw AuthException("ACCOUNT_SELECTION")
+            }
+            expected = selected.requiredText("id")
             api.post("select-account", JSONObject()
                 .put("deviceId", deviceId)
                 .put("loginTicket", result.requiredText("loginTicket"))
-                .put("accountId", selected.requiredText("id")))
+                .put("accountId", expected))
         } else result
 
         when (pair.opt("status")) {
             "ok" -> stateLock.withLock {
                 checkCurrent(generation)
-                save(pair)
+                save(pair, expected)
             }
             "signup_required" -> throw AuthException("SIGNUP")
             "binding_required", "sso_verification_required" -> throw AuthException("ADDITIONAL_VERIFICATION")
@@ -176,13 +230,9 @@ class CindyAuth internal constructor(
                     val pair = api.post("refresh", JSONObject()
                         .put("refreshToken", refresh)
                         .put("deviceId", deviceId))
-                    save(pair, current?.memberId)
+                    save(pair, current?.memberId ?: storage { (vault as? AccountVault)?.activeId() })
                 } catch (e: AuthException) {
-                    val invalid = e.status in setOf(401, 403) && e.code in setOf(
-                        "INVALID_REFRESH_TOKEN", "REFRESH_TOKEN_EXPIRED", "DEVICE_MISMATCH",
-                        "ACCOUNT_NOT_FOUND", "ACCOUNT_DISABLED", "ACCOUNT_UNAVAILABLE", "MEMBERSHIP_DISABLED"
-                    )
-                    if (!invalid) throw e
+                    if (!e.invalidRefresh()) throw e
                     clear()
                     null
                 }
@@ -190,15 +240,23 @@ class CindyAuth internal constructor(
         }
     }
 
+    private fun AuthException.invalidRefresh() = status in setOf(401, 403) && code in setOf(
+        "INVALID_REFRESH_TOKEN", "REFRESH_TOKEN_EXPIRED", "DEVICE_MISMATCH",
+        "ACCOUNT_NOT_FOUND", "ACCOUNT_DISABLED", "ACCOUNT_UNAVAILABLE", "MEMBERSHIP_DISABLED"
+    )
+
     private fun save(pair: JSONObject, expectedId: String? = null): String {
         val member = pair.optJSONObject("membership") ?: throw AuthException("INVALID_RESPONSE")
         val id = member.requiredText("id")
         if (expectedId != null && id != expectedId) throw AuthException("INVALID_RESPONSE")
-        val label = listOf("displayName", "email", "orgName")
-            .mapNotNull { member.opt(it) as? String }.firstOrNull { it.isNotBlank() } ?: "Cindy"
+        val label = listOf("orgName", "displayName", "email")
+            .mapNotNull { (member.opt(it) as? String)?.trim()?.takeIf(String::isNotEmpty) }
+            .distinct().joinToString(" · ").ifBlank { "Cindy" }
         val fresh = Session(pair.requiredText("accessToken"), id, label)
         val refresh = pair.requiredText("refreshToken")
-        storage { vault.write(refresh) }
+        storage {
+            if (vault is AccountVault) vault.save(id, label, refresh) else vault.write(refresh)
+        }
         session = fresh
         return fresh.access
     }
@@ -232,6 +290,8 @@ class CindyAuth internal constructor(
 
     private inline fun <T> storage(action: () -> T): T = try {
         action()
+    } catch (e: AuthException) {
+        throw e
     } catch (_: Exception) {
         throw AuthException("STORAGE")
     }

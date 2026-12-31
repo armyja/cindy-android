@@ -47,33 +47,19 @@ class TaskApi(private val rpc: TaskRpc) {
     private fun topics(id: String?) =
         JSONObject().put("topics", args(if (id == null) "sessions" else "session:" + id))
 
-    suspend fun list(): List<Task> = withContext(Dispatchers.Default) {
+    suspend fun list(): List<Task> = listByStatus("active")
+    internal suspend fun archived(): List<Task> = listByStatus("archived")
+
+    private suspend fun listByStatus(status: String): List<Task> = withContext(Dispatchers.Default) {
         val options = JSONObject().put("taskPage", true).put("fresh", true).put("includePinned", true)
-        val result = rpc.invoke("local-db:sessions:list", args(80, "active", options))
+        val result = rpc.invoke("local-db:sessions:list", args(80, status, options))
         val rows = result as? JSONArray ?: (result as? JSONObject)?.optJSONArray("sessions")
             ?: throw IOException(tr(R.string.task_list_unreadable))
         rows.objects()
-            .filter { it.isTaskSource() }
+            .filter { it.isTaskSource(status) }
             .map { it.task() }
             .distinctBy { it.id }
             .toList()
-    }
-
-    // Home conversations are accessed through the roster. Only these bot roles denote tasks.
-    private fun JSONObject.isTaskSource(): Boolean {
-        val companion = optJSONObject("companion")
-        if (string("id") == null || (string("status") ?: "active") != "active" || !isNull("hiddenAt") ||
-            string("orcaRole") == "worker" || !isNull("orcaRemoteLead") ||
-            companion?.string("role") in setOf("home", "canonical")) return false
-        return when (string("source")) {
-            "review" -> false
-            "side-chat" -> opt("sideChatPromoted") == true
-            "bot" -> companion?.string("id") != null && when (companion.string("role")) {
-                "routine", "channel", "group" -> true
-                else -> false
-            }
-            else -> true
-        }
     }
 
     suspend fun projects(): List<String> {
@@ -353,5 +339,22 @@ class TaskApi(private val rpc: TaskRpc) {
             .put("persistedContent", persisted.toString()).put("chatMessage", chat)
             .put("workingDir", dir).put("model", model).put("effort", effort)
             .put("permissionMode", permission).put("createOpts", createOpts)
+    }
+}
+
+// Home conversations are accessed through the roster. Only these bot roles denote tasks.
+internal fun JSONObject.isTaskSource(status: String = "active"): Boolean {
+    val companion = optJSONObject("companion")
+    if (string("id") == null || (string("status") ?: "active") != status || !isNull("hiddenAt") ||
+        string("orcaRole") == "worker" || !isNull("orcaRemoteLead") ||
+        companion?.string("role") in setOf("home", "canonical")) return false
+    return when (string("source")) {
+        "review" -> false
+        "side-chat" -> opt("sideChatPromoted") == true
+        "bot" -> companion?.string("id") != null && when (companion.string("role")) {
+            "routine", "channel", "group" -> true
+            else -> false
+        }
+        else -> true
     }
 }

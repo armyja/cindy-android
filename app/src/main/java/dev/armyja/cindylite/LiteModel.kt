@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.armyja.cindylite.auth.CindyAuth
+import dev.armyja.cindylite.auth.AccountChoice
 import dev.armyja.cindylite.agentnet.AgentIdentity
 import dev.armyja.cindylite.agentnet.AgentAccount
 import dev.armyja.cindylite.agentnet.enrollmentRevoked
@@ -42,11 +43,21 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         private set
     var compact by mutableStateOf(prefs.getBoolean("compact", true))
         private set
+    var fontStep by mutableIntStateOf(prefs.getInt("fontStep", 2).coerceIn(0, 4))
+        private set
+    fun setFontSize(index: Int) {
+        fontStep = index.coerceIn(0, 4)
+        prefs.edit().putInt("fontStep", fontStep).apply()
+    }
+
+    var frosted by mutableStateOf(prefs.getBoolean("frostedDock", Build.VERSION.SDK_INT >= 31))
+        private set
     var animate by mutableStateOf(prefs.getBoolean("animate", true))
         private set
 
     fun theme(value: Boolean) { dark = value; prefs.edit().putBoolean("dark", value).apply() }
     fun density(value: Boolean) { compact = value; prefs.edit().putBoolean("compact", value).apply() }
+    fun frost(value: Boolean) { frosted = value; prefs.edit().putBoolean("frostedDock", value).apply() }
     fun motion(value: Boolean) { animate = value; prefs.edit().putBoolean("animate", value).apply() }
 
     fun switchProtocol(useAgentNet: Boolean) {
@@ -207,18 +218,47 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private var sendingJob: Job? = null
     private var editJob: Job? = null
     private var titleRevision = 0L
+    private var metadataRevision = 0L
     private var liveId: String? = null
     private var historyDue = false
-    private var interactionPending = false
+    internal var questions by mutableStateOf<QuestionState?>(null)
+        private set
+    private var approvalNotified = false
     private var foreground = true
     private var restoreOpen = false
 
+    internal var savedAccounts by mutableStateOf(emptyList<AccountChoice>())
+        private set
+    internal var memberships by mutableStateOf(emptyList<AccountChoice>())
+        private set
+    private var membershipResult: CompletableDeferred<String>? = null
+
     init {
+        auth.chooseMembership = { choices ->
+            withContext(Dispatchers.Main.immediate) {
+                val result = CompletableDeferred<String>()
+                memberships = choices
+                membershipResult = result
+                try { result.await() } finally {
+                    if (membershipResult === result) {
+                        memberships = emptyList()
+                        membershipResult = null
+                    }
+                }
+            }
+        }
         loginJob = viewModelScope.launch {
             try {
-                if (auth.accessToken() == null) page = Page.LOGIN else signedIn()
+                savedAccounts = auth.savedAccounts()
+                if (auth.accessToken() == null) {
+                    savedAccounts = auth.savedAccounts()
+                    page = Page.LOGIN
+                } else signedIn()
             } catch (e: Exception) {
                 ensureActive()
+                if (savedAccounts.isNotEmpty() && auth.accountId == null) {
+                    optional { auth.pauseAccount() }
+                }
                 loginError = explain(e)
                 page = Page.LOGIN
             }
@@ -254,10 +294,26 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelLogin() {
-        if (signingOut) return
-        loginJob?.cancel()
+        if (signingOut || page != Page.LOGIN) return
+        val operation = loginJob ?: return
         loginJob = null
-        busy = null
+        signingOut = true
+        viewModelScope.launch {
+            try {
+                operation.cancelAndJoin()
+                // A cancellation can race a committed token rotation. Do not leave a hidden active login.
+                if (auth.accountId != null) {
+                    auth.pauseAccount()
+                    savedAccounts = auth.savedAccounts()
+                }
+            } catch (e: Exception) {
+                ensureActive()
+                loginError = explain(e)
+            } finally {
+                busy = null
+                signingOut = false
+            }
+        }
     }
     private fun signIn(label: String, action: suspend () -> Unit) {
         if (busy != null) return
@@ -276,6 +332,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun signedIn() {
+        savedAccounts = emptyList()
         account = auth.account ?: "Cindy"
         sentTo = null
         tab = Tab.TASKS
@@ -283,7 +340,54 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         conversations.refreshRoster()
     }
 
-    fun logout() {
+    internal fun chooseMembership(id: String) {
+        if (memberships.any { it.id == id }) membershipResult?.complete(id)
+    }
+
+    internal fun resumeAccount(id: String) {
+        if (page != Page.LOGIN || busy != null || savedAccounts.none { it.id == id }) return
+        signingOut = true
+        busy = tr(R.string.lite_signing_in)
+        loginError = null
+        loginJob = viewModelScope.launch {
+            try {
+                auth.resumeAccount(id)
+                ensureActive()
+                signedIn()
+            } catch (e: Exception) {
+                ensureActive()
+                optional { savedAccounts = auth.savedAccounts() }
+                loginError = explain(e)
+            } finally {
+                signingOut = false
+                busy = null
+            }
+        }
+    }
+
+    internal fun forgetAccount(id: String) {
+        if (page != Page.LOGIN || busy != null || savedAccounts.none { it.id == id }) return
+        busy = tr(R.string.lite_signing_out)
+        signingOut = true
+        viewModelScope.launch {
+            try {
+                auth.forgetAccount(id)
+                savedAccounts = auth.savedAccounts()
+                loginError = null
+            } catch (e: Exception) {
+                ensureActive()
+                loginError = explain(e)
+            } finally {
+                busy = null
+                signingOut = false
+            }
+        }
+    }
+
+    fun logout() = leaveAccount(false)
+    internal fun switchAccount() = leaveAccount(true)
+
+    private fun leaveAccount(keep: Boolean) {
         if (signingOut) return
         signingOut = true
         conversations.clear()
@@ -303,10 +407,11 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         account = ""
         loginError = null
         page = Page.LOGIN
-        busy = tr(R.string.lite_signing_out)
+        busy = tr(if (keep) R.string.accounts_switch else R.string.lite_signing_out)
         viewModelScope.launch {
             try {
-                auth.logout()
+                if (keep) auth.pauseAccount() else auth.logout()
+                savedAccounts = auth.savedAccounts()
             } catch (e: Exception) {
                 ensureActive()
                 loginError = explain(e)
@@ -324,6 +429,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
 
     // This index outlives individual relay connections. A scope change must not discard it.
     private fun forgetBoards() {
+        cancelArchives()
+        archives = emptyList()
         stopUsage()
         usage = emptyList()
         usageIssue = null
@@ -359,6 +466,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun restrictBoards(roster: List<Computer>) {
+        archives = archives.filter { board -> roster.any { it.id == board.computer.id && it.enabled && it.online } }
         usage = usage.filter { result -> roster.any { it.id == result.computer.id && it.enabled && it.online } }
         val allowed = mergeBoards(roster, collected)
         if (allowed.size < collected.size) {
@@ -476,18 +584,24 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         devicesJob?.cancel()
         devicesLoading = true
         devicesIssue = null
+        val owner = auth.accountId
+        val protocol = encrypted
         devicesJob = viewModelScope.launch {
             try {
-                computers = if (encrypted) identity.open().use { account ->
+                val available = if (protocol) identity.open().use { account ->
                     phones = account.phones
                     account.peers.map { it.computer }
                 } else directory.computers()
                 ensureActive()
+                if (owner != auth.accountId || protocol != encrypted) return@launch
+                computers = available
                 restrictBoards(computers)
                 computer?.let { pc ->
                     if (computers.none { it.id == pc.id && it.enabled && it.online }) revokeBoard(pc.id)
                 }
             } catch (e: LoginRequired) {
+                ensureActive()
+                if (owner != auth.accountId || protocol != encrypted) return@launch
                 logout()
                 loginError = e.message
             } catch (e: Exception) {
@@ -518,10 +632,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         collectionInterrupted = false
         loading = true
         collectionIssue = null
+        val owner = auth.accountId
+        val protocol = encrypted
         collectionJob = viewModelScope.launch {
             try {
-                val owner = auth.accountId
-                val protocol = encrypted
                 val archive = if (owner != null && !restoredBoards) async(boardIo) {
                     boardDisk.read(owner, protocol)
                 } else null
@@ -580,6 +694,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     else -> null
                 }
             } catch (e: LoginRequired) {
+                ensureActive()
+                if (owner != auth.accountId || protocol != encrypted) return@launch
                 logout()
                 loginError = e.message
             } catch (e: Exception) {
@@ -611,6 +727,25 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    internal suspend fun <T> readAutomations(pc: Computer, read: suspend (TaskRpc) -> T): T =
+        readProfileDevice(pc, read)
+
+    internal suspend fun <T> readProfileDevice(pc: Computer, read: suspend (TaskRpc) -> T): T {
+        val owner = auth.accountId ?: throw LoginRequired()
+        val protocol = encrypted
+        fun allowed() = auth.accountId == owner && encrypted == protocol && tab == Tab.PROFILE &&
+            page == Page.TASKS && computers.any { it.id == pc.id && it.online && it.enabled }
+        if (!allowed()) throw IOException(tr(R.string.lite_source_unavailable))
+        val active = sessionRpc?.takeIf { connected && computer?.id == pc.id }
+        val result = if (active != null) read(active) else withBoardLink(pc) { rpc ->
+            if (!allowed()) throw IOException(tr(R.string.lite_source_unavailable))
+            read(rpc)
+        }
+        currentCoroutineContext().ensureActive()
+        if (!allowed()) throw IOException(tr(R.string.lite_source_unavailable))
+        return result
+    }
+
     private suspend fun readBoard(pc: Computer, publish: (List<Task>) -> Unit, roster: (List<Buddy>) -> Unit): BoardSnapshot =
         withBoardLink(pc) { link ->
             val remote = WorkspaceApi(link)
@@ -632,6 +767,130 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             BoardSnapshot(pc, attributed, alerts?.items.orEmpty(), alerts?.incomplete != false)
                 .withoutPrivateRooms(people)
         }
+
+    private var archives by mutableStateOf(emptyList<BoardSnapshot>())
+    private var archiveJob: Job? = null
+    internal var archiveLoading by mutableStateOf(false)
+        private set
+    internal var archiveIssue by mutableStateOf<String?>(null)
+        private set
+    internal val archivedBoards get() = archives.filter { board ->
+        (allDevices || computer?.id == board.computer.id) &&
+            computers.any { it.id == board.computer.id && it.enabled && it.online }
+    }
+
+    private fun cancelArchives() {
+        archiveJob?.cancel()
+        archiveJob = null
+        archiveLoading = false
+        archiveIssue = null
+    }
+
+    /** Archives are requested only for the archive filter and never enter the persisted active board. */
+    internal fun refreshArchives() {
+        val owner = auth.accountId ?: return
+        val protocol = encrypted
+        cancelArchives()
+        val targets = (if (allDevices) computers else listOfNotNull(computer))
+            .filter { it.enabled && it.online }.distinctBy { it.id }
+        if (targets.isEmpty()) {
+            archiveIssue = tr(R.string.lite_no_computers)
+            return
+        }
+        archiveLoading = true
+        archiveJob = viewModelScope.launch {
+            try {
+                for (pc in targets) {
+                    try {
+                        val rows = withTimeoutOrNull(15_000) {
+                            val active = sessionRpc?.takeIf { connected && computer?.id == pc.id }
+                            if (active != null) TaskApi(active).archived()
+                            else withBoardLink(pc) { TaskApi(it).archived() }
+                        } ?: throw IOException(tr(R.string.lite_computer_timeout))
+                        ensureActive()
+                        if (owner != auth.accountId || protocol != encrypted) return@launch
+                        if (computers.none { it.id == pc.id && it.enabled && it.online }) continue
+                        val roster = buddyLists.entries.firstOrNull { it.key.id == pc.id }?.value.orEmpty()
+                        archives = archives.filterNot { it.computer.id == pc.id } +
+                            BoardSnapshot(pc, rows, emptyList()).withoutPrivateRooms(roster)
+                    } catch (e: Exception) {
+                        ensureActive()
+                        if (e is LoginRequired) { logout(); return@launch }
+                        if (e.enrollmentRevoked()) { checkEnrollment(e); return@launch }
+                        if (e is LinkError && e.code in revokedCodes) revokeBoard(pc.id)
+                        archiveIssue = tr(R.string.archive_load_failed)
+                    }
+                }
+            } finally {
+                if (isActive) archiveLoading = false
+            }
+        }
+    }
+
+    internal fun pinFromMenu(task: Task) {
+        val rpc = sessionRpc ?: return
+        if (!connected || page != Page.CHAT || readingBuddy || task.archived || verifyingLink ||
+            selected?.id != task.id || selected?.pinnedAt != task.pinnedAt) return
+        perform {
+            val changed = rpc.changeTask(task, if (task.pinnedAt == null) TaskAction.PIN else TaskAction.UNPIN)
+            currentCoroutineContext().ensureActive()
+            if (rpc !== sessionRpc || selected?.id != task.id) return@perform
+            metadataRevision++
+            val next = selected?.copy(pinnedAt = changed.pinnedAt) ?: return@perform
+            selected = next
+            publishTask(next)
+        }
+    }
+
+    internal fun menuAction(task: Task, action: TaskMenuAction) {
+        val rpc = sessionRpc ?: return
+        val pc = computer ?: return
+        if (!connected || page != Page.CHAT || readingBuddy || verifyingLink || task != selected || sending) return
+        perform {
+            rpc.applyTaskMenu(task, action)
+            currentCoroutineContext().ensureActive()
+            if (sessionRpc !== rpc || pc.id != computer?.id || selected?.id != task.id) return@perform
+            cancelArchives()
+            metadataRevision++
+            listJob?.cancel()
+            enrichment?.cancel()
+            val id = task.id
+            val next = checkNotNull(selected).copy(archived = action == TaskMenuAction.ARCHIVE)
+            fun List<Task>.activeRows() = filterNot { it.id == id }.let {
+                if (action == TaskMenuAction.RESTORE) listOf(next) + it else it
+            }
+            fun BoardSnapshot.updated() = if (computer.id != pc.id) this else
+                copy(tasks = tasks.activeRows(), attention = attention.filterNot { it.taskId == id })
+            collected = collected.map { it.updated() }
+            if (!allDevices) {
+                tasks = tasks.activeRows()
+                attention = attention.filterNot { it.taskId == id }
+                cacheCurrent()
+            } else saveBoards()
+            val archived = archives.firstOrNull { it.computer.id == pc.id }?.tasks.orEmpty().filterNot { it.id == id }
+            archives = archives.filterNot { it.computer.id == pc.id } +
+                BoardSnapshot(pc, if (next.archived) listOf(next) + archived else archived, emptyList())
+            if (action == TaskMenuAction.DELETE) {
+                val key = keyFor(id)
+                drafts.remove(key)
+                plugins.remove(key)
+                rates.remove(key)
+                previews.remove(key)
+                recent.remove(key)
+                sentImages.remove(key)
+                origins.removeAll { it.pc?.id == pc.id && it.task?.id == id }
+                // Leave the deleted session without caching its last visible row on back.
+                selected = null
+                draft = ""
+                sending = false
+                back()
+            } else {
+                selected = next
+                clearQueue()
+                enterChat()
+            }
+        }
+    }
 
     fun changeTask(computer: Computer, task: Task, action: TaskAction) {
         if (page != Page.TASKS || sending) return
@@ -682,7 +941,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             if (task == null) openId(id) else if (task.id == id) open(task)
             return
         }
-        val board = collected.singleOrNull { it.computer.id == pc.id } ?: return
+        val board = (if (task?.archived == true) archivedBoards else collected)
+            .singleOrNull { it.computer.id == pc.id } ?: return
         val item = board.tasks.singleOrNull { it.id == id }
         val alert = board.attention.firstOrNull { it.taskId == id }
         val partner = if (tab == Tab.PEOPLE) localRoster[pc]?.firstOrNull { it.sessionId == id } else null
@@ -706,7 +966,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val source = computer ?: return
         if (current.id == task.id && source.id == pc.id) return
         val target = computers.singleOrNull { it.id == pc.id && it.enabled && it.online } ?: return
-        val next = boards.singleOrNull { it.computer.id == pc.id }?.tasks?.singleOrNull { it.id == task.id } ?: return
+        val next = (if (task.archived) archivedBoards else boards).singleOrNull { it.computer.id == pc.id }
+            ?.tasks?.singleOrNull { it.id == task.id } ?: return
         publishTask(previews.resolve(keyFor(current.id), current, messages, live))
         depart(target)
         enterTask(next, false, ChatVisit())
@@ -781,6 +1042,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         } else if (restoreOpen && computer != null) startLink()
+        else if (page == Page.CHAT) questions?.refresh()
         else if (allDevices && (collectionInterrupted || collected.isEmpty()) && page == Page.TASKS) collectAll()
     }
 
@@ -829,6 +1091,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                                 if (page == Page.TASKS) refreshList(true)
                                 if (page == Page.CHAT && !verifyingLink) {
                                     refreshHistory(quiet = true)
+                                    questions?.refresh()
                                     if (selected?.running == true || !queueState?.snapshot?.entries.isNullOrEmpty()) {
                                         queueState?.refresh()
                                     }
@@ -953,11 +1216,20 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val data = push.data as? org.json.JSONObject
         if (data != null && selected?.id == data.optString("sessionId")) {
             if (push.channel == "maker:input:projection") queueState?.pushed(data)
-            if (push.channel == "maker:interaction-dismissed") interactionPending = false
-            if (!interactionPending && (push.channel == "maker:interaction-request" ||
-                    data.optString("phase") == "needs-interaction")) {
-                interactionPending = true
-                notices.trySend(tr(R.string.lite_approval_pending))
+            when (push.channel) {
+                "maker:interaction-dismissed" -> {
+                    approvalNotified = false
+                    questions?.invalidate(data.string("requestId"))
+                }
+                "maker:interaction-request" -> {
+                    questions?.invalidate()
+                    val kind = data.optJSONObject("request")?.string("kind")
+                    if (!approvalNotified && kind != null && kind != "ask_user_question") {
+                        approvalNotified = true
+                        notices.trySend(tr(R.string.lite_approval_pending))
+                    }
+                }
+                else -> if (data.optString("phase") == "needs-interaction") questions?.invalidate()
             }
         }
         return TaskPush.parse(push.channel, push.data)
@@ -980,7 +1252,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             page == Page.TASKS && tab == Tab.PEOPLE && connected -> loadBuddies()
             !connected -> startLink()
             page == Page.CHAT && verifyingLink -> enterChat()
-            page == Page.CHAT -> { queueState?.refresh(); refreshHistory() }
+            page == Page.CHAT -> { queueState?.refresh(); questions?.refresh(); refreshHistory() }
             else -> refreshList()
         }
     }
@@ -1087,7 +1359,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         selected = task
         attachments = emptyList()
         historyDue = false
-        interactionPending = false
+        approvalNotified = false
         val key = keyFor(task.id)
         observe(key, task)
         val snapshot = recent.get(key)
@@ -1128,6 +1400,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 if (api !== remote || selected?.id != id) break
                 try {
                     remote.subscribe(id)
+                    ensureActive()
+                    if (api === remote && selected?.id == id) questions?.invalidate()
                     break
                 } catch (e: Exception) {
                     ensureActive()
@@ -1136,8 +1410,14 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        if (!readingBuddy) sessionRpc?.let { rpc ->
+        if (!readingBuddy && selected?.archived != true) sessionRpc?.let { rpc ->
             clearQueue()
+            val source = computer?.id
+            val owner = auth.accountId
+            questions = QuestionState(viewModelScope, id, rpc) {
+                owner != null && owner == auth.accountId && source != null && source == computer?.id &&
+                    sessionRpc === rpc && page == Page.CHAT && connected && !readingBuddy && selected?.id == id
+            }.also { it.refresh() }
             queueState = QueueState(viewModelScope, id, TaskQueue(rpc)) { snapshot ->
                 // The queue temporarily hides the local echo. Keep it through dispatch until
                 // the history page confirms persistence, unless the host withdrew it.
@@ -1186,10 +1466,13 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     optional {
                         val revision = activityRevision
                         val titleAtRead = titleRevision
+                        val metadataAtRead = metadataRevision
                         val received = remote.get(id)
                         if (selected?.id == id) {
                             val latest = checkNotNull(selected)
-                            val current = if (titleAtRead == titleRevision) received else received.copy(title = latest.title)
+                            val named = if (titleAtRead == titleRevision) received else received.copy(title = latest.title)
+                            val current = if (metadataAtRead == metadataRevision) named else
+                                named.copy(archived = latest.archived, pinnedAt = latest.pinnedAt)
                             val resolved = if (revision == activityRevision) current else current.copy(
                                 running = latest.running, startedAt = latest.startedAt,
                                 estimatedStart = latest.estimatedStart, needsInput = latest.needsInput)
@@ -1258,6 +1541,24 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         return modelApi?.list(current).orEmpty()
     }
 
+    internal suspend fun menuUsage(task: Task): UsageSource? {
+        val rpc = sessionRpc ?: return null
+        val pc = computer ?: return null
+        val owner = auth.accountId ?: return null
+        fun current() = owner == auth.accountId && rpc === sessionRpc && connected && page == Page.CHAT &&
+            !readingBuddy && selected?.let {
+                it.id == task.id && it.providerId == task.providerId && it.agent == task.agent && it.model == task.model
+            } == true
+        if (!current()) return null
+        return rpc.readMenuUsage(task, pc) { targetId, read ->
+            val target = computers.singleOrNull { it.id == targetId && it.enabled && it.online }
+            if (!current() || target == null) null
+            else withBoardLink(target) { link ->
+                if (current() && computers.any { it.id == targetId && it.enabled && it.online }) read(link, target) else null
+            }
+        }?.takeIf { current() }
+    }
+
     internal suspend fun readTeamModels(id: String): List<TeamModel> {
         val owner = auth.accountId ?: throw LoginRequired()
         val source = computer?.id ?: throw TeamIssue(tr(R.string.lite_not_connected))
@@ -1317,7 +1618,17 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         saveBoards()
     }
 
+    internal fun answerQuestion(batch: QuestionBatch, answers: Map<String, QuestionAnswer>) {
+        val state = questions ?: return
+        if (sending || !connected || !foreground || state.pending !== batch || state.submitting) return
+        perform {
+            if (state.answer(batch, answers) && questions === state) refreshHistory(quiet = true)
+        }
+    }
+
     private fun clearQueue() {
+        questions?.close()
+        questions = null
         editJob?.cancel()
         queueState?.close()
         queueState = null
@@ -1422,9 +1733,11 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             remote.send(item.id, text, client, files, plugin) { snapshot ->
                 if (queue != null && at != null) queue.apply(snapshot, at)
             }
+            currentCoroutineContext().ensureActive()
+            if (keyFor(item.id) != key || api !== remote) return
             plugins.remove(key)
-            attachments = emptyList()
-            if (selected?.id == item.id && api === remote) {
+            if (selected?.id == item.id) {
+                attachments = emptyList()
                 queue?.refresh()
                 if (queue?.snapshot?.entries?.none { it.clientId == client } != false) {
                     selected = selected?.let { it.copy(running = true,
@@ -1434,11 +1747,13 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 refreshHistory(quiet = true)
             }
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (keyFor(item.id) != key || api !== remote) throw e
             sentImages.put(key, client, emptyList())
             if (selected?.id == item.id) {
                 messages = messages.filterNot { it.id == optimistic.id }
                 draft = listOf(text, draft).filter { it.isNotBlank() }.joinToString("\n")
-            } else if (computer != null) drafts[keyFor(item.id)] = text
+            } else if (computer != null) drafts[key] = text
             throw e
         } finally {
             if (sendingInput?.clientId == client) sendingInput = null
@@ -1669,6 +1984,15 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 }
                 attachments = emptyList()
                 val selectedAtExit = selected?.let { previews.resolve(keyFor(it.id), it, messages, live) }
+                if (selectedAtExit != null && readingBuddy && selectedAtExit.preview.isNotBlank()) {
+                    fun List<Buddy>.latest() = map {
+                        if (it.sessionId == selectedAtExit.id) it.copy(preview = selectedAtExit.preview) else it
+                    }
+                    buddies = buddies.latest()
+                    localRoster = localRoster.mapValues { (pc, rows) ->
+                        if (pc.id == computer?.id) rows.latest() else rows
+                    }
+                }
                 if (selectedAtExit != null && !readingBuddy && !allDevices) {
                     tasks = tasks.map { if (it.id == selectedAtExit.id) selectedAtExit else it }
                     cacheCurrent()
@@ -1714,6 +2038,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private fun disconnect(resetScope: Boolean = true) {
         collectionJob?.cancel()
         if (resetScope) {
+            cancelArchives()
             origins.clear()
             visit = ChatVisit()
             verifyingLink = false

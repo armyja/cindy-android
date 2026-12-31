@@ -19,5 +19,6 @@ internal class RecentHistory(private val budget: Int = 1_200_000) {
 
     private fun Message.charCount() = text.length + tool?.input.orEmpty().length + tool?.result?.text.orEmpty().length
 
+    fun remove(key: Key) { pages.remove(key) }
     fun clear() = pages.clear()
 }

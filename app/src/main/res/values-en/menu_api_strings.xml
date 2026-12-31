@@ -1,0 +1,9 @@
+<resources>
+    <string name="menu_api_busy">The task is running or about to start. Stop it before archiving.</string>
+    <string name="menu_api_delete_unknown">Could not confirm deletion. Refresh the list or check the computer.</string>
+    <string name="menu_api_days">%1$dd</string>
+    <string name="menu_api_hours">%1$dh</string>
+    <string name="menu_api_minutes">%1$dm</string>
+    <string name="menu_api_model">Model</string>
+    <string name="menu_api_resets">Resets in %1$s</string>
+</resources>

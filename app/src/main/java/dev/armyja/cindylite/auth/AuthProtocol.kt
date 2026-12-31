@@ -20,6 +20,7 @@ class AuthException internal constructor(
     internal val status: Int = 0,
     internal val retrySeconds: Long? = null
 ) : IOException(when (code) {
+    "SAVED_LOGIN_EXPIRED" -> tr(R.string.accounts_expired)
     "INVALID_QR" -> tr(R.string.lite_qr_invalid)
     "WRONG_REGION" -> tr(R.string.lite_qr_region)
     "QR_LOGIN_DENIED" -> tr(R.string.lite_qr_denied)

@@ -1,0 +1,9 @@
+<resources>
+    <string name="accounts_switch">切换账号</string>
+    <string name="accounts_explain">当前账号会加密保存在本机。下一页可以选择已保存的账号，或登录其他账号。若要移除当前账号，请使用「退出登录」。</string>
+    <string name="accounts_saved">已保存的账号</string>
+    <string name="accounts_remove">移除账号</string>
+    <string name="accounts_forget">从本机移除「%1$s」的登录信息？之后可以重新登录。</string>
+    <string name="accounts_select">选择账号</string>
+    <string name="accounts_expired">保存的登录已失效，请重新登录这个账号</string>
+</resources>

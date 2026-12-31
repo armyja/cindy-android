@@ -1,0 +1,9 @@
+<resources>
+    <string name="accounts_switch">Switch account</string>
+    <string name="accounts_explain">Keep this account encrypted on this device. Choose a saved account or sign in to another one. To remove this session, sign out instead.</string>
+    <string name="accounts_saved">Saved accounts</string>
+    <string name="accounts_remove">Remove account</string>
+    <string name="accounts_forget">Remove %1$s from this device? You can sign in again later.</string>
+    <string name="accounts_select">Choose an account</string>
+    <string name="accounts_expired">Your saved session expired. Please sign in again.</string>
+</resources>

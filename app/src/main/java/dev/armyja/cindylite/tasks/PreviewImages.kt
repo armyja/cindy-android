@@ -22,6 +22,10 @@ internal class PreviewImages(private val maxBytes: Int = 16 * 1024 * 1024) {
             size -= images.remove(images.keys.first()).orEmpty().sumOf { it.bytes.size }
     }
 
+    fun remove(room: RecentHistory.Key) {
+        for (key in images.keys.filter { it.room == room }) size -= images.remove(key).orEmpty().sumOf { it.bytes.size }
+    }
+
     fun clear() {
         images.clear()
         size = 0

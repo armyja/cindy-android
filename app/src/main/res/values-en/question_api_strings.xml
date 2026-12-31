@@ -1,0 +1,7 @@
+<resources>
+    <string name="question_api_invalid">Could not load pending questions. Refresh and try again.</string>
+    <string name="question_api_stale">This question changed, expired, or belongs to another device. Check the current questions.</string>
+    <string name="question_api_answer_invalid">Check required answers, choices, and answer lengths.</string>
+    <string name="question_api_rejected">The computer did not accept the answer. Check if the question is still open or the task is paused.</string>
+    <string name="question_api_unconfirmed">Answer not confirmed. Refresh and check the task before submitting again.</string>
+</resources>

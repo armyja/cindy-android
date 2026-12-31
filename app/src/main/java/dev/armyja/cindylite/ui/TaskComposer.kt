@@ -253,7 +253,7 @@ internal fun modelEngine(agent: String) = when (agent) {
 }
 
 @Composable
-private fun ModelPicker(vm: LiteModel, task: Task, dismiss: () -> Unit) = key(
+internal fun ModelPicker(vm: LiteModel, task: Task, dismiss: () -> Unit) = key(
     vm.computer?.id, vm.connected, task.id, task.agent, task.providerId, task.model, task.effort
 ) {
     var options by remember { mutableStateOf(emptyList<ModelOption>()) }

@@ -43,7 +43,8 @@ data class UsageSnapshot(
     val sources: List<UsageSource> = emptyList(),
     val updatedAtMs: Long? = null,
     val error: String? = null,
-    internal val receivedAtMs: Long = System.currentTimeMillis()
+    internal val receivedAtMs: Long = System.currentTimeMillis(),
+    val history: UsageHistory? = null
 ) {
     override fun toString() = "UsageSnapshot(redacted)"
 }
@@ -112,10 +113,9 @@ class UsageApi(private val rpc: TaskRpc) {
             }
             balances?.eachRow { row -> row.providerBalance(computer)?.let { add(it) } }
         }
-        if (sources.isEmpty() && (rows.length() > 0 || (balances?.length() ?: 0) > 0)) {
-            return@withContext failure(tr(R.string.task_usage_no_values))
-        }
-        UsageSnapshot(computer, sources, at)
+        val missing = sources.isEmpty() && (rows.length() > 0 || (balances?.length() ?: 0) > 0)
+        UsageSnapshot(computer, sources, at, if (missing) tr(R.string.task_usage_no_values) else null,
+            history = readWidgetHistory(usage))
     }
 
     companion object {

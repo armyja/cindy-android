@@ -176,4 +176,6 @@
     <string name="wb_zoom_reset">Reset zoom</string>
     <string name="wb_zoom_in">Zoom in</string>
     <string name="wb_thumbnail_only">Only the thumbnail is available</string>
+    <string name="wb_glass">Frosted tab bar</string>
+    <string name="archive_load_failed">Could not load archives on some computers</string>
 </resources>

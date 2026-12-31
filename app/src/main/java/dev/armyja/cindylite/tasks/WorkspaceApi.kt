@@ -32,7 +32,8 @@ data class Buddy(
     val name: String,
     val detail: String,
     val sessionId: String? = null,
-    val avatar: String? = null
+    val avatar: String? = null,
+    val preview: String = ""
 )
 data class Attention(val taskId: String, val text: String, val kind: String)
 internal data class TaskAlerts(
@@ -76,9 +77,9 @@ class WorkspaceApi(private val rpc: TaskRpc) {
                     else -> display.optJSONObject("status")?.localized("label")
                 }
             }
-            val description = display.localized("subtitle") ?: display.localized("preview")
+            val description = display.localized("subtitle")
             Buddy(id, name.take(120), listOfNotNull(status, description).distinct().joinToString(" · ").take(200),
-                conversation, display.avatarValue())
+                conversation, display.avatarValue(), previewLine(display.localized("preview").orEmpty()))
         }.distinctBy { it.id }.toList()
     }
 

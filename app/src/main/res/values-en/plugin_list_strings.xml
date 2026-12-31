@@ -1,0 +1,19 @@
+<resources>
+    <string name="plugin_list_title">View plugins</string>
+    <string name="plugin_list_detail">Plugins installed on your computer</string>
+    <string name="plugin_list_counts">%1$d installed · %2$d enabled</string>
+    <string name="plugin_list_enabled">Enabled</string>
+    <string name="plugin_list_disabled">Disabled</string>
+    <string name="plugin_list_builtin">Built-in</string>
+    <string name="plugin_list_empty">No plugins installed on this computer</string>
+    <string name="plugin_list_loading">Loading plugins…</string>
+    <string name="plugin_list_error">Cannot load plugins. Check that the computer is connected.</string>
+    <string name="plugin_list_invalid">The plugin list is incomplete. Refresh to try again.</string>
+    <string name="plugin_list_unsupported">Update Cindy on this computer to view plugins.</string>
+    <string name="plugin_list_denied">Access denied. Check the account and remote control settings on this computer.</string>
+    <string name="plugin_list_author">Author</string>
+    <string name="plugin_list_version">Version</string>
+    <string name="plugin_list_id">Plugin ID</string>
+    <string name="plugin_list_namespace">Namespace</string>
+    <string name="plugin_list_pending">Approval is missing. Check the plugin on this computer.</string>
+</resources>

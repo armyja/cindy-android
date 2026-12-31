@@ -176,4 +176,6 @@
     <string name="wb_zoom_reset">还原大小</string>
     <string name="wb_zoom_in">放大图片</string>
     <string name="wb_thumbnail_only">只能显示缩略图</string>
+    <string name="wb_glass">底栏磨砂玻璃</string>
+    <string name="archive_load_failed">部分电脑的归档任务无法读取</string>
 </resources>

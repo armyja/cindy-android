@@ -54,7 +54,8 @@ fun LoginScreen(
     onScan: () -> Unit,
     onEmailCode: (String) -> Unit,
     onEmailLogin: (String, String) -> Unit,
-    onCancel: (() -> Unit)?
+    onCancel: (() -> Unit)?,
+    accounts: @Composable () -> Unit = {}
 ) {
     var showEmail by rememberSaveable { mutableStateOf(sentTo != null) }
     var showHelp by rememberSaveable { mutableStateOf(false) }
@@ -102,6 +103,7 @@ fun LoginScreen(
                     }
                 } else {
                     LoginError(error)
+                    accounts()
                     LoginOption(Icons.Rounded.OpenInBrowser, tr(R.string.wb_login_google), tr(R.string.wb_login_google_hint),
                         primary = true, onClick = onGoogle)
                     Spacer(Modifier.height(8.dp))

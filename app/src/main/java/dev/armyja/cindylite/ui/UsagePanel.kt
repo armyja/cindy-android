@@ -24,6 +24,7 @@ import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.tasks.UsageApi
 import dev.armyja.cindylite.tasks.UsageSource
 import dev.armyja.cindylite.tasks.providerIconInfo
+import dev.armyja.cindylite.tasks.readDeviceUsageHistory
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -37,6 +38,7 @@ private fun usageTime(ms: Long, format: DateTimeFormatter) =
 @Composable
 internal fun UsagePanel(vm: LiteModel) {
     var expanded by rememberSaveable { mutableStateOf(false) }
+    var history by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val language = uiLanguageTag()
     val format = remember(language) {
@@ -77,26 +79,39 @@ internal fun UsagePanel(vm: LiteModel) {
                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp), colors.onSurfaceVariant)
             }
             top.forEach { UsageLine(it, format, details = false) }
+            UsageHistoryEntry(vm.usage) { history = true; expanded = true }
             if (top.isNotEmpty()) Spacer(Modifier.height(6.dp))
         }
     }
     if (expanded) ModalBottomSheet(
-        onDismissRequest = { expanded = false },
+        onDismissRequest = { expanded = false; history = false },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(tr(R.string.wb_usage), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text(tr(if (history) R.string.usage_history_title else R.string.wb_usage),
+                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 val count = when (report.snapshotCount) {
                     0 -> null
                     1 -> tr(R.string.wb_usage_computer, 1)
                     else -> tr(R.string.wb_usage_computers, report.snapshotCount)
                 }
-                Text(listOfNotNull(count, status).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                Text(listOfNotNull(count, status.takeUnless { history && top.isEmpty() }).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
             refresh()
         }
+        Row(Modifier.padding(horizontal = 18.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(!history, { history = false }, label = { Text(tr(R.string.wb_usage)) })
+            FilterChip(history, { history = true }, label = { Text(tr(R.string.usage_history_title)) })
+        }
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 560.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+            if (history) {
+                item("history") {
+                    UsageHistoryPanel(vm.usage) { pc -> vm.readProfileDevice(pc) { readDeviceUsageHistory(it) } }
+                }
+                return@LazyColumn
+            }
             for ((name, rows) in listOf(tr(R.string.wb_usage_plans) to report.plans, tr(R.string.wb_usage_balances) to report.balances)) {
                 if (rows.isEmpty()) continue
                 item { Text(name, Modifier.padding(start = 18.dp, top = 14.dp, bottom = 4.dp),

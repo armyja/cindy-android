@@ -1,0 +1,35 @@
+<resources>
+    <string name="automation_title">自动化</string>
+    <string name="automation_hint">点按自动化查看运行记录</string>
+    <string name="automation_all">全部在线电脑</string>
+    <string name="automation_missing">所选电脑不可用</string>
+    <string name="automation_offline">没有可连接的在线电脑</string>
+    <string name="automation_unavailable">这台电脑已离线或无法远程连接。可切换电脑或刷新。</string>
+    <string name="automation_loading">正在读取…</string>
+    <string name="automation_empty">这台电脑上还没有自动化</string>
+    <string name="automation_error">无法读取自动化，请检查电脑连接和客户端版本。</string>
+    <string name="automation_untitled">未命名自动化</string>
+    <string name="automation_active">已启用</string>
+    <string name="automation_paused">已暂停</string>
+    <string name="automation_expired">已过期</string>
+    <string name="automation_unknown">状态未知</string>
+    <string name="automation_next">下次运行 %1$s</string>
+    <string name="automation_last">上次运行 %1$s</string>
+    <string name="automation_unscheduled">暂无下次运行时间</string>
+    <string name="automation_manual">手动触发</string>
+    <string name="automation_webhook">Webhook 触发</string>
+    <string name="automation_date">yyyy年M月d日 HH:mm</string>
+    <string name="automation_history">运行记录</string>
+    <string name="automation_history_error">无法读取运行记录，请刷新重试。</string>
+    <string name="automation_no_runs">暂无运行记录</string>
+    <string name="automation_more">查看更多记录</string>
+    <string name="automation_limit">仅显示最近 %1$d 条记录</string>
+    <string name="automation_running">运行中</string>
+    <string name="automation_success">成功</string>
+    <string name="automation_failed">失败</string>
+    <string name="automation_aborted">已中止</string>
+    <string name="automation_interrupted">已中断</string>
+    <string name="automation_skipped">已跳过</string>
+    <string name="automation_unknown_time">时间未知</string>
+    <string name="automation_finished">结束于 %1$s</string>
+</resources>

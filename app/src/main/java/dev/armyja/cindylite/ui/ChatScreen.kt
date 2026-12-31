@@ -27,8 +27,6 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.*
@@ -58,6 +56,11 @@ import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.Message
 import dev.armyja.cindylite.tasks.Task
 import dev.armyja.cindylite.tasks.ToolCall
+import dev.armyja.cindylite.tasks.ModelOption
+import dev.armyja.cindylite.tasks.UsageSource
+import dev.armyja.cindylite.tasks.TaskMenuAction
+import dev.armyja.cindylite.tasks.taskLink
+import kotlinx.coroutines.ensureActive
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -116,8 +119,37 @@ fun ChatScreen(
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val titleRpc = taskController?.sessionRpc?.takeIf { connected && !readOnly && taskTools }
         var renaming by remember(task.id, titleRpc) { mutableStateOf(false) }
-        ChatHeader(task, deviceName, connected, loading, onBack, onRefresh,
-            if (titleRpc == null) null else ({ renaming = true }))
+        val controller = taskController?.takeIf { taskTools && !it.readingBuddy && !it.verifyingLink }
+        var details by remember(task.id, controller?.computer?.id) { mutableStateOf(false) }
+        var pickingModel by remember(task.id, titleRpc) { mutableStateOf(false) }
+        val rename: (() -> Unit)? = if (titleRpc == null) null else ({ renaming = true })
+        ChatHeader(task, deviceName, onBack, { details = true }, rename)
+        if (details) {
+            key(task.id, controller?.sessionRpc, task.providerId, task.agent, task.model, task.archived) {
+                var usage by remember { mutableStateOf<UsageSource?>(null) }
+                var model by remember { mutableStateOf<ModelOption?>(null) }
+                if (controller != null && connected && !task.archived) {
+                    LaunchedEffect(Unit) {
+                        try { usage = controller.menuUsage(task) } catch (_: Exception) { ensureActive() }
+                    }
+                    LaunchedEffect(Unit) {
+                        try { model = controller.models().firstOrNull { it.current } }
+                        catch (_: Exception) { ensureActive() }
+                    }
+                }
+                val active = controller?.takeUnless { task.archived }
+                TaskOptionsSheet(task, deviceName, connected, loading, { details = false }, onRefresh,
+                    onRename = rename, onModel = active?.let { { pickingModel = true } },
+                    onPin = active?.let { { it.pinFromMenu(task) } },
+                    onArchive = controller?.let { vm -> {
+                        vm.menuAction(task, if (task.archived) TaskMenuAction.RESTORE else TaskMenuAction.ARCHIVE)
+                    } },
+                    onDelete = controller?.let { { it.menuAction(task, TaskMenuAction.DELETE) } },
+                    archived = task.archived, link = controller?.computer?.id?.let { taskLink(task.id, it) },
+                    usage = usage, model = model, busy = sending)
+            }
+        }
+        if (pickingModel && titleRpc != null) ModelPicker(taskController, task) { pickingModel = false }
         if (renaming && titleRpc != null) {
             TaskTitleDialog(task, titleRpc, { title ->
                 taskController.titleSaved(titleRpc, task.id, title)
@@ -149,6 +181,12 @@ fun ChatScreen(
             )
         } else {
             if (taskController != null) {
+                taskController.questions?.let { state ->
+                    state.pending?.takeIf { it.sessionId == task.id }?.let { batch ->
+                        QuestionPrompt(batch, connected && !sending, state.submitting,
+                            taskController::answerQuestion, state::begin, state.error)
+                    }
+                }
                 TurnActivity(task, taskController, connected)
                 QueuePanel(task.id, entries, !connected || sending, taskController::steer,
                     taskController::cancelQueued, queue?.running ?: task.running, queue?.paused == true,
@@ -181,8 +219,7 @@ fun ChatScreen(
 
 @Composable
 private fun ChatHeader(
-    task: Task, deviceName: String, connected: Boolean, loading: Boolean,
-    onBack: () -> Unit, onRefresh: () -> Unit, rename: (() -> Unit)?
+    task: Task, deviceName: String, onBack: () -> Unit, onDetails: () -> Unit, rename: (() -> Unit)?
 ) {
     val colors = MaterialTheme.colorScheme
     val engine = when (task.agent) {
@@ -191,7 +228,6 @@ private fun ChatHeader(
         "pi" -> "Pi"
         else -> task.agent
     }
-    var details by remember { mutableStateOf(false) }
     val model = listOf(task.model, engine).filter(String::isNotBlank).distinct().joinToString(" · ")
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -209,26 +245,8 @@ private fun ChatHeader(
                 if (deviceName.isNotBlank()) HeaderPill(deviceName, Modifier.weight(1f, fill = false), true)
             }
         }
-        Box {
-            IconButton(onClick = { details = true }) {
-                Icon(Icons.Rounded.MoreVert, tr(R.string.chat_details_refresh), Modifier.size(21.dp))
-            }
-            DropdownMenu(expanded = details, onDismissRequest = { details = false }) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                    Text(task.title, style = MaterialTheme.typography.titleSmall)
-                    if (model.isNotEmpty()) Text(model, style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant)
-                    if (deviceName.isNotBlank()) Text(deviceName, style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant)
-                }
-                HorizontalDivider()
-                DropdownMenuItem(
-                    text = { Text(if (loading) tr(R.string.chat_refreshing) else tr(R.string.chat_refresh)) },
-                    leadingIcon = { Icon(Icons.Rounded.Refresh, null) },
-                    enabled = connected && !loading,
-                    onClick = { details = false; onRefresh() }
-                )
-            }
+        IconButton(onClick = onDetails) {
+            Icon(Icons.Rounded.MoreHoriz, tr(R.string.chat_details_refresh), Modifier.size(22.dp))
         }
     }
     HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.55f))

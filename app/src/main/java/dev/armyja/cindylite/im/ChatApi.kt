@@ -70,6 +70,7 @@ class ChatApi internal constructor(
     private val profileLock = Mutex()
 
     internal fun owner() = account() ?: throw LoginRequired()
+    internal fun belongsTo(owner: String?) = owner != null && account() == owner
 
     internal suspend fun checkOwner(expected: String) {
         currentCoroutineContext().ensureActive()
@@ -96,11 +97,14 @@ class ChatApi internal constructor(
             .also { profile = it }
     }
 
-    suspend fun groups(): List<ChatGroup> {
+    suspend fun groups(): List<ChatGroup> = directory().groups
+
+    internal suspend fun directory(): ChatDirectory {
         val owner = owner()
         return withContext(Dispatchers.IO) {
             val hidden = HashSet<String>()
-            if (identity(owner).hasListState) {
+            val profile = identity(owner)
+            if (profile.hasListState) {
                 pages(owner, "/conversation-list-state", "conversationId") { id, value ->
                     when (value.opt("hidden")) {
                         true -> hidden.add(id)
@@ -110,14 +114,20 @@ class ChatApi internal constructor(
                 }
             }
             val groups = LinkedHashMap<String, ChatGroup>()
+            val rooms = LinkedHashMap<String, RoomHead>()
             pages(owner, "/conversations", "id") { id, value ->
-                if (value.opt("kind") == "group" && value.opt("state") == "joined" &&
-                    id !in hidden && !value.optBoolean("list_hidden")) {
-                    groups[id] = value.group(id)
-                }
+                val kind = value.opt("kind")
+                if ((kind != "group" && kind != "direct") || value.opt("state") != "joined" ||
+                    id in hidden || value.optBoolean("list_hidden")) return@pages
+                val room = value.group(id)
+                if (kind == "group") groups[id] = room
+                if (!room.archived) rooms[id] = RoomHead(id, kind == "direct", room.updatedAt,
+                    (value.opt("head") as? String)?.takeIf(chatCursor::matches),
+                    (value.opt("revision") as? Number)?.toLong())
             }
             checkOwner(owner)
-            groups.values.sortedByDescending { it.updatedAt }
+            ChatDirectory(owner, profile.id, groups.values.sortedByDescending { it.updatedAt },
+                rooms.values.sortedByDescending { it.updatedAt })
         }
     }
 

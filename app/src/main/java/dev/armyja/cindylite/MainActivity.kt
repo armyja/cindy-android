@@ -34,7 +34,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            LiteTheme(vm.dark, vm.animate) {
+            LiteTheme(vm.dark, vm.animate, vm.fontStep) {
                 val darkMode = vm.dark
                 LaunchedEffect(darkMode) {
                     val style = if (darkMode) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)
@@ -60,25 +60,29 @@ class MainActivity : ComponentActivity() {
                             }) { back ->
                                 when (vm.page) {
                                     Page.START -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
-                                    Page.LOGIN -> LoginScreen(
-                                        vm.busy, vm.loginError, vm.sentTo,
-                                        onGoogle = {
-                                            vm.google { url ->
-                                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                                    .addCategory(Intent.CATEGORY_BROWSABLE))
-                                            }
-                                        },
-                                        onScan = {
-                                            scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                                                .setOrientationLocked(false).setBeepEnabled(false)
-                                                .setPrompt(tr(R.string.lite_scan_prompt)))
-                                        },
-                                        onEmailCode = { email -> scope.launch {
-                                            vm.code(email) { awaitEmailCaptcha(this@MainActivity) }
-                                        } },
-                                        onEmailLogin = vm::email,
-                                        onCancel = if (vm.signingOut) null else vm::cancelLogin
-                                    )
+                                    Page.LOGIN -> {
+                                        MembershipPicker(vm)
+                                        LoginScreen(
+                                            vm.busy, vm.loginError, vm.sentTo,
+                                            onGoogle = {
+                                                vm.google { url ->
+                                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                                        .addCategory(Intent.CATEGORY_BROWSABLE))
+                                                }
+                                            },
+                                            onScan = {
+                                                scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                                    .setOrientationLocked(false).setBeepEnabled(false)
+                                                    .setPrompt(tr(R.string.lite_scan_prompt)))
+                                            },
+                                            onEmailCode = { email -> scope.launch {
+                                                vm.code(email) { awaitEmailCaptcha(this@MainActivity) }
+                                            } },
+                                            onEmailLogin = vm::email,
+                                            onCancel = if (vm.signingOut) null else vm::cancelLogin,
+                                            accounts = { SavedAccounts(vm) }
+                                        )
+                                    }
                                     Page.TASKS -> Unit
                                     Page.ROOM -> ChatArrival(vm.visit) { ConversationScreen(vm) }
                                     Page.CREATE -> PageArrival(forward = true) { Column { CreateTask(vm) } }
@@ -87,7 +91,9 @@ class MainActivity : ComponentActivity() {
                                             ChatScreen(task, vm.messages, vm.live, vm.draft, vm.connected && !vm.verifyingLink, vm.sending,
                                                 vm.loading, vm.hasOlder, vm::editDraft, back, vm::refresh,
                                                 { vm.refreshHistory(older = true) }, vm::send, vm::stop,
-                                                vm.computer?.name.orEmpty(), readOnly = vm.readingBuddy, taskController = vm)
+                                                vm.computer?.name.orEmpty(), readOnly = vm.readingBuddy || task.archived,
+                                                readOnlyHint = tr(if (vm.readingBuddy) R.string.chat_readonly else R.string.lite_chat_archived),
+                                                taskController = vm)
                                         }
                                     }
                                 }

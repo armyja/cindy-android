@@ -15,7 +15,7 @@ data class CompanionActor(
     val avatar: String? = null
 )
 
-private const val CLEAR_KEY = "companion.session-clear.v1"
+internal const val CLEAR_KEY = "companion.session-clear.v1"
 private fun validId(value: Any?): String? = (value as? String)?.takeIf(chatUuid::matches)
 
 suspend fun ChatApi.companions(): List<CompanionActor> = parseCompanions(get("/actors"))

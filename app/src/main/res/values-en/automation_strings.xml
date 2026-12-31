@@ -1,0 +1,35 @@
+<resources>
+    <string name="automation_title">Automations</string>
+    <string name="automation_hint">Tap an automation to see its run history</string>
+    <string name="automation_all">All online computers</string>
+    <string name="automation_missing">Computer unavailable</string>
+    <string name="automation_offline">No computers available</string>
+    <string name="automation_unavailable">This computer is offline or unavailable. Switch computers or refresh.</string>
+    <string name="automation_loading">Loading…</string>
+    <string name="automation_empty">No automations on this computer</string>
+    <string name="automation_error">Couldn’t load automations. Check the connection and desktop app version.</string>
+    <string name="automation_untitled">Untitled automation</string>
+    <string name="automation_active">Active</string>
+    <string name="automation_paused">Paused</string>
+    <string name="automation_expired">Expired</string>
+    <string name="automation_unknown">Unknown</string>
+    <string name="automation_next">Next run %1$s</string>
+    <string name="automation_last">Last run %1$s</string>
+    <string name="automation_unscheduled">No next run scheduled</string>
+    <string name="automation_manual">Manual trigger</string>
+    <string name="automation_webhook">Webhook trigger</string>
+    <string name="automation_date">MMM d, yyyy, h:mm a</string>
+    <string name="automation_history">Run history</string>
+    <string name="automation_history_error">Couldn’t load run history. Refresh to try again.</string>
+    <string name="automation_no_runs">No runs yet</string>
+    <string name="automation_more">Show more runs</string>
+    <string name="automation_limit">Showing the latest %1$d runs</string>
+    <string name="automation_running">Running</string>
+    <string name="automation_success">Succeeded</string>
+    <string name="automation_failed">Failed</string>
+    <string name="automation_aborted">Aborted</string>
+    <string name="automation_interrupted">Interrupted</string>
+    <string name="automation_skipped">Skipped</string>
+    <string name="automation_unknown_time">Time unavailable</string>
+    <string name="automation_finished">Finished %1$s</string>
+</resources>

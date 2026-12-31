@@ -1,0 +1,7 @@
+<resources>
+    <string name="question_api_invalid">无法读取电脑上的待答问题，请刷新后重试。</string>
+    <string name="question_api_stale">问题已变更、失效或切换了设备，请重新查看待答问题。</string>
+    <string name="question_api_answer_invalid">请检查必答题、选项和答案长度。</string>
+    <string name="question_api_rejected">电脑未接受回答，请检查问题是否仍待回答或任务是否已暂停。</string>
+    <string name="question_api_unconfirmed">未收到回答确认。请先刷新并检查任务，避免重复提交。</string>
+</resources>

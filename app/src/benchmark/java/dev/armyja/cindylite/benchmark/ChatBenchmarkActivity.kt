@@ -16,8 +16,25 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import dev.armyja.cindylite.ChatVisit
+import dev.armyja.cindylite.QuestionState
+import dev.armyja.cindylite.tasks.TaskRpc
+import dev.armyja.cindylite.tasks.taskLink
+import dev.armyja.cindylite.tasks.UsageSource
+import dev.armyja.cindylite.net.Computer
+import dev.armyja.cindylite.ui.QuestionPrompt
+import dev.armyja.cindylite.ui.UsageHistoryPanel
+import dev.armyja.cindylite.tasks.UsageHistory
+import dev.armyja.cindylite.tasks.UsageDay
+import dev.armyja.cindylite.tasks.UsageSnapshot
+import java.time.LocalDate
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import dev.armyja.cindylite.ui.TaskOptionsSheet
+import org.json.JSONArray
+import org.json.JSONObject
 import dev.armyja.cindylite.Tab
 import dev.armyja.cindylite.ui.Dock
+import dev.armyja.cindylite.ui.dockBackdrop
 import dev.armyja.cindylite.ui.dockClearance
 import dev.armyja.cindylite.tasks.Message
 import dev.armyja.cindylite.tasks.QueuedInput
@@ -55,11 +72,14 @@ class ChatBenchmarkActivity : ComponentActivity() {
         val streaming = intent.getBooleanExtra("streaming", !paging && !toolAnchor)
         val light = intent.getBooleanExtra("light", false)
         setContent {
-            LiteTheme(dark = !light) {
+            LiteTheme(dark = !light, fontStep = intent.getIntExtra("fontStep", 2)) {
                 Surface(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                     var run by remember { mutableIntStateOf(0) }
                     key(run) {
-                        if (links) LinkedConversation { run++ }
+                        if (intent.getBooleanExtra("usage", false)) OfflineUsage()
+                        else if (intent.getBooleanExtra("questions", false)) OfflineQuestions()
+                        else if (intent.getBooleanExtra("options", false)) OfflineMenu()
+                        else if (links) LinkedConversation { run++ }
                         else if (controls) OfflineControls { run++ }
                         else if (paging) PagingConversation(streaming, onReset = { run++ })
                         else if (toolAnchor) ToolConversation(streaming, onReset = { run++ })
@@ -73,10 +93,86 @@ class ChatBenchmarkActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun OfflineUsage() {
+        val pc = Computer("sample", "Desktop", "test", true, true, false)
+        val data = remember {
+            val last = LocalDate.of(2026, 9, 30)
+            UsageHistory("local", List(90) { i ->
+                val tokens = (i * i * 7519L) % 745_000
+                UsageDay(last.minusDays(89L - i), tokens, mapOf(
+                    "Orchid" to tokens * 2 / 3, "Cedar" to tokens - tokens * 2 / 3))
+            }, end = last)
+        }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            UsageHistoryPanel(listOf(UsageSnapshot(pc, history = data.copy(days = data.days.takeLast(30))))) { data }
+        }
+    }
+
+    @Composable
+    private fun OfflineQuestions() {
+        val scope = rememberCoroutineScope()
+        var receipt by remember { mutableStateOf("") }
+        val state = remember {
+            val data = JSONArray("""[
+                {"request":{"requestId":"r","kind":"ask_user_question","delivery":"async","isBlocking":false,
+                    "questions":[{"id":"a","question":"选择导出格式","options":[{"label":"PDF"},{"label":"Markdown"}]},
+                    {"id":"b","question":"文件名用什么？"}]}},
+                {"request":{"requestId":"r2","kind":"ask_user_question","delivery":"async",
+                    "questions":[{"id":"c","question":"还要添加哪些章节？","multiSelect":true,
+                    "options":[{"label":"摘要"},{"label":"示例"}]}]}}]""")
+            val rpc = TaskRpc { channel, args ->
+                delay(100)
+                when (channel) {
+                    "maker:get-pending-interactions" -> data
+                    "maker:resolve-interaction" -> {
+                        val decision = args.getJSONObject(1)
+                        if (!decision.optBoolean("inProgress")) {
+                            val values = decision.getJSONObject("answers")
+                            check(values.length() == if (args.getString(0) == "r") 2 else 1)
+                            data.remove(0)
+                            receipt = if (data.length() == 0) "Complete" else "One answered"
+                        }
+                        JSONObject().put("accepted", true)
+                    }
+                    else -> error("Unexpected request")
+                }
+            }
+            QuestionState(scope, "demo", rpc) { true }
+        }
+        DisposableEffect(state) {
+            state.refresh()
+            onDispose { state.close() }
+        }
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom) {
+            Text(receipt)
+            state.pending?.let {
+                QuestionPrompt(it, true, state.submitting, { batch, values ->
+                    scope.launch { state.answer(batch, values) }
+                }, state::begin, state.error)
+            }
+        }
+    }
+
+    @Composable
+    private fun OfflineMenu() {
+        var visible by remember { mutableStateOf(true) }
+        val task = Task("demo", "整理项目说明", null, "codex", "Sample", 0, false, "",
+            providerId = "openai", effort = "high")
+        val pc = Computer("sample", "Desktop", "test", true, true, false)
+        val plan = UsageSource(pc, "Plan", "5h 82% · 7d 65%", "subscription", null, resetLabel = "2h / 3d")
+        Button({ visible = true }) { Text("Open") }
+        if (visible) TaskOptionsSheet(task, pc.name, true, false, { visible = false }, {},
+            {}, {}, {}, {}, {}, link = taskLink(task.id, pc.id), usage = plan)
+    }
+
+    @Composable
     private fun DockSample() {
         var selected by remember { mutableStateOf(Tab.TASKS) }
         Box(Modifier.fillMaxSize()) {
-            androidx.compose.foundation.lazy.LazyColumn(contentPadding = PaddingValues(bottom = dockClearance)) {
+            val backdrop = dockBackdrop(intent.getBooleanExtra("glass", true))
+            androidx.compose.foundation.lazy.LazyColumn(
+                modifier = backdrop?.capture(Modifier.fillMaxSize()) ?: Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = dockClearance)) {
                 items(36) { index ->
                     Surface(Modifier.fillMaxWidth().height(48.dp),
                         color = if (index % 2 == 0) MaterialTheme.colorScheme.primaryContainer
@@ -85,7 +181,7 @@ class ChatBenchmarkActivity : ComponentActivity() {
                     }
                 }
             }
-            Dock(selected, 1, true, Modifier.align(Alignment.BottomCenter)) { selected = it }
+            Dock(selected, 1, true, Modifier.align(Alignment.BottomCenter), backdrop) { selected = it }
         }
     }
 
