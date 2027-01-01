@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="worker_input_placeholder">Message this member…</string>
+    <string name="worker_input_send">Send to member</string>
+    <string name="worker_input_stop">Stop member</string>
+    <string name="worker_input_stop_title">Stop this member?</string>
+    <string name="worker_input_stop_desc">Stops the member’s current run. Queued messages stay saved and paused so you can resume them later.</string>
+    <string name="worker_input_stop_confirm">Stop</string>
+    <string name="worker_input_cancel">Cancel</string>
+    <string name="worker_input_busy">Working</string>
+    <string name="worker_input_need_foreground">Return to the app with this member open before trying again</string>
+    <string name="worker_input_disconnected">The computer link is disconnected. Reconnect before trying again.</string>
+    <string name="worker_input_changed">This member or its target conversation changed. Reopen the member.</string>
+    <string name="worker_input_stale">This member conversation or request is now stale. Try again.</string>
+    <string name="worker_input_empty">Enter a message</string>
+    <string name="worker_input_failed">The action was not confirmed. Check the connection and try again.</string>
+    <string name="worker_input_not_running">This member is not running.</string>
+    <string name="worker_input_no_permission">Cannot confirm permission for this member or its computer</string>
+    <string name="worker_input_target_unavailable">This member’s target conversation is unavailable</string>
+</resources>

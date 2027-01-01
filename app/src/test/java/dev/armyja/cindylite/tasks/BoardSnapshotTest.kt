@@ -73,8 +73,8 @@ class BoardSnapshotTest {
         val snapshot = BoardSnapshot(a, listOf(input, input, task.copy(id = "done"), task.copy(id = "info")),
             listOf(waiting, waiting.copy(kind = "error"), Attention("missing", "出错", "error"),
                 Attention("done", "完成", "completed"), Attention("info", "提示", "notice")))
-        assertEquals(1, snapshot.pendingCount())
-        assertEquals(2, listOf(snapshot, snapshot.copy(computer = b)).sumOf { it.pendingCount() })
+        assertEquals(2, snapshot.pendingCount())
+        assertEquals(4, listOf(snapshot, snapshot.copy(computer = b)).sumOf { it.pendingCount() })
         assertEquals(0, snapshot.copy(tasks = emptyList()).pendingCount())
         assertEquals(1, snapshot.copy(inboxUnavailable = true, attention = emptyList()).pendingCount())
         assertEquals(2, snapshot.copy(tasks = listOf(input, task.copy(id = "missing"))).pendingCount())

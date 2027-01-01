@@ -1,4 +1,7 @@
 <resources>
+    <string name="group_api_delete_blocked">当前无法删除这条消息</string>
+    <string name="group_api_delete_changed">消息已变更或被删除，请刷新后核对</string>
+    <string name="group_api_delete_unknown">未能确认删除结果，请先刷新群聊</string>
     <string name="group_api_edit_conflict">消息已在别处修改，请刷新后重新编辑</string>
     <string name="group_api_edit_blocked">消息已被删除或无法编辑</string>
     <string name="group_api_quote_missing">无法引用这条消息，请刷新后重新选择</string>

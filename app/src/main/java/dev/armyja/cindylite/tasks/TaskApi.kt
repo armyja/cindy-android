@@ -21,14 +21,23 @@ private fun args(vararg values: Any) = JSONArray().apply { values.forEach { put(
 private fun uuid() = UUID.randomUUID().toString()
 
 class TaskApi(private val rpc: TaskRpc) {
+    private var deviceId: String? = null
+
+    constructor(rpc: TaskRpc, deviceId: String?) : this(rpc) {
+        this.deviceId = deviceId
+    }
+
     companion object {
         // Do not request session-list-messages-v1. Only the open task needs message bodies.
         val capabilities = listOf(
             "maker-event-batch-v1", "session-text-snapshot-v1", "compact-message-history-v1",
-            "tool-result-event-text-optional-v1", "tool-use-event-input-optional-v1"
+            "tool-result-event-text-optional-v1", "tool-use-event-input-optional-v1",
+            "orca-worker-activity-v1"
         )
         private const val PAGE_SIZE = 48
     }
+
+    internal data class TaskPage(val tasks: List<Task>, val workers: OrcaWorkerSnapshot)
 
     suspend fun subscribe(sessionId: String? = null) {
         val request = topics(sessionId)
@@ -47,19 +56,21 @@ class TaskApi(private val rpc: TaskRpc) {
     private fun topics(id: String?) =
         JSONObject().put("topics", args(if (id == null) "sessions" else "session:" + id))
 
-    suspend fun list(): List<Task> = listByStatus("active")
-    internal suspend fun archived(): List<Task> = listByStatus("archived")
+    suspend fun list(): List<Task> = page("active").tasks
+    internal suspend fun archived(): List<Task> = page("archived").tasks
 
-    private suspend fun listByStatus(status: String): List<Task> = withContext(Dispatchers.Default) {
+    internal suspend fun page(status: String = "active"): TaskPage = withContext(Dispatchers.Default) {
         val options = JSONObject().put("taskPage", true).put("fresh", true).put("includePinned", true)
         val result = rpc.invoke("local-db:sessions:list", args(80, status, options))
-        val rows = result as? JSONArray ?: (result as? JSONObject)?.optJSONArray("sessions")
+        val raw = result as? JSONArray ?: (result as? JSONObject)?.optJSONArray("sessions")
             ?: throw IOException(tr(R.string.task_list_unreadable))
-        rows.objects()
+        val rows = raw.objects().toList()
+        val workers = indexOrcaWorkers(rows, deviceId)
+        val tasks = rows
             .filter { it.isTaskSource(status) }
             .map { it.task() }
             .distinctBy { it.id }
-            .toList()
+        TaskPage(workers.applyTo(tasks), workers)
     }
 
     suspend fun projects(): List<String> {
@@ -121,7 +132,7 @@ class TaskApi(private val rpc: TaskRpc) {
                     it.string("sessionId") == sessionId && it.string("id") != null
                 }.toList()
                 if (page.any { it.string("id") in seen }) return@withContext HistoryPage(emptyList(), null)
-                val visible = visibleMessages(page.asReversed())
+                val visible = rpc.restoreDeliveries(sessionId, page, visibleMessages(page.asReversed()), cursor != null)
                 val trimmed = page.firstOrNull()?.optJSONObject("agentMeta")
                     ?.optBoolean("remoteRowsTrimmed") == true
                 val more = trimmed || rows.length() >= limit
@@ -197,6 +208,91 @@ class TaskApi(private val rpc: TaskRpc) {
         ) throw IOException(tr(R.string.task_send_unconfirmed))
         // Some hosts acknowledge the send without a projection. A missing projection
         // must never turn a successful send into a retry.
+        if (onQueue != null && receipt.has("pendingQueue")) {
+            val snapshot = withContext(Dispatchers.Default) {
+                runCatching { TaskQueue.parse(sessionId, receipt) }.getOrNull()
+            }
+            if (snapshot != null) onQueue(snapshot)
+        }
+    }
+
+    /**
+     * The only user-input path allowed to target a verified Worker session. Ordinary [send]
+     * keeps rejecting Worker/ACP task sources. The caller must have re-read the member table and
+     * target session first; this method re-checks the row against that verification and never
+     * retries a write.
+     */
+    internal suspend fun sendWorker(
+        expected: VerifiedWorker,
+        sessionId: String,
+        text: String,
+        leadSessionId: String,
+        leadDeviceId: String,
+        clientId: String = uuid(),
+        onQueue: ((QueueSnapshot) -> Unit)? = null
+    ) {
+        val trimmed = text.trim()
+        require(trimmed.isNotEmpty() && clientId.isNotBlank()) { tr(R.string.task_empty_message) }
+        if (sessionId.isBlank() || leadSessionId.isBlank() || leadDeviceId.isBlank() ||
+            expected.member.id.isBlank() || expected.member.sessionId.isBlank() || expected.task.id != sessionId
+        ) throw IOException(tr(R.string.worker_changed))
+        val target = expected.member.target
+        val targetSession = when (target) {
+            is WorkerTarget.Local -> target.sessionId
+            is WorkerTarget.Remote -> target.remoteSessionId
+            is WorkerTarget.Unavailable -> throw WorkerIssue(target.reason)
+        }
+        if (targetSession != sessionId) throw IOException(tr(R.string.worker_changed))
+        val row = session(sessionId)
+        if (row.string("id") != sessionId || row.string("status") != "active") throw IOException(tr(R.string.worker_changed))
+        val role = row.string("orcaRole")
+        val rowLead = row.string("orcaLeadSessionId")
+        if (role == "lead" || (role != null && role != "worker")) throw IOException(tr(R.string.worker_changed))
+        if (rowLead != null && rowLead != leadSessionId) throw IOException(tr(R.string.worker_changed))
+        when (target) {
+            is WorkerTarget.Local -> {
+                // A mislabelled remote/SSH row must never receive a local Worker message.
+                if (row.string("remoteHostId") != null || !row.isNull("orcaRemoteLead") || role == null && rowLead != null)
+                    throw IOException(tr(R.string.worker_changed))
+                val hosts = listOfNotNull(row.string("deviceLinkDeviceId"), row.string("canonicalDeviceId"))
+                if (hosts.isNotEmpty() && leadDeviceId !in hosts) throw IOException(tr(R.string.worker_wrong_host))
+            }
+            is WorkerTarget.Remote -> {
+                if (expected.member.deviceId != target.deviceId) throw IOException(tr(R.string.worker_changed))
+                val remoteLead = row.optJSONObject("orcaRemoteLead") ?: throw IOException(tr(R.string.worker_changed))
+                if (!remoteLead.isNull("releasedAt")) throw IOException(tr(R.string.worker_changed))
+                if (remoteLead.string("leadSessionId") != leadSessionId ||
+                    remoteLead.string("leadDeviceId") != leadDeviceId
+                ) throw IOException(tr(R.string.worker_wrong_host))
+            }
+            is WorkerTarget.Unavailable -> throw WorkerIssue(target.reason)
+        }
+        val kind = row.string("agentKind")
+        if (kind == "acp" && !isPluginProvider(row.string("providerId"))) {
+            throw IOException(tr(R.string.task_plugin_engine_unknown))
+        }
+        // Use the same mobile user-input protocol as an opened session. For ACP the desktop
+        // resolves the plugin engine from this session row; the explicit acp enqueue type is
+        // reserved for companion/Worker dispatch and other controlled callers.
+        val queueKind = when (kind) {
+            "cc", "claude-code" -> "claude-code"
+            "codex" -> "codex"
+            "pi" -> "pi"
+            "acp" -> "claude-code"
+            else -> throw IOException(tr(R.string.task_engine_unsupported))
+        }
+        val now = System.currentTimeMillis()
+        val item = input(row, trimmed, clientId, now, queueKind)
+        val opts = JSONObject().put("sendAtMs", now)
+        if (row.has("clearedAt")) {
+            if (row.isNull("clearedAt")) opts.put("expectedClearBoundaryMs", JSONObject.NULL)
+            else row.millis("clearedAt")?.let { opts.put("expectedClearBoundaryMs", it) }
+        }
+        val result = rpc.invoke("maker:input:enqueue", args(sessionId, item, opts))
+        val receipt = result as? JSONObject ?: throw IOException(tr(R.string.task_send_no_receipt))
+        if (receipt.string("sessionId")?.let { it != sessionId } == true || !receipt.optBoolean("accepted", true)) {
+            throw IOException(tr(R.string.task_send_unconfirmed))
+        }
         if (onQueue != null && receipt.has("pendingQueue")) {
             val snapshot = withContext(Dispatchers.Default) {
                 runCatching { TaskQueue.parse(sessionId, receipt) }.getOrNull()

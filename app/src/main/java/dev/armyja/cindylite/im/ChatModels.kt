@@ -38,7 +38,10 @@ data class ChatLine(
     val editable: Boolean = false,
     val editText: String = "",
     val quote: ChatQuote? = null,
-    internal val roomId: String? = null
+    internal val roomId: String? = null,
+    val canDelete: Boolean = false,
+    internal val imported: Boolean = false,
+    internal val mentionsSelf: Boolean = false
 )
 
 /** Messages are oldest first. The opaque decimal cursor may exceed Long.MAX_VALUE. */
@@ -76,7 +79,8 @@ internal fun JSONObject.group(id: String) = ChatGroup(
         opt("topic_post_permission") != "managers" || field("role") in setOf("owner", "admin"))
 )
 
-internal fun JSONArray.chatPage(self: String, before: String?, roomId: String, threadRootId: String? = null): ChatPage {
+internal fun JSONArray.chatPage(self: String, before: String?, roomId: String, threadRootId: String? = null,
+                               supportsDelete: Boolean = false): ChatPage {
     if (length() > 100) invalidResponse()
     val messages = LinkedHashMap<String, ChatLine>()
     var cursor: String? = null
@@ -90,7 +94,7 @@ internal fun JSONArray.chatPage(self: String, before: String?, roomId: String, t
         val number = cursor.toBigInteger()
         if (previous != null && number >= previous) invalidResponse()
         previous = number
-        row.chatLine(self, roomId, threadRootId)?.let { messages.putIfAbsent(it.id, it) }
+        row.chatLine(self, roomId, threadRootId, supportsDelete)?.let { messages.putIfAbsent(it.id, it) }
         if (index < CHAT_PROBE_SIZE) sampled = messages.size
     }
     // Advance over tombstones and thread replies as well as visible messages.
@@ -107,7 +111,8 @@ internal fun JSONObject.checkRoom(roomId: String) {
 // in a separate block. Some senders use this field for a description instead.
 private val filenameSuffix = Regex("""\.[a-zA-Z][a-zA-Z0-9]{0,11}$""")
 
-internal fun JSONObject.chatLine(self: String, roomId: String, threadRootId: String? = null): ChatLine? {
+internal fun JSONObject.chatLine(self: String, roomId: String, threadRootId: String? = null,
+                                 supportsDelete: Boolean = false): ChatLine? {
     if (optBoolean("deleted") || opt("origin") == "system") return null
     if (if (threadRootId == null) !isNull("threadRootId") else opt("threadRootId") != threadRootId) return null
     checkRoom(roomId)
@@ -122,8 +127,8 @@ internal fun JSONObject.chatLine(self: String, roomId: String, threadRootId: Str
     val title = field("title")?.takeIf { threadRootId == null }
     title?.let { parts.add(it) }
     val revision = if (isNull("revision")) 1L else chatRevision() ?: 0L
-    var editable = authorId == self && kind == "human" && revision > 0 && isNull("maskAttribution") &&
-        isNull("actingFor") && blocks.length() in 1..32
+    val own = authorId == self && kind == "human" && revision > 0 && isNull("maskAttribution") && isNull("actingFor")
+    var editable = own && blocks.length() in 1..32
     val words = ArrayList<String>()
     var quote: ChatQuote? = null
     for (index in 0 until blocks.length()) {
@@ -181,11 +186,17 @@ internal fun JSONObject.chatLine(self: String, roomId: String, threadRootId: Str
     }
     descriptions.filterTo(parts) { caption -> parts.none { it.trim() == caption } }
     if (parts.isEmpty() && media.isEmpty()) return null
+    val id = field("id") ?: invalidResponse()
+    val canDelete = supportsDelete && own && chatUuid.matches(id) && (!has("canDelete") || opt("canDelete") == true) &&
+        (!has("deleted") || opt("deleted") == false) && isNull("deletedAt") && opt("conversationKind") != "direct"
     return ChatLine(
-        field("id") ?: invalidResponse(), sequence(), authorId,
+        id, sequence(), authorId,
         author.field("name") ?: if (kind == "bot") tr(R.string.lite_buddy) else tr(R.string.lite_member),
         kind, parts.joinToString("\n"), chatTime("createdAt") ?: invalidResponse(), authorId == self,
         media.keys.toList(), media, threadRootId, optInt("replyCount", 0).coerceAtLeast(0), title,
-        opt("locked") == true, revision, editable, if (editable) words.joinToString("\n") else "", quote, roomId
+        opt("locked") == true, revision, editable, if (editable) words.joinToString("\n") else "", quote, roomId, canDelete,
+        opt("origin") == "import", optJSONArray("mentions")?.let { ids ->
+            (0 until ids.length()).any { ids.opt(it) == self }
+        } == true
     )
 }

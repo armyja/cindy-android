@@ -44,6 +44,10 @@ private val night = darkColorScheme(
 
 internal val LocalMotion = staticCompositionLocalOf { true }
 
+// Match the timeline exactly in empty space. Only scrolling content reveals the pill.
+internal val ColorScheme.timelinePill: Color
+    get() = background.copy(alpha = 0.88f)
+
 @Composable
 internal fun sendButtonColors() = IconButtonDefaults.filledIconButtonColors(
     containerColor = light.primary,

@@ -163,7 +163,7 @@ internal fun TaskComposer(
             Menu.MODEL -> if (vm != null) ModelPicker(vm, task) { menu = null }
             null -> Unit
         }
-        Spacer(Modifier.height(12.dp))
+        if (menu != Menu.MODEL) Spacer(Modifier.height(12.dp))
     }
 }
 
@@ -209,7 +209,7 @@ private fun PluginPicker(
 }
 
 @Composable
-private fun Command(icon: ImageVector, label: String, next: Boolean = false, action: () -> Unit) {
+internal fun Command(icon: ImageVector, label: String, next: Boolean = false, action: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = action).heightIn(min = 48.dp).padding(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -231,14 +231,19 @@ internal fun effortName(value: String) = when (value) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun EffortChips(levels: List<String>, selected: String, choose: (String) -> Unit) {
+internal fun EffortChips(
+    levels: List<String>, selected: String, modifier: Modifier = Modifier, enabled: Boolean = true,
+    choose: (String) -> Unit
+) {
     key(levels) {
         FlowRow(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
+            modifier = modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             levels.forEach { level ->
-                FilterChip(selected == level, { choose(level) }, { Text(effortName(level)) })
+                FilterChip(selected == level, { choose(level) }, {
+                    Text(effortName(level), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }, enabled = enabled)
             }
         }
     }
@@ -256,139 +261,17 @@ internal fun modelEngine(agent: String) = when (agent) {
 internal fun ModelPicker(vm: LiteModel, task: Task, dismiss: () -> Unit) = key(
     vm.computer?.id, vm.connected, task.id, task.agent, task.providerId, task.model, task.effort
 ) {
-    var options by remember { mutableStateOf(emptyList<ModelOption>()) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var choice by remember { mutableStateOf<ModelOption?>(null) }
-    var effort by remember { mutableStateOf("") }
-    var attempt by remember { mutableIntStateOf(0) }
-    LaunchedEffect(attempt) {
-        error = null
-        if (!vm.connected) {
-            error = tr(R.string.chat_model_reconnect)
-            return@LaunchedEffect
+    SessionModelPicker(
+        task = task,
+        connected = vm.connected,
+        busy = vm.sending || vm.readingBuddy,
+        load = { vm.models() },
+        onConfirm = { choice, effort ->
+            vm.selectModel(choice, effort)
+            dismiss()
         }
-        try {
-            options = vm.models()
-            choice = options.firstOrNull { it.pending } ?: options.firstOrNull { it.current }
-            val selected = choice
-            val level = if (selected?.pending == true) selected.pendingEffort else task.effort
-            effort = level?.takeIf { selected?.efforts?.contains(it) == true } ?: selected?.defaultEffort.orEmpty()
-            if (options.isEmpty()) error = tr(R.string.chat_model_empty)
-        } catch (e: Exception) {
-            currentCoroutineContext().ensureActive()
-            error = (e as? ModelIssue)?.message ?: tr(R.string.chat_model_incompatible)
-        }
-    }
-    val active = options.firstOrNull { it.current }
-    val pending = options.firstOrNull { it.pending }
-    val previous = pending ?: active
-    val providers = remember(options) {
-        options.distinctBy { it.providerId }.sortedByDescending { it.providerId == previous?.providerId }
-    }
-    var provider by remember(options) {
-        mutableStateOf(previous?.providerId ?: providers.firstOrNull()?.providerId)
-    }
-    val visible = remember(options, provider) {
-        options.filter { it.providerId == provider }
-            .sortedByDescending { it.agent == (previous?.agent ?: task.agent) }
-    }
-    val alternatives = visible.map { it.agent }.distinct().size > 1
-    val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
-        Text(tr(R.string.chat_model_settings), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
-        Text(listOfNotNull(modelEngine(task.agent), active?.label ?: task.model, task.effort?.let(::effortName)).joinToString(" · "),
-            Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.bodySmall,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant)
-        if (pending != null) {
-            val target = listOfNotNull(modelEngine(pending.agent),
-                pending.label, pending.pendingEffort?.let(::effortName)).joinToString(" · ")
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ProviderIcon(pending, Modifier.size(16.dp).semantics { contentDescription = pending.providerName })
-                Text(tr(R.string.chat_model_pending, target), color = colors.primary, style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        if (task.running || pending != null) {
-            Text(tr(R.string.chat_model_pending_hint),
-                Modifier.padding(vertical = 4.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        }
-        when {
-            error != null -> {
-                Text(error.orEmpty(), color = colors.error, style = MaterialTheme.typography.bodyMedium)
-                TextButton(onClick = { attempt++ }, enabled = vm.connected) { Text(tr(R.string.chat_reload)) }
-            }
-            options.isEmpty() -> Text(tr(R.string.chat_model_loading), style = MaterialTheme.typography.bodySmall)
-            else -> {
-                val sourceName = visible.firstOrNull()?.providerName.orEmpty()
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(tr(R.string.chat_provider), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-                    Text(sourceName, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                ProviderStrip(providers, provider) { source ->
-                    if (provider != source.providerId) {
-                        provider = source.providerId
-                        choice = previous?.takeIf { it.providerId == provider }
-                            ?: active?.takeIf { it.providerId == provider }
-                        val selected = choice
-                        val level = if (selected?.pending == true) selected.pendingEffort else task.effort
-                        effort = level?.takeIf { selected?.efforts?.contains(it) == true }
-                            ?: selected?.defaultEffort.orEmpty()
-                    }
-                }
-                visible.firstOrNull()?.unavailable?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = colors.error)
-                }
-                LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 255.dp),
-                    state = key(provider) { androidx.compose.foundation.lazy.rememberLazyListState() }) {
-                    items(visible, key = { "${it.agent}/${it.providerId.length}:${it.providerId}${it.model}" }) { option ->
-                        Row(Modifier.fillMaxWidth().clickable(enabled = option.unavailable == null) {
-                            if (choice != option) {
-                                val preferred = when {
-                                    option.pending -> option.pendingEffort
-                                    option.current -> task.effort
-                                    else -> effort
-                                }
-                                choice = option
-                                effort = preferred?.takeIf { it in option.efforts } ?: option.defaultEffort
-                            }
-                        }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(option.label, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                color = if (option.unavailable == null) colors.onSurface else colors.outline)
-                            if (alternatives || option.agent != task.agent) {
-                                Text(modelEngine(option.agent), Modifier.padding(horizontal = 6.dp),
-                                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-                            }
-                            if (choice == option) Icon(Icons.Rounded.Check, tr(R.string.chat_model_selected), tint = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                }
-                val current = choice
-                if (current != null && current.efforts.isNotEmpty()) {
-                    HorizontalDivider()
-                    Text(tr(R.string.chat_effort), Modifier.padding(top = 8.dp), color = colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelMedium)
-                    EffortChips(current.efforts, effort) { effort = it }
-                }
-                val previousEffort = if (pending != null) pending.pendingEffort else task.effort
-                val changed = current != null && current.unavailable == null && current.providerId == provider &&
-                    (current != previous || effort.isNotEmpty() && effort != previousEffort)
-                Button(onClick = { current?.let { vm.selectModel(it, effort) }; dismiss() },
-                    enabled = changed && vm.connected && !vm.sending && !vm.readingBuddy,
-                    modifier = Modifier.fillMaxWidth()) {
-                    Text(when {
-                        visible.none { it.unavailable == null } -> tr(R.string.chat_model_unavailable)
-                        current == null -> tr(R.string.chat_model_choose)
-                        current.agent == "acp" && current.providerId != task.providerId -> tr(R.string.chat_model_plugin)
-                        current.agent != task.agent -> tr(R.string.chat_model_switch, modelEngine(current.agent))
-                        task.running || pending != null -> tr(R.string.chat_model_submit)
-                        else -> tr(R.string.chat_model_apply)
-                    })
-                }
-            }
-        }
-    }
+    )
 }
-
 
 @Composable
 internal fun ProviderStrip(providers: List<ModelOption>, provider: String?, choose: (ModelOption) -> Unit) {

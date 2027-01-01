@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -32,7 +33,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -40,11 +40,13 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.onClick
@@ -52,11 +54,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.Message
+import dev.armyja.cindylite.tasks.removeAssistantImageMarkup
 import kotlinx.coroutines.flow.StateFlow
 import dev.armyja.cindylite.tasks.CardSegment
 import dev.armyja.cindylite.tasks.cardSegments
@@ -65,7 +69,11 @@ import dev.armyja.cindylite.tasks.ToolCall
 import dev.armyja.cindylite.tasks.ModelOption
 import dev.armyja.cindylite.tasks.UsageSource
 import dev.armyja.cindylite.tasks.TaskMenuAction
+import dev.armyja.cindylite.tasks.WorkerDispatch
+import dev.armyja.cindylite.tasks.WorkerMember
+import dev.armyja.cindylite.tasks.WorkerPreview
 import dev.armyja.cindylite.tasks.taskLink
+import dev.armyja.cindylite.tasks.workerDispatches
 import kotlinx.coroutines.ensureActive
 import java.time.Instant
 import java.time.ZoneId
@@ -77,6 +85,51 @@ internal class SendEntrance(val key: String) {
 }
 
 private class ToolAnchor(val key: String, val offset: Int)
+
+/** Reserve the activity pill for the whole running turn, even before its start time arrives. */
+internal fun floatingMetricsVisible(
+    floatingAllowed: Boolean,
+    hasRateSlot: Boolean,
+    hasController: Boolean,
+    running: Boolean,
+    needsInput: Boolean
+): Boolean = floatingAllowed &&
+    (hasRateSlot || (hasController && running && !needsInput))
+
+/** In a reversed list info.offset is the card bottom; visibility uses the card top. */
+internal fun cardTopVisible(
+    itemOffset: Int,
+    itemSize: Int,
+    viewportStartOffset: Int,
+    viewportEndOffset: Int
+): Boolean {
+    val top = itemOffset + itemSize
+    return top in viewportStartOffset..viewportEndOffset
+}
+
+internal data class CardScrollAnchor(val index: Int, val offset: Int)
+
+/**
+ * Anchor a report/dispatch toggle to the stable item above it in the reversed list in the same
+ * state update (no post-layout frame compensation). Collapsing from a scrolled position where
+ * the header is off-screen brings the collapsed card itself into view instead of jumping away.
+ */
+internal fun cardScrollAnchor(
+    infoIndex: Int,
+    infoOffset: Int,
+    infoSize: Int,
+    totalItems: Int,
+    expanded: Boolean,
+    topVisible: Boolean
+): CardScrollAnchor {
+    val total = totalItems.coerceAtLeast(1)
+    val index = infoIndex.coerceIn(0, total - 1)
+    if (expanded || topVisible) {
+        val neighbor = (index + 1).coerceAtMost(total - 1)
+        return CardScrollAnchor(neighbor, -(infoOffset + infoSize))
+    }
+    return CardScrollAnchor(index, 0)
+}
 
 @Composable
 fun ChatScreen(
@@ -104,8 +157,53 @@ fun ChatScreen(
     historyBusy: Boolean = taskController?.historyBusy ?: loading,
     failed: Boolean = taskController?.issue != null,
     liveCard: StateFlow<String?>? = taskController?.reply?.openCard,
-    liveMessageId: String? = taskController?.liveId
-) = key(task.id) {
+    liveMessageId: String? = taskController?.liveId,
+    workers: List<WorkerMember>? = null,
+    workerPreview: WorkerPreview? = null,
+    onOpenWorker: ((WorkerMember) -> Unit)? = null,
+    onCloseWorker: (() -> Unit)? = null,
+    onOlderWorker: (() -> Unit)? = null,
+    onRetryWorker: (() -> Unit)? = null,
+    rateSlot: (@Composable (Modifier) -> Unit)? = null
+) {
+    val shownPreview = (workerPreview ?: taskController?.workerPreview)?.takeIf { it.leadSessionId == task.id }
+    val shownWorkers = workers ?: taskController?.leadWorkers.orEmpty()
+    val covered = shownPreview != null
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    LaunchedEffect(covered) { if (covered) focusManager.clearFocus() }
+    val drawerCovered = LocalDrawerCover.current
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier.fillMaxSize().then(
+                if (covered) Modifier
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Final)
+                                event.changes.forEach { if (!it.isConsumed) it.consume() }
+                            }
+                        }
+                    }
+                    .clearAndSetSemantics {} else Modifier
+            )
+        ) {
+        CompositionLocalProvider(LocalDrawerCover provides (drawerCovered || covered)) {
+    key(task.id) {
+    val openWorker: ((WorkerMember) -> Unit)? = onOpenWorker ?: taskController?.let { vm -> { item: WorkerMember -> vm.openWorker(item) } }
+    val topicOnly = group?.target?.group?.topicMode == true && group.thread == null &&
+        group.editing == null && !group.composingTopic
+    val floatingAllowed = !readOnly && !topicOnly
+    val showCollab = floatingAllowed && openWorker != null && task.orcaRole == "lead"
+    val showMetrics = floatingMetricsVisible(
+        floatingAllowed = floatingAllowed,
+        hasRateSlot = rateSlot != null,
+        hasController = taskController != null,
+        running = task.running,
+        needsInput = task.needsInput
+    )
+    LaunchedEffect(task.id, task.orcaRole, connected) {
+        if (task.orcaRole == "lead") taskController?.ensureWorkers(task)
+    }
     var confirmStop by remember(task.running, readOnly) { mutableStateOf(false) }
     val motion = LocalMotion.current
     var sends by remember { mutableIntStateOf(0) }
@@ -129,17 +227,18 @@ fun ChatScreen(
         var renaming by remember(task.id, titleRpc) { mutableStateOf(false) }
         val controller = taskController?.takeIf { taskTools && !it.readingBuddy && !it.verifyingLink }
         var details by remember(task.id, controller?.computer?.id) { mutableStateOf(false) }
-        var pickingModel by remember(task.id, titleRpc) { mutableStateOf(false) }
         val rename: (() -> Unit)? = if (titleRpc == null) null else ({ renaming = true })
         if (group != null) RoomHeader(group, onBack, onRefresh)
         else ChatHeader(task, deviceName, onBack, { details = true }, rename)
         if (details) {
             key(task.id, controller?.sessionRpc, task.providerId, task.agent, task.model, task.archived) {
-                var usage by remember { mutableStateOf<UsageSource?>(null) }
+                var usage by remember(connected) { mutableStateOf<UsageSource?>(null) }
+                var quotaLoading by remember(connected) { mutableStateOf(connected && controller != null && !task.archived) }
                 var model by remember { mutableStateOf<ModelOption?>(null) }
                 if (controller != null && connected && !task.archived) {
                     LaunchedEffect(Unit) {
                         try { usage = controller.menuUsage(task) } catch (_: Exception) { ensureActive() }
+                        quotaLoading = false
                     }
                     LaunchedEffect(Unit) {
                         try { model = controller.models().firstOrNull { it.current } }
@@ -147,18 +246,17 @@ fun ChatScreen(
                     }
                 }
                 val active = controller?.takeUnless { task.archived }
-                TaskOptionsSheet(task, deviceName, connected, loading, { details = false }, onRefresh,
-                    onRename = rename, onModel = active?.let { { pickingModel = true } },
+                TaskOptionsSheet(task, deviceName, connected, { details = false },
+                    onRename = rename,
                     onPin = active?.let { { it.pinFromMenu(task) } },
                     onArchive = controller?.let { vm -> {
                         vm.menuAction(task, if (task.archived) TaskMenuAction.RESTORE else TaskMenuAction.ARCHIVE)
                     } },
                     onDelete = controller?.let { { it.menuAction(task, TaskMenuAction.DELETE) } },
                     archived = task.archived, link = controller?.computer?.id?.let { taskLink(task.id, it) },
-                    usage = usage, model = model, busy = sending)
+                    usage = usage, model = model, busy = sending, quotaLoading = quotaLoading)
             }
         }
-        if (pickingModel && titleRpc != null) ModelPicker(taskController, task) { pickingModel = false }
         if (renaming && titleRpc != null) {
             TaskTitleDialog(task, titleRpc, { title ->
                 taskController.titleSaved(titleRpc, task.id, title)
@@ -172,15 +270,94 @@ fun ChatScreen(
         }
         val timeline = remember(messages, entries) {
             if (entries.isEmpty()) messages else {
-                val ids = entries.mapTo(hashSetOf()) { it.clientId }
-                messages.filterNot { it.role == "user" && it.clientId in ids }
+                // Match persisted and temporary rows by their real message clientId so an
+                // optimistic Worker/Lead copy never appears beside its queued entry.
+                val ids = entries.mapNotNullTo(hashSetOf()) { entry ->
+                    entry.clientId.takeIf { it.isNotBlank() }
+                }
+                messages.filterNot { message ->
+                    message.clientId.isNotBlank() && message.clientId in ids
+                }
             }
         }
-        Timeline(
-            timeline, live, connected && task.running && !task.needsInput, loading, hasOlder, connected, onOlder,
-            Modifier.weight(1f).fillMaxWidth(), if (motion) entrance else null, taskController,
-            historyCursor, historyBusy, failed, group, liveCard, liveMessageId
-        )
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val density = LocalDensity.current
+            val pillHeight = sessionPillHeight(density)
+            val available = (maxWidth - 24.dp).coerceAtLeast(0.dp)
+            val singleRow = floatingBarsSingleRow(available.value, density.fontScale, showCollab, showMetrics)
+            val barHeight = floatingBarsHeight(showCollab, showMetrics, singleRow, pillHeight, 6.dp)
+            val reserved = if (barHeight > 0.dp) barHeight + 12.dp else 0.dp
+            Timeline(
+                remember(timeline, shownWorkers) {
+                    dev.armyja.cindylite.tasks.resolveOrcaSenders(timeline, shownWorkers)
+                }, live, connected && task.running && !task.needsInput, loading, hasOlder, connected, onOlder,
+                Modifier.fillMaxSize(), if (motion) entrance else null, taskController,
+                historyCursor, historyBusy, failed, group, liveCard, liveMessageId, task.id, shownWorkers,
+                bottomInset = reserved
+            )
+            if (showCollab || showMetrics) {
+                Box(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    val gap = 8.dp
+                    val usable = (available - gap).coerceAtLeast(0.dp)
+                    val collabCap = if (showMetrics) usable * 0.5f else available
+                    val metricsCap = if (showCollab) usable * 0.5f else available
+                    if (singleRow) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = when {
+                                showCollab && showMetrics -> Arrangement.SpaceBetween
+                                showMetrics -> Arrangement.End
+                                else -> Arrangement.Start
+                            },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (showCollab) Box(Modifier.widthIn(max = collabCap)) {
+                                WorkerBar(
+                                    workers = shownWorkers,
+                                    selectedWorkerId = (workerPreview ?: taskController?.workerPreview)?.worker?.id,
+                                    enabled = connected && taskController?.verifyingLink != true,
+                                    visible = task.orcaRole == "lead",
+                                    controller = taskController
+                                ) { openWorker?.invoke(it) }
+                            }
+                            if (showMetrics) Box(
+                                Modifier.widthIn(max = metricsCap),
+                                contentAlignment = Alignment.CenterEnd
+                            ) {
+                                SessionRateSlot(rateSlot, task, taskController, connected)
+                            }
+                        }
+                    } else {
+                        Column(
+                            Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (showCollab) Box(
+                                Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                WorkerBar(
+                                    workers = shownWorkers,
+                                    selectedWorkerId = (workerPreview ?: taskController?.workerPreview)?.worker?.id,
+                                    enabled = connected && taskController?.verifyingLink != true,
+                                    visible = task.orcaRole == "lead",
+                                    controller = taskController
+                                ) { openWorker?.invoke(it) }
+                            }
+                            if (showMetrics) Box(
+                                Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.CenterEnd
+                            ) {
+                                SessionRateSlot(rateSlot, task, taskController, connected)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (!readOnly && group?.target?.group?.topicMode == true && group.thread == null &&
             group.editing == null && !group.composingTopic) {
             TextButton(group::startTopic, Modifier.fillMaxWidth(), enabled = connected && !sending) {
@@ -195,7 +372,7 @@ fun ChatScreen(
             )
         } else {
             if (taskController != null) {
-                taskController.questions?.let { state ->
+                if (!covered) taskController.questions?.let { state ->
                     val approval = state.permission?.takeIf { it.sessionId == task.id }
                     val plan = state.plan?.takeIf { it.sessionId == task.id }
                     val question = state.pending?.takeIf { it.sessionId == task.id }
@@ -214,10 +391,10 @@ fun ChatScreen(
                         else if (state.desktopOnly) PermissionDesktopHint(deviceName, state.desktopTitle)
                     }
                 }
-                TurnActivity(task, taskController, connected)
                 QueuePanel(task.id, entries, !connected || sending, taskController::steer,
                     taskController::cancelQueued, queue?.running ?: task.running, queue?.paused == true,
-                    taskController::resumeQueue, taskController::editQueued)
+                    taskController::resumeQueue, taskController::editQueued,
+                    shownWorkers, taskController::toggleQueueHold, taskController::moveQueueFirst)
             }
             val submit = {
                 onSend()
@@ -242,6 +419,31 @@ fun ChatScreen(
             }
         )
     }
+    }
+        }
+        }
+        if (shownPreview != null) {
+            WorkerPreviewScreen(
+                preview = shownPreview,
+                workers = shownWorkers,
+                onBack = onCloseWorker ?: { taskController?.closeWorkerPreview(); Unit },
+                onOlder = onOlderWorker ?: { taskController?.refreshWorker(older = true); Unit },
+                onRetry = onRetryWorker ?: { taskController?.retryWorker(); Unit },
+                controller = taskController
+            )
+        }
+    }
+}
+
+@Composable
+private fun SessionRateSlot(
+    rateSlot: (@Composable (Modifier) -> Unit)?,
+    task: Task,
+    taskController: dev.armyja.cindylite.LiteModel?,
+    connected: Boolean
+) {
+    if (rateSlot != null) rateSlot(Modifier)
+    else if (taskController != null) TurnActivity(task, taskController, connected)
 }
 
 @Composable
@@ -249,14 +451,7 @@ private fun ChatHeader(
     task: Task, deviceName: String, onBack: () -> Unit, onDetails: () -> Unit, rename: (() -> Unit)?
 ) {
     val colors = MaterialTheme.colorScheme
-    val engine = when (task.agent) {
-        "claude-code", "cc" -> "Claude Code"
-        "codex" -> "Codex"
-        "pi" -> "Pi"
-        else -> task.agent
-    }
-    val model = listOf(task.model, engine).filter(String::isNotBlank).distinct().joinToString(" · ")
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp),
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr(R.string.chat_back_to_tasks)) }
         Column(Modifier.weight(1f).padding(vertical = 3.dp)) {
@@ -266,11 +461,7 @@ private fun ChatHeader(
                 .pointerInput(task.id) { detectTapGestures(onDoubleTap = { edit.value?.invoke() }) }
             Text(task.title, modifier = titleTarget, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                if (model.isNotEmpty()) HeaderPill(model, Modifier.weight(1.15f, fill = false))
-                if (deviceName.isNotBlank()) HeaderPill(deviceName, Modifier.weight(1f, fill = false), true)
-            }
+            if (deviceName.isNotBlank()) HeaderPill(deviceName, Modifier, true)
         }
         IconButton(onClick = onDetails) {
             Icon(Icons.Rounded.MoreHoriz, tr(R.string.chat_details_refresh), Modifier.size(22.dp))
@@ -294,19 +485,26 @@ private fun HeaderPill(value: String, modifier: Modifier, device: Boolean = fals
 }
 
 @Composable
-private fun Timeline(
+internal fun Timeline(
     messages: List<Message>, live: String, running: Boolean, loading: Boolean, hasOlder: Boolean,
     connected: Boolean, onOlder: () -> Unit, modifier: Modifier, entrance: SendEntrance?,
     controller: dev.armyja.cindylite.LiteModel?, cursor: String?, historyBusy: Boolean, failed: Boolean,
-    room: dev.armyja.cindylite.Conversations?, liveCard: StateFlow<String?>?, liveMessageId: String?
+    room: dev.armyja.cindylite.Conversations?, liveCard: StateFlow<String?>?, liveMessageId: String?,
+    stateKey: String = "", workers: List<WorkerMember> = emptyList(), bottomInset: Dp = 0.dp
 ) {
     val reading = LocalChatVisit.current?.reading
     var expanded by remember { mutableStateOf(reading?.expanded.orEmpty()) }
+    var reportOverrides by remember(stateKey) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var reportReveal by remember(stateKey) { mutableStateOf<String?>(null) }
     val locales = LocalConfiguration.current.locales
     val slices = remember(locales) { MessageSlices<Part>() }
-    val history = remember(messages, expanded, slices) {
-        historyParts(messages, expanded, slices.update(messages) { row -> buildList { addParts(row) } })
+    val history = remember(messages, expanded, slices, workers) {
+        historyParts(messages, expanded, slices.update(messages) { row -> buildList { addParts(row) } }, workers)
     }
+    // Keep an active transfer alive when its row scrolls off screen.
+    val transfers = if (controller != null && remember(history) { history.any { it.delivery != null } }) {
+        key(controller.visit) { rememberFileTransfers(controller) }
+    } else null
     // Restore before the first layout. Scrolling after the screen is visible flashes the latest message.
     val restored = remember(reading) { reading?.restore(history.size) { history[it].key } }
     val state = rememberLazyListState(restored?.first ?: 0, restored?.second ?: 0)
@@ -377,6 +575,10 @@ private fun Timeline(
     val searchQuery = controller?.searchQuery
     val rpc = controller?.sessionRpc
     var context by remember(rpc, controller?.visit) { mutableStateOf<Pair<String, String>?>(null) }
+    if (connected && !loading && !failed && anchorId == null && context == null && detailId == null &&
+        live.isEmpty() && history.isNotEmpty() && nearEnd) {
+        VisibleMessage(state, "history/" + history.first().key, messages.lastOrNull()?.id, controller, room)
+    }
     context?.let { (id, keyword) ->
         val task = controller?.selected
         if (task != null && rpc != null) SearchContextSheet(rpc, task.id, id, keyword) { context = null }
@@ -385,6 +587,7 @@ private fun Timeline(
         if (anchorId != null && !loading && connected && !controller.verifyingLink) {
             val row = if (searchQuery != null) messages.singleOrNull { it.clientId == anchorId }
                 else messages.firstOrNull { it.id == anchorId || it.clientId == anchorId }
+            reportReveal = workerReportRevealId(row, searchQuery)
             val index = when {
                 row == null -> -1
                 searchQuery != null -> history.matchingPart(row.id, searchQuery)
@@ -414,11 +617,37 @@ private fun Timeline(
             onDispose { }
         }
     }
+    fun toggleCardExpanded(rowKey: String, id: String, expanded: Boolean) {
+        val layout = state.layoutInfo
+        val info = layout.visibleItemsInfo.firstOrNull {
+            it.key == "history/" + rowKey
+        }
+        if (info != null) {
+            follow = false
+            val anchor = cardScrollAnchor(
+                infoIndex = info.index,
+                infoOffset = info.offset,
+                infoSize = info.size,
+                totalItems = layout.totalItemsCount,
+                expanded = expanded,
+                topVisible = cardTopVisible(
+                    itemOffset = info.offset,
+                    itemSize = info.size,
+                    viewportStartOffset = layout.viewportStartOffset,
+                    viewportEndOffset = layout.viewportEndOffset
+                )
+            )
+            state.requestScrollToItem(anchor.index, anchor.offset)
+        }
+        reportOverrides = setWorkerReportExpanded(reportOverrides, id, expanded)
+    }
     // Reverse layout puts older messages at the high indices. Wait for the new page to
     // be measured before looking at the edge again, including after a fast fling.
     if (hasOlder && connected) {
         val busy by rememberUpdatedState(historyBusy || loading)
-        val expected by rememberUpdatedState(history.size + stream.size + (if (waiting) 1 else 0) + 1)
+        val expected by rememberUpdatedState(
+            history.size + stream.size + (if (waiting) 1 else 0) + 1 + 1
+        )
         val loadPage by rememberUpdatedState(onOlder)
         LaunchedEffect(state, cursor) {
             fun closeToTop(): Boolean {
@@ -447,7 +676,7 @@ private fun Timeline(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             state = state,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 4.dp + bottomInset),
             reverseLayout = true,
             verticalArrangement = Arrangement.Top
         ) {
@@ -474,7 +703,17 @@ private fun Timeline(
                 val streaming = index < layoutRows.size
                 val row = if (streaming && index == 0) newest ?: partAt(index) else partAt(index)
                 val marks = row.marks
-                if (marks != null) {
+                if (row.delivery != null) {
+                    DeliveredFileCard(row.key, row.pictureOwner, row.delivery, transfers,
+                        connected && controller?.verifyingLink != true)
+                } else if (row.taskPictures.isNotEmpty()) {
+                    if (controller != null) key(controller.visit, controller.sessionRpc) {
+                        CloudMedia(row.taskPictures, emptyMap(), connected && !controller.verifyingLink, false,
+                            taskGallery = true) { url, thumbnail ->
+                            controller.taskPicture(row.pictureOwner, url, thumbnail)
+                        }
+                    }
+                } else if (marks != null) {
                     val open = row.key in expanded
                     ToolSummary(row.createdAt, row.workEnd, running && row.atTail && layoutRows.isEmpty(), open, marks) {
                         val header = state.layoutInfo.visibleItemsInfo.firstOrNull { info -> info.key == "history/" + row.key }
@@ -488,10 +727,17 @@ private fun Timeline(
                     ToolEntry(row.tool, running && row.atTail && row.tool.result == null && layoutRows.isEmpty()) {
                         detailId = row.tool.rowId
                     }
+                } else if (row.dispatch != null) {
+                    WorkerDispatchPart(row, row.dispatch!!, reportOverrides, searchQuery,
+                        { id, expanded -> toggleCardExpanded(row.key, id, expanded) },
+                        showSelection, controller)
                 } else MessagePart(row, if (streaming) liveCopy else null, showSelection, cardCache,
                     if (!streaming && row.key == entrance?.key) entrance else null,
                     if (streaming && (persistId == null || row.card == null)) null else controller,
-                    if (streaming) null else room, if (streaming) liveCard else null)
+                    if (streaming) null else room, if (streaming) liveCard else null,
+                    reportOverrides, searchQuery, reportReveal) { id, expanded ->
+                        toggleCardExpanded(row.key, id, expanded)
+                    }
             }
             if (hasOlder) item(key = "older") {
                 if (failed && connected && !historyBusy) {
@@ -502,6 +748,8 @@ private fun Timeline(
                     Spacer(Modifier.height(1.dp))
                 }
             }
+            // Stable small neighbor for the oldest card, including paging/search/streaming indices.
+            item(key = "anchor/end") { Spacer(Modifier.height(1.dp)) }
         }
         // A short handshake is invisible. Never replace cached messages with a loading state.
         if (history.isEmpty() && stream.isEmpty() && !hasOlder) {
@@ -519,7 +767,7 @@ private fun Timeline(
         }
         if (!nearEnd) {
             SmallFloatingActionButton(
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp + bottomInset),
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 shape = CircleShape,
@@ -542,7 +790,11 @@ internal data class Part(
     val workEnd: Long? = null, val atTail: Boolean = false,
     val client: String = "", val cloudImages: List<String> = emptyList(), val marks: ToolMarks? = null,
     val mediaLabels: Map<String, String> = emptyMap(), val card: CardSegment? = null,
-    val cardMessage: String = "", val cardIndex: Int = -1
+    val cardMessage: String = "", val cardIndex: Int = -1,
+    val pictureOwner: String = "", val taskPictures: List<String> = emptyList(),
+    val delivery: dev.armyja.cindylite.tasks.DeliveredFile? = null,
+    val reportParts: List<Part> = emptyList(),
+    val dispatch: WorkerDispatch? = null
 )
 
 // The timeline is reversed. Prefer the earliest chunk containing the literal
@@ -559,9 +811,23 @@ internal fun List<Part>.matchingPart(rowId: String, query: String): Int {
 
 private fun Message.isTool() = tool != null
 
-private fun historyParts(
-    messages: List<Message>, expanded: Set<String>, slices: List<List<Part>>
+internal fun historyParts(
+    messages: List<Message>, expanded: Set<String>, slices: List<List<Part>>,
+    workers: List<WorkerMember> = emptyList()
 ): List<Part> = buildList<Part> {
+    // Prefer the answer over its tool copy, within this turn only. Keep media visible
+    // when the work log is closed and give each gallery its own stable lazy-list key.
+    val images = timelinePictures(messages)
+    fun gallery(row: Message) {
+        images[row.id]?.let { urls ->
+            add(Part("media/" + row.id + "/images", "pictures", row.createdAt, "", "", true, true,
+                false, 0, pictureOwner = row.id, taskPictures = urls))
+        }
+        row.deliveredFiles.forEachIndexed { index, file ->
+            add(Part("delivery/${row.id}/$index/file", "file", row.createdAt, "", "", true, true,
+                false, 0, pictureOwner = row.id, delivery = file))
+        }
+    }
     var next = 0
     while (next < messages.size) {
         val start = next
@@ -570,7 +836,23 @@ private fun historyParts(
             while (next < messages.size && messages[next].isTool()) next++
         }
         if (!row.isTool()) {
-            addAll(slices[start])
+            val rowParts = slices[start]
+            if (isCollapsibleReportRole(row.role) && rowParts.isNotEmpty()) {
+                // One logical report owns every split fragment so collapse can never leak later pieces.
+                val first = rowParts.first()
+                val full = first.fullText.ifEmpty { row.text }
+                add(first.copy(
+                    text = full,
+                    fullText = full,
+                    first = true,
+                    last = true,
+                    author = first.author ?: row.author ?: if (row.role == "lead") {
+                        tr(R.string.orca_sender_lead)
+                    } else null,
+                    reportParts = rowParts
+                ))
+            } else addAll(rowParts)
+            gallery(row)
         } else {
             // A page can extend a tool run at either end. Preserve an open run's anchor.
             val key = if (expanded.isEmpty()) null else (start until next)
@@ -589,9 +871,61 @@ private fun historyParts(
                 add(Part(item.id + "/0", "tool", item.createdAt, "", "", true, true,
                     false, 0, tool = item.tool, atTail = tail))
             }
+            // Dispatch cards stay visible whether the tool run is collapsed or expanded.
+            for (i in start until next) {
+                val item = messages[i]
+                val call = item.tool ?: continue
+                val dispatches = call.workerDispatches(workers)
+                for ((index, dispatch) in dispatches.withIndex()) {
+                    val body = dispatch.body.orEmpty()
+                    add(Part(
+                        key = "dispatch/" + item.id + "/" + index + "/0",
+                        role = "dispatch",
+                        createdAt = item.createdAt,
+                        text = body,
+                        fullText = body,
+                        first = true,
+                        last = true,
+                        startsInCode = false,
+                        offset = 0,
+                        dispatch = dispatch
+                    ))
+                }
+            }
+            for (i in start until next) gallery(messages[i])
         }
     }
 }.asReversed()
+
+internal fun timelinePictures(rows: List<Message>): Map<String, List<String>> {
+    if (rows.none { it.taskImages.isNotEmpty() }) return emptyMap()
+    val byRow = mutableMapOf<String, List<String>>()
+    val inAnswer = hashSetOf<String>()
+    val emitted = hashSetOf<String>()
+    var start = 0
+    while (start < rows.size) {
+        var end = start + 1
+        while (end < rows.size && rows[end].role != "user") end++
+        inAnswer.clear()
+        emitted.clear()
+        for (i in start until end) {
+            val row = rows[i]
+            if (row.role == "assistant" && row.taskImages.isNotEmpty()) {
+                byRow[row.id] = row.taskImages
+                inAnswer.addAll(row.taskImages)
+            }
+        }
+        for (i in start until end) {
+            val row = rows[i]
+            if (row.tool != null && row.taskImages.isNotEmpty()) {
+                val remaining = row.taskImages.filter { it !in inAnswer && emitted.add(it) }
+                if (remaining.isNotEmpty()) byRow[row.id] = remaining
+            }
+        }
+        start = end
+    }
+    return byRow
+}
 
 @Composable
 private fun ToolSummary(start: Long, end: Long?, active: Boolean, open: Boolean, marks: ToolMarks, toggle: () -> Unit) {
@@ -643,8 +977,12 @@ internal class StreamChunks {
 
 internal fun MutableList<Part>.addParts(message: Message) {
     if (message.role !in visibleRoles) return
-    val segments = if (message.role == "assistant") cardSegments(message.text) else emptyList()
-    if (segments.isEmpty()) splitMessage(message, message.text, maxChars = 1536)
+    val body = if (message.taskImages.isEmpty()) message.text else
+        removeAssistantImageMarkup(message.text, message.taskImages).trim().let {
+            if (it == tr(R.string.lite_image) || it == tr(R.string.lite_attachment)) "" else it
+        }
+    val segments = if (message.role == "assistant") cardSegments(body) else emptyList()
+    if (segments.isEmpty()) splitMessage(message, body, maxChars = 1536)
     else richParts(message, segments, streaming = false)
 }
 
@@ -670,7 +1008,7 @@ private fun MutableList<Part>.richParts(message: Message, segments: List<CardSeg
     }
 }
 
-private fun MutableList<Part>.splitMessage(
+internal fun MutableList<Part>.splitMessage(
     message: Message, text: String, maxChars: Int, resume: Part? = null, streaming: Boolean = false
 ) {
     var start = resume?.offset ?: 0
@@ -714,7 +1052,7 @@ private fun MutableList<Part>.splitMessage(
     }
 }
 
-private val visibleRoles = setOf("user", "assistant", "system", "error")
+private val visibleRoles = setOf("user", "assistant", "system", "error", "worker", "lead")
 private const val fence = "```"
 private fun String.isFence(): Boolean = trimStart().startsWith(fence)
 
@@ -725,10 +1063,20 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                         cardCache: CardLayoutCache, entrance: SendEntrance? = null,
                         controller: dev.armyja.cindylite.LiteModel? = null,
                         room: dev.armyja.cindylite.Conversations? = null,
-                        liveCard: StateFlow<String?>? = null) {
+                        liveCard: StateFlow<String?>? = null,
+                        reportOverrides: Map<String, Boolean> = emptyMap(),
+                        reportSearchQuery: String? = null,
+                        reportRevealId: String? = null,
+                        onReportExpanded: ((String, Boolean) -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     val user = part.role == "user"
     val error = part.role == "error"
+    if (isCollapsibleReportRole(part.role) && part.reportParts.isNotEmpty()) {
+        val reportId = part.key.substringBeforeLast('/')
+        WorkerReportPart(part, reportOverrides, reportSearchQuery, reportRevealId == reportId,
+            onReportExpanded ?: { _, _ -> }, showSelection, controller)
+        return
+    }
     if (part.role == "system") {
         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Terminal, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
@@ -742,11 +1090,14 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
         user -> tr(R.string.chat_me)
         error -> tr(R.string.chat_failed)
         liveCopy != null -> tr(R.string.chat_replying)
-        else -> part.author ?: "Cindy"
+        part.author != null -> part.author
+        part.role == "lead" -> tr(R.string.orca_sender_lead)
+        part.role == "worker" -> tr(R.string.orca_sender_worker)
+        else -> "Cindy"
     }
     val context = LocalContext.current
     val groupLine = if (room?.target?.group != null) room.line(part.key.substringBeforeLast('/')) else null
-    val actions = if (room != null && groupLine != null) groupMessageActions(room, groupLine) else emptyMap()
+    val actions = if (room != null && groupLine != null) groupActionsWithConfirmation(room, groupLine) else emptyMap()
     fun snapshot() = MessageSelection(liveCopy?.value ?: part.fullText,
         rowId = if (user && part.client.isNotBlank()) part.key.substringBeforeLast('/') else null,
         clientId = part.client, whole = part.first && part.last && liveCopy == null)
@@ -794,7 +1145,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                 }
             }
             if (room != null && part.cloudImages.isNotEmpty()) key(room.target?.key) {
-                CloudMedia(part.cloudImages, part.mediaLabels, room.ready, user, room::preview)
+                CloudMedia(part.cloudImages, part.mediaLabels, room.ready, user, load = room::preview)
             }
         }
         if (part.text.isBlank() && part.cloudImages.isNotEmpty()) return@Column
@@ -849,18 +1200,22 @@ private fun Composer(
     val motion = LocalMotion.current
     val editing = group?.editing
     val canSend = connected && (draft.isNotBlank() || group?.image != null) && !sending &&
-        (editing == null || draft.trim() != editing.editText.trim()) &&
-        (group?.composingTopic != true || group.topicTitle.isNotBlank())
-    var picking by remember { mutableStateOf(false) }
+        (editing == null || draft.trim() != editing.editText.trim())
     val focus = remember { FocusRequester() }
+    val editor = rememberGroupEditor(group, draft)
+    val inGroup = group?.target?.group != null
     if (group != null) {
         GroupComposerContext(group)
         if (editing == null) GroupPreview(group)
-        LaunchedEffect(group.replyingTo?.id, editing?.id, group.mentions.size, picking) {
-            if (!picking && (group.replyingTo != null || editing != null || group.mentions.isNotEmpty()))
-                focus.requestFocus()
+        LaunchedEffect(group.replyingTo?.id, editing?.id) {
+            if (group.replyingTo != null || editing != null) focus.requestFocus()
         }
-        if (picking) GroupMemberPicker(group) { picking = false }
+        val query = if (focused && group.canMention) editor.query(group.members) else null
+        BackHandler(query != null, editor::dismiss)
+        if (query != null) GroupMemberSuggestions(group, query.query, editor::dismiss) { member ->
+            editor.choose(group, member)
+            focus.requestFocus()
+        }
     }
     val border by animateColorAsState(
         if (focused) colors.primary.copy(alpha = 0.72f) else colors.outlineVariant,
@@ -877,21 +1232,14 @@ private fun Composer(
         shape = RoundedCornerShape(24.dp),
         border = BorderStroke(1.dp, border)
     ) {
-        Row(Modifier.padding(start = 14.dp, end = 1.dp),
+        Row(Modifier.padding(start = if (inGroup && editing == null) 2.dp else 14.dp, end = 1.dp),
             verticalAlignment = Alignment.Bottom) {
             if (group != null && editing == null) GroupMediaPicker(group)
-            if (group?.target?.group != null && editing == null) {
-                IconButton({ picking = true }, Modifier.width(40.dp), enabled = group.canMention) {
-                    Icon(Icons.Rounded.AlternateEmail, tr(R.string.group_mention), Modifier.size(20.dp))
-                }
-            }
             BasicTextField(
-                value = draft,
-                readOnly = sending && editing != null,
-                onValueChange = { next ->
-                    if (group?.canMention == true && opensMemberPicker(draft, next)) picking = true
-                    else onDraft(next)
-                },
+                value = editor.value,
+                readOnly = sending && inGroup,
+                onValueChange = { editor.change(it, group, onDraft) },
+                visualTransformation = editor.transformation(colors.primary),
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus).onFocusChanged { focused = it.isFocused },
                 maxLines = 5,
                 textStyle = inputStyle,

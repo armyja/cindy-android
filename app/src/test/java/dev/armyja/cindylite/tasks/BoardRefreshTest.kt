@@ -6,8 +6,10 @@ import dev.armyja.cindylite.net.LinkError
 import dev.armyja.cindylite.net.LoginRequired
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -17,6 +19,68 @@ class BoardRefreshTest : LocalizedTest() {
     private val other = pc.copy(id = "other", name = "Second")
     private val task = Task("work", "Demo", null, "codex", "model", 1L, false, "")
     private val board = BoardSnapshot(pc, listOf(task), emptyList(), inboxUnavailable = true)
+
+    @Test fun tabChangesReuseRecentBoardsButRecheckStaleUnreadResults() {
+        val window = BoardRefreshWindow()
+        assertFalse(window.expired(100_000))
+        window.finished(100_000, false)
+        window.finished(159_000, true)
+        assertFalse(window.expired(159_999))
+        assertTrue(window.expired(160_000))
+        window.finished(160_000, false)
+        assertFalse(window.expired(160_010))
+    }
+
+    @Test fun parallelTimeoutKeepsOnlyVisibleCachedAlertsAndRunsAndHonorsNewPrivateRooms() = runTest {
+        val before = listOf(task, task.copy(id = "private"), task.copy(id = "gone"))
+        val previous = board.copy(tasks = before,
+            attention = before.map { Attention(it.id, "", "completed", "v:1") },
+            unreadRuns = before.associate { it.id to UnreadRuns(listOf("run-${it.id}")) })
+        val api = WorkspaceApi { channel, _ ->
+            when (channel) {
+                "maker:list-active", "maker:schedule:list-sidebar-index-runs" -> awaitCancellation()
+                "maker:remote-resources:list" -> JSONObject("""{"collectionId":"teammates","items":[
+                    {"ref":{"id":"bot","collectionId":"teammates","kind":"bot"},"display":{"title":"Buddy"},
+                     "links":[{"rel":"conversation","target":{"kind":"session","sessionId":"private"}}]}
+                ]}""")
+                "maker:bot-delegations:list" -> JSONObject("""{"ok":true,"delegations":[]}""")
+                else -> fail("unexpected request $channel")
+            }
+        }
+        val after = api.enrichBoard(pc, before.take(2), emptyList(), previous) {}
+        assertEquals(2_500L, testScheduler.currentTime)
+        assertTrue(after.inboxUnavailable)
+        assertEquals(listOf(task), after.tasks)
+        assertEquals(listOf(previous.attention.first()), after.attention)
+        assertEquals(mapOf(task.id to UnreadRuns(listOf("run-work"))), after.unreadRuns)
+        assertEquals(1, after.pendingCount())
+    }
+
+    @Test fun optionalIndexFailureDoesNotOverwriteFreshActivityOrResurrectReadResults() = runBlocking {
+        val previous = board.copy(attention = listOf(Attention(task.id, "", "completed", "v:1")),
+            unreadRuns = mapOf(task.id to UnreadRuns(listOf("run"))))
+        var indexAvailable = false
+        val api = WorkspaceApi { channel, _ ->
+            when (channel) {
+                "maker:list-active" -> JSONArray()
+                "maker:schedule:list-sidebar-index-runs" -> {
+                    if (!indexAvailable) throw LinkError("CHANNEL_NOT_ALLOWED")
+                    JSONObject().put("runs", JSONArray())
+                }
+                "maker:remote-resources:list" -> JSONObject("""{"collectionId":"teammates","items":[]}""")
+                else -> fail("unexpected request $channel")
+            }
+        }
+        val partial = api.enrichBoard(pc, board.tasks, emptyList(), previous) {}
+        assertFalse(partial.inboxUnavailable)
+        assertTrue(partial.attention.isEmpty())
+        assertEquals(previous.unreadRuns, partial.unreadRuns)
+        assertEquals(1, partial.pendingCount())
+        indexAvailable = true
+        val current = api.enrichBoard(pc, board.tasks, emptyList(), partial) {}
+        assertTrue(current.unreadRuns.isEmpty())
+        assertEquals(0, current.pendingCount())
+    }
 
     @Test fun slowRosterAfterListDoesNotMarkComputerFailedOrRevealPrivateRooms() = runTest {
         val buddy = Buddy("bot", "Demo", "", "private")

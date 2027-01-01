@@ -25,7 +25,8 @@ import java.util.zip.GZIPInputStream
 
 private const val BASE = "https://device-link.cindy.app/api/device-link"
 private const val VERSION = BuildConfig.VERSION_NAME
-private val terminalErrors = setOf("LINK_NOT_OPEN", "ACCESS_REVOKED", "REMOTE_DISABLED", "DEVICE_OFFLINE")
+private val relayTerminalErrors = setOf("NOT_CONNECTED", "LINK_NOT_OPEN", "ACCESS_REVOKED", "REMOTE_DISABLED", "DEVICE_OFFLINE")
+private val remoteTerminalErrors = setOf("ACCESS_REVOKED", "REMOTE_DISABLED", "DEVICE_OFFLINE")
 
 data class Computer(val id: String, val name: String, val platform: String,
                     val online: Boolean, val enabled: Boolean, val busy: Boolean)
@@ -89,6 +90,7 @@ class DeviceLink(
     val events = Channel<Push>(256)
     @Volatile private var socket: WebSocket? = null
     @Volatile private var linked = false
+    internal val isOpen get() = linked && !closed.get()
 
     @Volatile private var relay: AgentRelay? = null
     private var modeSigner: NativeEngine? = null
@@ -168,7 +170,7 @@ class DeviceLink(
                     if (body.has("dst") && body.optString("dst") != peer) return
                     val error = LinkError(body.optString("code"))
                     if (!hello.isCompleted) finish(error)
-                    else pending[id]?.let { reject(it, error) }
+                    else pending[id]?.let { reject(it, error, connection = true) }
                 }
                 "presence-changed" -> if (body.optString("deviceId") == peer) {
                     if (body.opt("online") == false) finish(LinkError("DEVICE_OFFLINE"))
@@ -183,7 +185,7 @@ class DeviceLink(
                             if (kind == "invoke-result" && !body.optBoolean("ok")) {
                                 val error = body.optJSONObject("error")
                                 reject(request, LinkError(error?.optString("code") ?: "IPC_ERROR",
-                                    error?.optString("message").orEmpty()))
+                                    error?.optString("message").orEmpty()), connection = false)
                             } else request.response.complete(body)
                         }
                         "link-close" -> finish(LinkError(when (body.optString("reason")) {
@@ -199,9 +201,12 @@ class DeviceLink(
     }
 
     // A late reply to an already completed operation cannot invalidate the current link.
-    private fun reject(request: Pending, error: LinkError) {
+    // Only transport/relay errors may retire the tunnel; operation errors (including
+    // provider errors that happen to use transport-like names) stay request-local.
+    private fun reject(request: Pending, error: LinkError, connection: Boolean) {
         if (request.response.isCompleted) return
-        if (error.code in terminalErrors) finish(error)
+        val terminal = if (connection) relayTerminalErrors else remoteTerminalErrors
+        if (error.code in terminal) finish(error)
         else request.response.completeExceptionally(error)
     }
 
@@ -267,8 +272,17 @@ class DeviceLink(
     private fun frame(kind: String) = JSONObject().put("v", 1).put("kind", kind)
     private fun write(env: JSONObject) {
         if (closed.get()) throw LinkError("NOT_CONNECTED")
-        relay?.let { return it.send(env.toString()) }
-        if (socket?.send(env.toString()) != true) throw LinkError("NOT_CONNECTED")
+        try {
+            relay?.let { it.send(env.toString()); return }
+            if (socket?.send(env.toString()) != true) throw LinkError("NOT_CONNECTED")
+        } catch (e: Exception) {
+            // Backpressure is flow control, not a dead transport. Every other write
+            // failure means this tunnel can no longer be reused safely.
+            if (e is LinkError && e.code == "BACKPRESSURE") throw e
+            val failure = if (e is LinkError) e else LinkError("NOT_CONNECTED", e.message.orEmpty())
+            finish(failure)
+            throw failure
+        }
     }
 
     fun close() {

@@ -1,0 +1,18 @@
+<resources>
+    <string name="task_info_title">Task info</string>
+    <string name="task_info_back">Back to menu</string>
+    <string name="task_info_open">View task info</string>
+    <string name="task_info_model">Model</string>
+    <string name="task_info_provider">Provider</string>
+    <string name="task_info_effort">Reasoning effort</string>
+    <string name="task_info_usage">Usage</string>
+    <string name="task_info_context">Context</string>
+    <string name="task_info_context_tokens">Tokens %1$,d / %2$,d</string>
+    <string name="task_info_account_limits">Account limits</string>
+    <string name="task_info_limit">Limit</string>
+    <string name="task_info_reset">Reset</string>
+    <string name="task_info_device">Device</string>
+    <string name="task_info_working_dir">Working directory</string>
+    <string name="task_info_copy_path">Copy working directory</string>
+    <string name="task_info_unavailable">—</string>
+</resources>

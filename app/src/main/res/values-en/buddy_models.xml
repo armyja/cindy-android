@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="buddy_models_title">Buddy model</string>
+    <string name="buddy_models_open">View buddy model</string>
+    <string name="buddy_models_loading">Loading buddy model…</string>
+    <string name="buddy_models_retry">Retry</string>
+    <string name="buddy_models_close">Close</string>
+    <string name="buddy_models_current">Current main model</string>
+    <string name="buddy_models_follows_default">Follow app default</string>
+    <string name="buddy_models_unknown">Unknown model</string>
+    <string name="buddy_models_plugins">Installed plugin models</string>
+    <string name="buddy_models_builtin">Built-in models</string>
+    <string name="buddy_models_save">Save model</string>
+    <string name="buddy_models_saving">Saving…</string>
+    <string name="buddy_models_saved">Saved and verified</string>
+    <string name="buddy_models_no_models">This computer returned no available buddy models</string>
+    <string name="buddy_models_readonly">This computer or buddy does not support changing its model here. You can only view it.</string>
+    <string name="buddy_models_unsupported">This computer or buddy does not support reading model settings. Update Cindy on the computer.</string>
+    <string name="buddy_models_changed">The buddy model settings changed. Reopen and try again.</string>
+    <string name="buddy_models_choice_missing">The selected model is no longer available. Choose another.</string>
+    <string name="buddy_models_offline">This computer is offline or not authorized, so the buddy model cannot be read.</string>
+    <string name="buddy_models_denied">No permission to read or change buddy models. Check the account and remote control settings on the computer.</string>
+    <string name="buddy_models_load_failed">Could not load the buddy model. Check that the computer is connected.</string>
+    <string name="buddy_models_unconfirmed">Could not confirm that the model was saved. Reopen to check.</string>
+    <string name="buddy_models_invalid">The computer returned incomplete buddy model settings. Refresh and try again.</string>
+    <string name="buddy_models_invalid_chain">The buddy model configuration is incompatible and cannot be changed here.</string>
+    <string name="buddy_models_invalid_choice">The selected model is invalid. Choose again.</string>
+    <string name="buddy_models_details">%1$s · %2$s</string>
+</resources>

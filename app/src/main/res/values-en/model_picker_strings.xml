@@ -1,0 +1,12 @@
+<resources>
+    <string name="model_picker_current">Current</string>
+    <string name="model_picker_pending">Pending</string>
+    <string name="model_picker_apply">Apply</string>
+    <string name="model_picker_submit">Submit</string>
+    <string name="model_picker_switch">Switch to %1$s</string>
+    <string name="model_picker_plugin">Switch to plugin</string>
+    <string name="model_picker_unavailable">Unavailable</string>
+    <string name="model_picker_choose">Choose</string>
+    <string name="model_picker_loading">Loading</string>
+    <string name="model_picker_retry">Retry</string>
+</resources>

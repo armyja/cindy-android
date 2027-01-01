@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="notice_section">Notifications</string>
+    <string name="notice_enable_title">Receive notifications in background</string>
+    <string name="notice_enable_description">Uses a background connection while your computer is online for chat, task completion, error and reply-needed alerts. Off by default; stop it anytime from the notification.</string>
+    <string name="notice_preview_title">Show message previews</string>
+    <string name="notice_preview_description">When off, notifications show only a generic alert without title or content. Sensitive content is hidden on the lock screen.</string>
+    <string name="notice_status_starting">Starting…</string>
+    <string name="notice_status_running">Background notifications are on</string>
+    <string name="notice_problem_permission">Notification permission is not granted, so background notifications cannot start.</string>
+    <string name="notice_problem_disabled">Notifications for Cindy Lite are disabled in system settings.</string>
+    <string name="notice_problem_start">The background notification service could not start. Try again.</string>
+    <string name="notice_problem_auth">Your sign-in expired or the account changed, so background notifications stopped.</string>
+    <string name="notice_problem_stopped">The background notification connection stopped. Turn it on again.</string>
+    <string name="notice_channel_service">Background message connection</string>
+    <string name="notice_channel_service_description">Optional background connection used to receive message alerts when the app is not in front.</string>
+    <string name="notice_channel_messages">Message notifications</string>
+    <string name="notice_channel_messages_description">Chat, task completion, error and reply-needed alerts.</string>
+    <string name="notice_foreground_title">Cindy Lite notifications</string>
+    <string name="notice_foreground_text">Receiving messages in the background</string>
+    <string name="notice_action_stop">Stop</string>
+    <string name="notice_kind_chat">New message</string>
+    <string name="notice_kind_done">Task complete</string>
+    <string name="notice_kind_error">Task failed</string>
+    <string name="notice_kind_reply">Reply needed</string>
+</resources>

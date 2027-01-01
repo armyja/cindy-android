@@ -6,6 +6,7 @@ import dev.armyja.cindylite.net.LoginRequired
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -18,6 +19,48 @@ import java.io.IOException
 class WorkspaceApiTest : LocalizedTest() {
     private val task = Task("child", "同名", null, "codex", "model", 1L, false, "")
     private val bot = Buddy("A", "同名", "", "room-A", "🦊")
+
+    @Test fun fullBoardUsesTwoCompactReadsAndNeverFetchesHistoryForUnreadResults() = runBlocking {
+        val page = List(80) { task.copy(id = "s$it") } + task.copy(id = "room-A")
+        val channels = mutableListOf<String>()
+        val api = WorkspaceApi { channel, args ->
+            channels.add(channel)
+            when (channel) {
+                "maker:list-active" -> {
+                    assertTrue(args.getJSONObject(0).getBoolean("summary"))
+                    JSONObject("""{"format":"active-sessions-v2","sessions":[
+                        {"sessionId":"s0","activityAttention":true,"activityPhase":"completed",
+                         "activityCompletionToken":"manual:new","completionToken":"old"},
+                        {"sessionId":"s1","activityAttention":true,"activityPhase":"completed","completionToken":"v:1"},
+                        {"sessionId":"s2","activityAttention":true,"activityPhase":"completed","completionToken":"v:2"},
+                        {"sessionId":"s2","activityAttention":true,"activityPhase":"error","completionToken":"old"},
+                        {"sessionId":"s3","activityAttention":true,"activityPhase":"error"},
+                        {"sessionId":"s3","activityPhase":"needs-interaction","completionToken":"old"},
+                        {"sessionId":"offpage","activityAttention":true,"activityPhase":"completed"},
+                        {"sessionId":"room-A","activityAttention":true,"activityPhase":"completed"}
+                    ]}""")
+                }
+                "maker:schedule:list-sidebar-index-runs" -> {
+                    assertEquals("""[{"compact":true}]""", args.toString())
+                    val runs = JSONArray()
+                    for (id in page.map { it.id } + "offpage") {
+                        runs.put(JSONObject().put("runId", "run-$id").put("scheduleId", "daily-$id")
+                            .put("sessionId", id).put("status", "success"))
+                    }
+                    JSONObject().put("runs", runs)
+                }
+                else -> fail("unexpected request $channel")
+            }
+        }
+        val alerts = api.boardAlerts(page, listOf(bot), null)
+        assertEquals(listOf("maker:list-active", "maker:schedule:list-sidebar-index-runs"), channels.sorted())
+        assertFalse(alerts.incomplete)
+        assertTrue(alerts.extraTasks.isEmpty())
+        assertEquals((0 until 80).map { "s$it" }.toSet(), alerts.unreadRuns.keys)
+        assertEquals(mapOf("s0" to "manual:new", "s1" to "v:1", "s2" to null, "s3" to null),
+            alerts.items.associate { it.taskId to it.completionToken })
+        assertEquals(listOf("needs-interaction", "completed", "completed", "error"), alerts.items.map { it.kind })
+    }
 
     @Test fun noPhantomTaskFromBuddyCompletionAndNoLossOfDelegatedTasks() = runTest {
         val checked = mutableListOf<String>()

@@ -13,6 +13,8 @@ import org.junit.Test
 import java.io.IOException
 
 class ComputerFilesTest : LocalizedTest() {
+    private suspend fun ComputerFiles.list(path: String) = open(path) as ComputerDirectory
+
     private fun row(name: String, type: String = "file") = JSONObject()
         .put("type", type).put("name", name).put("relPath", name)
 
@@ -143,6 +145,76 @@ class ComputerFilesTest : LocalizedTest() {
         for (path in listOf("/project", "~/project"))
             assertTrue(runCatching { host.api.list(path) }.exceptionOrNull() is ComputerFilesIssue)
         assertTrue(host.listings.isEmpty())
+    }
+
+    private class PreviewHost : TaskRpc {
+        val ops = mutableListOf<String>()
+        var active = true
+        var size = 7L
+        var after: (String) -> Unit = {}
+        val document = JSONObject().put("content", "# Hello")
+        val thumb = JSONObject().put("dataBase64", "UklGRgAAAABXRUJQ").put("mimeType", "image/webp")
+        val api = ComputerFiles(this) { active }
+        override suspend fun invoke(channel: String, args: JSONArray): Any {
+            val req = args.getJSONObject(0)
+            if (channel == "fs:stat-path") {
+                return JSONObject().put("kind", "file").put("resolvedPath", req.getString("path"))
+            }
+            assertEquals("file-browser:remote-op", channel)
+            val name = req.getString("relPath")
+            val op = req.getString("op")
+            ops.add(op + "|" + req.getString("workdir") + "|" + name)
+            val result = when (op) {
+                "stat" -> JSONObject().put("type", "file").put("relPath", name).put("size", size).put("mtimeMs", 123)
+                "readFile" -> JSONObject().put("ok", true).put("data", document.put("relPath", name)
+                    .put("mtimeMs", 123).put("size", size))
+                "thumbnail" -> thumb.put("ok", true).put("size", size).put("mtimeMs", 123)
+                else -> error("unexpected operation")
+            }
+            after(op)
+            return result
+        }
+    }
+
+    @Test fun openTextAndPictureOnlyFromTheVerifiedParent() = runTest {
+        val host = PreviewHost()
+        val md = host.api.open("file:///some%20folder/AGENTS.md") as ComputerPreview
+        assertEquals("# Hello", md.file.bytes.decodeToString())
+        assertEquals("text/markdown", md.file.mime)
+        assertFalse(md.toString().contains("AGENTS"))
+        assertEquals(listOf("stat|/some folder|AGENTS.md", "readFile|/some folder|AGENTS.md"), host.ops)
+        assertEquals("text/plain", (host.api.open("/hello.txt") as ComputerPreview).file.mime)
+        assertEquals("readFile|/|hello.txt", host.ops.last())
+        val image = host.api.open("D:/Test.PNG") as ComputerPreview
+        assertEquals("image/webp", image.file.mime)
+        assertEquals("thumbnail|D:\\|Test.PNG", host.ops.last())
+        assertFalse(ComputerFile("link.md", "/link.md", ComputerFileKind.SYMLINK).canPreview())
+    }
+
+    @Test fun rejectOversizeChangedPathsInvalidFormatAndStalePreviews() = runTest {
+        val host = PreviewHost()
+        suspend fun rejects(path: String) {
+            assertTrue(runCatching { host.api.open(path) }.exceptionOrNull() is ComputerFilesIssue)
+        }
+        rejects("/test.apk")
+        assertTrue(host.ops.isEmpty())
+        host.size = 262145
+        rejects("/demo.md")
+        assertEquals(listOf("stat|/|demo.md"), host.ops)
+        host.size = 7
+        for (key in listOf("truncated", "notUtf8", "contentEncoding", "resolvedPath")) {
+            host.document.put(key, if (key == "resolvedPath") "other.md" else true)
+            rejects("/demo.md")
+            host.document.remove(key)
+        }
+        host.thumb.put("dataBase64", "malformed")
+        rejects("/photo.jpeg")
+        host.after = { if (it == "stat") host.active = false }
+        rejects("/demo.md")
+        assertEquals("stat|/|demo.md", host.ops.last())
+        host.active = true
+        host.after = { if (it == "readFile") host.active = false }
+        rejects("/doc.txt")
     }
 
     @Test fun malformedRowsDuplicatesAndEscapingChildNamesCannotCreateLinks() = runTest {

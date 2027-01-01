@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="notice_section">消息通知</string>
+    <string name="notice_enable_title">后台接收通知</string>
+    <string name="notice_enable_description">电脑在线时通过后台连接接收聊天、任务完成、出错和待回复提醒。默认关闭，可随时在通知中停止。</string>
+    <string name="notice_preview_title">显示消息预览</string>
+    <string name="notice_preview_description">关闭时通知只显示通用提醒，不显示标题或正文，锁屏也会隐藏敏感内容。</string>
+    <string name="notice_status_starting">正在开启…</string>
+    <string name="notice_status_running">后台通知已开启</string>
+    <string name="notice_problem_permission">未获得通知权限，无法开启后台通知。</string>
+    <string name="notice_problem_disabled">系统已关闭 Cindy Lite 通知，请在系统设置中开启。</string>
+    <string name="notice_problem_start">后台通知服务启动失败，请重试。</string>
+    <string name="notice_problem_auth">登录状态已失效或账号已切换，后台通知已停止。</string>
+    <string name="notice_problem_stopped">后台通知连接已停止，请重新开启。</string>
+    <string name="notice_channel_service">后台消息连接</string>
+    <string name="notice_channel_service_description">可选后台常驻连接，用于在应用不在前台时接收消息提醒。</string>
+    <string name="notice_channel_messages">消息通知</string>
+    <string name="notice_channel_messages_description">聊天、任务完成、出错和待回复提醒。</string>
+    <string name="notice_foreground_title">Cindy Lite 消息通知</string>
+    <string name="notice_foreground_text">正在后台接收消息</string>
+    <string name="notice_action_stop">停止</string>
+    <string name="notice_kind_chat">新消息</string>
+    <string name="notice_kind_done">任务已完成</string>
+    <string name="notice_kind_error">任务出错</string>
+    <string name="notice_kind_reply">需要你的回复</string>
+</resources>

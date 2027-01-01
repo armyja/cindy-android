@@ -66,19 +66,56 @@ private class GroupSample : Interceptor {
     private val base = "/v1/conversations/${id(500)}"
     private val me = id(101)
     private val peer = id(102)
+    private val mika = id(103)
     private fun member(who: String) = JSONObject().put("id", who).put("kind", "human")
-        .put("name", if (who == me) "我" else "小林").put("state", "joined").put("role", "member")
+        .put("name", when (who) {
+            me -> "我"
+            mika -> "Mika"
+            else -> "小林"
+        }).put("state", "joined").put("role", "member")
     private fun message(n: Int, who: String, text: String) = JSONObject().put("id", id(n))
         .put("seq", n.toString()).put("authorId", who).put("author", member(who)).put("revision", 1)
         .put("createdAt", Instant.now().toString()).put("conversationId", id(500))
         .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", text)))
     private val rows = mutableListOf(
-        message(1, peer, "预览 http://example.org/peer。\n代码 `http://example.org/code`").put("replyCount", 1),
-        message(2, me, "我的 https://example.org/me\n示例 `https://example.org/test`"),
-        message(3, peer, "话题里的第一条回复").put("threadRootId", id(1))
+        // Topic A is not related to me. "release"/"Mika"/"小林" find it.
+        message(1, peer, "发布前核对清单").put("title", "Release checklist").put("replyCount", 2),
+        message(2, mika, "I can check the release notes").put("threadRootId", id(1)),
+        message(3, peer, "我来补充发布步骤").put("threadRootId", id(1)),
+        // Topic B is related to me. "design"/"layout"/"界面"/"按钮"/"Mika" find it.
+        message(4, me, "界面设计评审").put("title", "Design review").put("replyCount", 2),
+        message(5, peer, "按钮颜色已核对").put("threadRootId", id(4)),
+        message(6, me, "普通消息不会出现在话题列表"),
+        message(7, mika, "Mika checked the layout").put("threadRootId", id(4))
     )
 
-    // All routes stop here, including unknown operations and media requests.
+    private fun blockText(row: JSONObject): String {
+        val blocks = row.optJSONArray("content") ?: return ""
+        return (0 until blocks.length()).mapNotNull { index ->
+            blocks.optJSONObject(index)?.optString("text")
+        }.joinToString("\n")
+    }
+
+    private fun replies(root: JSONObject) = rows.filter { it.opt("threadRootId") == root.opt("id") }
+
+    /** The real service filters by scope and q across the whole thread and its participants. */
+    private fun threadSearchText(root: JSONObject): String {
+        val parts = mutableListOf<String>()
+        fun add(row: JSONObject) {
+            row.optString("title").takeIf { it.isNotBlank() }?.let(parts::add)
+            blockText(row).takeIf { it.isNotBlank() }?.let(parts::add)
+            row.optJSONObject("author")?.optString("name")?.takeIf { it.isNotBlank() }?.let(parts::add)
+        }
+        add(root)
+        for (reply in replies(root)) add(reply)
+        return parts.joinToString("\n").lowercase()
+    }
+
+    private fun relatedToMe(root: JSONObject): Boolean {
+        if (root.optString("authorId") == me) return true
+        return replies(root).any { it.optString("authorId") == me }
+    }
+
     @Synchronized
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
@@ -86,15 +123,25 @@ private class GroupSample : Interceptor {
         val body = request.body?.let { JSONObject(Buffer().apply { it.writeTo(this) }.readUtf8()) }
         val result = when {
             path == "/v1/me" -> JSONObject().put("actor", member(me))
-                .put("capabilities", JSONObject().put("groupThreadIndex", 1).put("independentReplies", 1))
-            path == "$base/members" -> JSONArray().put(member(me)).put(member(peer))
+                .put("capabilities", JSONObject().put("groupThreadIndex", 1)
+                    .put("groupMessageDelete", 1).put("independentReplies", 1))
+            path == "$base/members" -> JSONArray().put(member(me)).put(member(peer)).put(member(mika))
             path == "$base/threads" -> {
-                val topics = rows.filter { it.optInt("replyCount") > 0 || it.has("title") }.map { root ->
-                    JSONObject().put("root", root).put("latestReply", rows.lastOrNull {
-                        it.opt("threadRootId") == root.opt("id")
-                    })
+                val scope = request.url.queryParameter("scope") ?: "all"
+                val q = request.url.queryParameter("q").orEmpty().trim().lowercase()
+                val roots = rows.filter { row ->
+                    row.opt("threadRootId") == null && (row.optInt("replyCount") > 0 || row.has("title"))
+                }.filter { root ->
+                    (scope != "mine" || relatedToMe(root)) &&
+                        (q.isEmpty() || threadSearchText(root).contains(q))
                 }
-                JSONObject().put("threads", JSONArray(topics.take(20)))
+                val list = JSONArray()
+                for (root in roots) {
+                    val threadReplies = replies(root)
+                    list.put(JSONObject().put("root", root).put("replyCount", threadReplies.size)
+                        .put("latestReply", threadReplies.lastOrNull() ?: JSONObject.NULL))
+                }
+                JSONObject().put("threads", list).put("hasMore", false)
             }
             path == "$base/messages" && request.method == "GET" -> {
                 val root = request.url.queryParameter("threadRootId")
@@ -103,11 +150,27 @@ private class GroupSample : Interceptor {
                 JSONArray(rows.asReversed().filter { it.opt("threadRootId") == root && it.optInt("seq") < before }.take(limit))
             }
             path == "$base/messages" && request.method == "POST" && body != null -> {
-                rows.find { it.opt("id") == body.opt("threadRootId") }?.let {
+                val rootId = body.optString("threadRootId").takeIf { it.isNotBlank() }
+                rows.find { it.opt("id") == rootId }?.let {
                     it.put("replyCount", it.optInt("replyCount") + 1)
                 }
-                message(rows.size + 1, me, "").put("content", body.getJSONArray("content"))
-                    .put("threadRootId", body.opt("threadRootId")).put("title", body.opt("title")).also { rows.add(it) }
+                val next = (rows.maxOfOrNull { it.getInt("seq") } ?: 0) + 1
+                val created = message(next, me, "").put("content", body.getJSONArray("content"))
+                (body.opt("title") as? String)?.takeIf { it.isNotBlank() }?.let { created.put("title", it) }
+                rootId?.let { created.put("threadRootId", it) }
+                rows.add(created)
+                // The group service can confirm with a compact receipt, then return
+                // the full message on the following history request.
+                JSONObject().put("id", created.getString("id")).put("seq", created.getString("seq"))
+            }
+            request.method == "DELETE" && path.startsWith("$base/messages/") -> {
+                val target = rows.find {
+                    it.opt("id") == path.substringAfterLast('/') && it.opt("authorId") == me
+                }
+                if (target == null || body?.has("operationId") != true) null else {
+                    rows.remove(target)
+                    JSONObject().put("deleted", true)
+                }
             }
             path.startsWith("$base/messages/") -> rows.find { it.opt("id") == path.substringAfterLast('/') }?.also {
                 if (request.method == "PATCH" && body != null && it.opt("authorId") == me)

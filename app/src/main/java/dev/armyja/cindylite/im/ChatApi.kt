@@ -31,6 +31,9 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 class ChatError(val status: Int, val code: String) : IOException(when {
+    code == "MESSAGE_DELETE_FORBIDDEN" -> tr(R.string.group_api_delete_blocked)
+    code == "MESSAGE_DELETE_CHANGED" -> tr(R.string.group_api_delete_changed)
+    code == "MESSAGE_DELETE_UNCONFIRMED" -> tr(R.string.group_api_delete_unknown)
     code == "REVISION_CONFLICT" -> tr(R.string.group_api_edit_conflict)
     code in setOf("MESSAGE_DELETED", "MESSAGE_NOT_EDITABLE", "AUTHOR_REQUIRED") -> tr(R.string.group_api_edit_blocked)
     code == "QUOTE_UNAVAILABLE" -> tr(R.string.group_api_quote_missing)
@@ -72,7 +75,7 @@ class ChatApi internal constructor(
         .build()
 
     private class Profile(val owner: String, val id: String, val hasListState: Boolean, val hasThreads: Boolean,
-                          val independentReplies: Boolean) {
+                          val independentReplies: Boolean, val supportsDelete: Boolean) {
         val receivedAt = System.nanoTime()
     }
     private var profile: Profile? = null
@@ -93,17 +96,18 @@ class ChatApi internal constructor(
 
     suspend fun me(): String = identity(owner()).id
 
-    private suspend fun identity(owner: String): Profile = profileLock.withLock {
+    private suspend fun identity(owner: String, fresh: Boolean = false): Profile = profileLock.withLock {
         checkOwner(owner)
         val saved = profile
-        if (saved != null && saved.owner == owner &&
+        if (!fresh && saved != null && saved.owner == owner &&
             System.nanoTime() - saved.receivedAt < TimeUnit.MINUTES.toNanos(1)) return@withLock saved
         val response = request(owner, "/me") as? JSONObject ?: invalidResponse()
         val actor = response.optJSONObject("actor") ?: invalidResponse()
         if (actor.opt("kind") != "human") invalidResponse()
         val caps = response.optJSONObject("capabilities")
         Profile(owner, actor.chatId("id"), caps?.optInt("conversationListStateVersion") == 1,
-            caps?.optInt("groupThreadIndex") == 1, caps?.optInt("independentReplies") == 1)
+            caps?.optInt("groupThreadIndex") == 1, caps?.optInt("independentReplies") == 1,
+            (caps?.opt("groupMessageDelete") as? Number)?.toDouble() == 1.0)
             .also { profile = it }
     }
 
@@ -172,12 +176,12 @@ class ChatApi internal constructor(
         if (!chatUuid.matches(roomId) || (before != null && !chatCursor.matches(before)) ||
             threadRootId != null && !chatUuid.matches(threadRootId)) invalidRequest()
         return withContext(Dispatchers.IO) {
-            val self = identity(owner).id
+            val profile = identity(owner)
             val path = "/conversations/$roomId/messages?limit=$limit" + (before?.let { "&before=$it" } ?: "") +
                 (threadRootId?.let { "&threadRootId=$it" } ?: "")
             val page = request(owner, path) as? JSONArray ?: invalidResponse()
             if (page.length() > limit) invalidResponse()
-            page.chatPage(self, before, roomId, threadRootId).also { checkOwner(owner) }
+            page.chatPage(profile.id, before, roomId, threadRootId, profile.supportsDelete).also { checkOwner(owner) }
         }
     }
 
@@ -187,19 +191,22 @@ class ChatApi internal constructor(
         return joinedMembers(owner, roomId, identity(owner).id)
     }
 
-    suspend fun threads(roomId: String, before: String? = null): ChatThreadPage {
-        if (!chatUuid.matches(roomId) || before != null && !chatCursor.matches(before)) invalidRequest()
+    suspend fun threads(roomId: String, before: String? = null, scope: ChatThreadScope = ChatThreadScope.MINE,
+                        query: String = ""): ChatThreadPage {
+        val term = query.trim()
+        if (!chatUuid.matches(roomId) || before != null && !chatCursor.matches(before) ||
+            !validThreadQuery(term)) invalidRequest()
         val owner = owner()
         val profile = identity(owner)
         if (!profile.hasThreads) throw ChatError(0, "THREAD_INDEX_UNAVAILABLE")
-        return readThreads(owner, roomId, profile.id, before)
+        return readThreads(owner, roomId, profile.id, before, profile.supportsDelete, scope, term)
     }
 
     suspend fun threadRoot(roomId: String, rootId: String): ChatLine {
         if (!chatUuid.matches(roomId) || !chatUuid.matches(rootId)) invalidRequest()
         val owner = owner()
-        val self = identity(owner).id
-        return originalMessage(owner, roomId, rootId).chatLine(self, roomId)
+        val profile = identity(owner)
+        return originalMessage(owner, roomId, rootId).chatLine(profile.id, roomId, supportsDelete = profile.supportsDelete)
             ?: throw ChatError(0, "THREAD_UNAVAILABLE")
     }
 
@@ -209,7 +216,41 @@ class ChatApi internal constructor(
             !operation.matches(operationId)) invalidRequest()
         val owner = owner()
         if (!line.mine || !line.editable || line.revision <= 0) throw ChatError(0, "MESSAGE_NOT_EDITABLE")
-        return editOwnMessage(owner, roomId, identity(owner).id, line, text, operationId)
+        val profile = identity(owner)
+        return editOwnMessage(owner, roomId, profile.id, line, text, operationId, profile.supportsDelete)
+    }
+
+    /** Only the signed-in human can remove their own message. Never assume a manager identity. */
+    suspend fun deleteMessage(roomId: String, line: ChatLine, operationId: String = UUID.randomUUID().toString()) {
+        if (!chatUuid.matches(roomId) || line.roomId != roomId || !chatUuid.matches(line.id) ||
+            line.threadRootId != null && !chatUuid.matches(line.threadRootId) || !operation.matches(operationId))
+            invalidRequest()
+        if (!line.canDelete || !line.mine || line.kind != "human" || line.revision <= 0)
+            throw ChatError(0, "MESSAGE_DELETE_FORBIDDEN")
+        val owner = owner()
+        val profile = identity(owner, fresh = true)
+        if (!profile.supportsDelete || line.authorId != profile.id) throw ChatError(0, "MESSAGE_DELETE_FORBIDDEN")
+        // DELETE has no expectedRevision. Verify the confirmed version immediately before sending.
+        val original = originalMessage(owner, roomId, line.id)
+        val current = original.chatLine(profile.id, roomId, line.threadRootId, supportsDelete = true)
+        if (current == null || !current.canDelete || current.authorId != profile.id ||
+            current.revision != line.revision || current.seq != line.seq || current.createdAt != line.createdAt ||
+            current.title != line.title || current.text != line.text || current.quote != line.quote ||
+            current.imageIds != line.imageIds || current.mediaLabels != line.mediaLabels ||
+            current.replyCount > line.replyCount || current.locked != line.locked)
+            throw ChatError(409, "MESSAGE_DELETE_CHANGED")
+        val path = "/conversations/$roomId/messages/" + line.id
+        val response = try {
+            execute(owner, path, JSONObject().put("operationId", operationId), null, "DELETE")
+        } catch (e: ChatError) {
+            if (e.code == "NETWORK" || e.code == "INVALID_CHAT_RESPONSE" || e.status >= 500)
+                throw ChatError(e.status, "MESSAGE_DELETE_UNCONFIRMED")
+            if (e.code == "MESSAGE_DELETED" || e.code == "REVISION_CONFLICT")
+                throw ChatError(e.status, "MESSAGE_DELETE_CHANGED")
+            throw e
+        }
+        if (response !is JSONObject || !response.confirmsDeletion(roomId, line, operationId))
+            throw ChatError(0, "MESSAGE_DELETE_UNCONFIRMED")
     }
 
     /** Use the same operation ID only when retrying the same message to the same room. */
@@ -228,19 +269,22 @@ class ChatApi internal constructor(
         mentions: List<String>, replyToId: String?, threadRootId: String?, title: String?): OutgoingChat {
         val outgoing = OutgoingChat(owner, roomId, operationId, text, mentions, replyToId, threadRootId, title)
         val profile = identity(owner)
-        outgoing.prepare(this, profile.id, profile.independentReplies)
+        outgoing.prepare(this, profile.id, profile.independentReplies, profile.supportsDelete)
         return outgoing
     }
 
     internal suspend fun request(owner: String, path: String, body: JSONObject? = null, actorId: String? = null,
-                                 edit: Boolean = false): Any {
+                                 edit: Boolean = false): Any =
+        execute(owner, path, body, actorId, if (body == null) "GET" else if (edit) "PATCH" else "POST")
+
+    private suspend fun execute(owner: String, path: String, body: JSONObject?, actorId: String?, method: String): Any {
         val route = path.substringBefore('?')
         if (!chatRoute.matches(route) || ".." in route || "//" in route || '#' in path ||
             (actorId != null && !chatUuid.matches(actorId))) invalidRequest()
         val url = "https://chat.cindy.app/v1$path".toHttpUrlOrNull() ?: invalidRequest()
         if (url.encodedPath != "/v1$route") invalidRequest()
         val payload = body?.toString()?.toByteArray()
-        val repeatable = body == null || body.opt("operationId") is String
+        val repeatable = method != "DELETE" && (body == null || body.opt("operationId") is String)
         for (refresh in listOf(false, true)) {
             checkOwner(owner)
             val token = access(refresh) ?: throw LoginRequired()
@@ -250,12 +294,8 @@ class ChatApi internal constructor(
                 .header("X-Chat-Join-Control", "1")
                 .header("Cache-Control", "no-cache, no-store")
                 .header("Pragma", "no-cache")
-                .apply {
-                    if (actorId != null) header("X-Chat-Actor", actorId)
-                    if (payload != null) {
-                        if (edit) patch(ChatBody(payload)) else post(ChatBody(payload))
-                    }
-                }.build()
+                .method(method, payload?.let(::ChatBody))
+                .apply { if (actorId != null) header("X-Chat-Actor", actorId) }.build()
             try {
                 val reply = exchange(request)
                 checkOwner(owner)
@@ -295,6 +335,17 @@ private val chatRoute = Regex("/[A-Za-z0-9_./:-]+")
 private val refreshable = setOf("TOKEN_EXPIRED", "INVALID_TOKEN", "UNAUTHORIZED", "HTTP_401")
 private val serverCode = Regex("[A-Z0-9_]{1,80}")
 
+// Both official clients accept {deleted:true}; additional identifiers must agree if present.
+private fun JSONObject.confirmsDeletion(room: String, line: ChatLine, operation: String): Boolean {
+    fun matches(key: String, expected: String) = !has(key) || opt(key) == expected
+    return opt("deleted") == true && isNull("error") && (!has("ok") || opt("ok") == true) &&
+        (!has("success") || opt("success") == true) && matches("id", line.id) &&
+        matches("messageId", line.id) && matches("message_id", line.id) && matches("operationId", operation) &&
+        matches("conversationId", room) && matches("conversation_id", room) && matches("roomId", room) &&
+        matches("authorId", line.authorId) && matches("seq", line.seq) &&
+        (!has("threadRootId") || if (line.threadRootId == null) isNull("threadRootId") else opt("threadRootId") == line.threadRootId)
+}
+
 // Only an explicit expired-token response can cause a second POST. Do not
 // transparently replay a write on a new connection or a 503 Retry-After: 0.
 private class ChatBody(private val bytes: ByteArray) : RequestBody() {
@@ -305,11 +356,15 @@ private class ChatBody(private val bytes: ByteArray) : RequestBody() {
 }
 
 private fun Response.readChatResult(): Any {
+    if (request.method == "DELETE" && isSuccessful && code != 200) throw ChatError(code, "MESSAGE_DELETE_UNCONFIRMED")
     if (code == 204 || code == 205) return JSONObject.NULL
     val input = body?.source()
     val data = try {
         if (input == null || input.request(8_388_609L)) null
-        else JSONTokener(input.readUtf8()).nextValue()
+        else JSONTokener(input.readUtf8()).run {
+            val result = nextValue()
+            if (request.method == "DELETE" && nextClean() != '\u0000') null else result
+        }
     } catch (_: JSONException) { null }
     if (!isSuccessful) {
         val obj = data as? JSONObject
@@ -321,4 +376,4 @@ private fun Response.readChatResult(): Any {
 }
 
 internal fun invalidResponse(): Nothing = throw ChatError(0, "INVALID_CHAT_RESPONSE")
-private fun invalidRequest(): Nothing = throw ChatError(0, "INVALID_CHAT_REQUEST")
+internal fun invalidRequest(): Nothing = throw ChatError(0, "INVALID_CHAT_REQUEST")

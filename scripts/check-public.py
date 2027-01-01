@@ -48,6 +48,20 @@ for start in range(0, len(allowed), 128):
                              *allowed[start:start + 128], no_matches_ok=True)))
 for path in sorted(suspects):
     print(f"Possible credential in {os.fsdecode(path)!r}", file=sys.stderr)
+# Reject hardcoded real-format Worker IDs in source/tests/scripts. Synthetic fixtures such as
+# fixture-worker-0000000000 remain allowed because they are not 24 lowercase alphanumerics.
+worker_id_patterns = [
+    r"""(workerId|worker_id|headerId)['"]?[[:space:]]*[:=][^[:cntrl:]]*['"][a-z0-9]{24}['"]""",
+    r"""worker_id[[:space:]]*:[[:space:]]*[a-z0-9]{24}([^a-z0-9_-]|$)""",
+]
+worker_sources = [path for path in allowed if path.startswith((b"app/src/", b"scripts/"))]
+worker_ids = set()
+for start in range(0, len(worker_sources), 128):
+    worker_ids.update(paths(git("grep", "--cached", "-IlzE", "-e", "|".join(worker_id_patterns), "--",
+                                    *worker_sources[start:start + 128], no_matches_ok=True)))
+for path in sorted(worker_ids):
+    print(f"Possible hardcoded Worker ID in {os.fsdecode(path)!r}", file=sys.stderr)
+blocked.update(worker_ids)
 # Keep unscoped jobs, main-thread blocking and explicit wake locks out of production Kotlin.
 kotlin = [path for path in allowed if path.startswith(b"app/src/main/java/") and path.endswith(b".kt")]
 blocked_calls = r"(Thread\.sleep|runBlocking|newWakeLock)[[:space:]]*\(|GlobalScope\.|scheduleAtFixedRate[[:space:]]*\("

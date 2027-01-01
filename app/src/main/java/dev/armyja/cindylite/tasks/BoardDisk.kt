@@ -82,6 +82,7 @@ internal object BoardArchive {
     private const val TAG = 16
     private const val MAX_DEVICES = 12
     private const val MAX_ROWS = 96
+    private const val MAX_RUNS_PER_TASK = 200
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
 
     private fun aad(owner: String, agentNet: Boolean): ByteArray {
@@ -134,10 +135,38 @@ internal object BoardArchive {
         return value.take(limit).dropLastWhile { it.isHighSurrogate() }
     }
 
+    // A failure flag describes the entire group. Omit an invalid or oversized group
+    // instead of keeping a partial list with a possibly misleading status.
+    private class RunBudget {
+        private var remaining = 16 * 1024
+
+        fun accept(ids: List<String>): Boolean {
+            if (ids.size !in 1..MAX_RUNS_PER_TASK || ids.size * 4 > remaining) return false
+            val seen = hashSetOf<String>()
+            var size = 2
+            for (id in ids) {
+                if (!validUnreadRunId(id) || !seen.add(id)) return false
+                size += JSONObject.quote(id).toByteArray().size + 1
+                if (size > remaining) return false
+            }
+            remaining -= size
+            return true
+        }
+
+        fun read(task: JSONObject): UnreadRuns? {
+            val array = task.optJSONArray("runs") ?: return null
+            val failed = task.opt("runFailure") as? Boolean ?: return null
+            if (array.length() !in 1..MAX_RUNS_PER_TASK) return null
+            val ids = List(array.length()) { array.opt(it) as? String ?: return null }
+            return if (accept(ids)) UnreadRuns(ids, failed) else null
+        }
+    }
+
     private fun encode(board: BoardSnapshot, limit: Int): JSONObject {
         val tasks = JSONArray()
+        val runBudget = RunBudget()
         board.tasks.asSequence().filter { validId(it.id) }.distinctBy { it.id }.take(limit).forEach { task ->
-            tasks.put(JSONObject()
+            val item = JSONObject()
                 .put("id", task.id).put("title", line(task.title, 160))
                 .put("dir", task.workingDir?.takeIf { it.length <= 1024 })
                 .put("agent", task.agent.take(64)).put("model", task.model.take(256))
@@ -147,7 +176,13 @@ internal object BoardArchive {
                 .put("input", task.needsInput).put("done", task.completed)
                 .put("buddy", task.buddyId?.takeIf(::validId)).put("name", task.buddyName?.let { line(it, 80) })
                 .put("pinned", task.pinnedAt).put("handled", task.inboxHandledAt)
-                .put("activity", task.activityAt).put("cleared", task.clearedAt).put("started", task.startedAt))
+                .put("activity", task.activityAt).put("cleared", task.clearedAt).put("started", task.startedAt)
+            board.unreadRuns[task.id]?.let { runs ->
+                if (runBudget.accept(runs.ids)) {
+                    item.put("runs", JSONArray(runs.ids)).put("runFailure", runs.hasFailure)
+                }
+            }
+            tasks.put(item)
         }
         val alerts = JSONArray()
         board.attention.asSequence().filter { validId(it.taskId) }.distinctBy { it.taskId }.take(limit).forEach {
@@ -162,8 +197,12 @@ internal object BoardArchive {
         // Authorization and reachability must come from a fresh device directory.
         val pc = Computer(row.getString("id"), row.getString("name"), row.getString("platform"),
             online = false, enabled = false, busy = false)
+        val unread = linkedMapOf<String, UnreadRuns>()
+        val runBudget = RunBudget()
         val tasks = row.getJSONArray("tasks").objects().take(MAX_ROWS).map {
-            Task(id = it.getString("id"), title = it.getString("title"), workingDir = it.string("dir"),
+            val id = it.getString("id")
+            if (validId(id)) runBudget.read(it)?.let { runs -> unread[id] = runs }
+            Task(id = id, title = it.getString("title"), workingDir = it.string("dir"),
                 agent = it.getString("agent"), model = it.getString("model"), updatedAt = it.getLong("updated"),
                 running = it.getBoolean("running"), preview = it.getString("preview"),
                 providerId = it.string("provider"), effort = it.string("effort"),
@@ -175,6 +214,6 @@ internal object BoardArchive {
         val attention = row.getJSONArray("alerts").objects().take(MAX_ROWS).map {
             Attention(it.getString("id"), it.getString("text"), it.getString("kind"))
         }.toList()
-        return BoardSnapshot(pc, tasks, attention, row.getBoolean("unavailable"))
+        return BoardSnapshot(pc, tasks, attention, row.getBoolean("unavailable"), unreadRuns = unread)
     }
 }

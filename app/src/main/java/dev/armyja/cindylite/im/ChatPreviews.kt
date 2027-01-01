@@ -21,7 +21,8 @@ internal class ChatSnippet(
     val actorId: String?,
     line: ChatLine?,
     val head: RoomHead? = null,
-    val clearedAt: Long = 0L
+    val clearedAt: Long = 0L,
+    val reads: ChatReads? = null
 ) {
     val messageId = line?.id
     val createdAt = line?.createdAt ?: 0L
@@ -45,25 +46,67 @@ internal suspend fun ChatApi.readSnippet(
     val owner = directory.owner
     val self = directory.self
     if (!chatUuid.matches(room.id)) invalidResponse()
-    if (!room.direct) {
-        val line = latestMainMessage(owner, room.id, self)
-        return@withContext ChatSnippet(null, line, room)
-    }
     val data = request(owner, "/conversations/" + room.id + "/snapshot") as? JSONObject ?: invalidResponse()
-    val actorId = data.directPeer(room.id, self, actorIds)
-        ?: return@withContext ChatSnippet(null, null, room)
+    val actorId = if (room.direct) {
+        data.directPeer(room.id, self, actorIds) ?: return@withContext ChatSnippet(null, null, room)
+    } else {
+        data.checkGroup(room.id, self)
+        null
+    }
     // Snapshot order is not part of the API contract. seq is an opaque decimal, not a Long.
-    val rows = data.optJSONArray("messages") ?: invalidResponse()
-    val last = (0 until rows.length()).asSequence().mapNotNull { i ->
-        val row = rows.optJSONObject(i) ?: invalidResponse()
-        row.chatLine(self, room.id)
-    }.maxByOrNull { it.seq.toBigInteger() }
-    if (last == null) return@withContext ChatSnippet(actorId, null, room)
-    if (last.authorId != actorId && last.authorId != self) invalidResponse()
+    val lines = data.snapshotLines(room.id, self, actorId)
+    val last = lines.asSequence().filter { it.threadRootId == null }.maxByOrNull { it.seq.toBigInteger() }
+    if (actorId == null) {
+        val preview = last ?: if (data.getJSONArray("messages").length() > 0)
+            latestMainMessage(owner, room.id, self) else null
+        val visible = if (preview != null && last == null) lines + preview else lines
+        return@withContext ChatSnippet(null, preview, room, reads = ChatReads.from(data, room.id, null, visible))
+    }
+    if (last == null) return@withContext ChatSnippet(actorId, null, room,
+        reads = ChatReads.from(data, room.id, actorId, emptyList()))
     val preferences = request(owner, "/preferences?key=$CLEAR_KEY", actorId = actorId) as? JSONArray
         ?: invalidResponse()
     val boundary = parseCompanionClearBoundary(preferences)
-    return@withContext ChatSnippet(actorId, last.takeIf { it.createdAt > boundary }, room, boundary)
+    ChatSnippet(actorId, last.takeIf { it.createdAt > boundary }, room, boundary,
+        ChatReads.from(data, room.id, actorId, lines.filter { it.createdAt > boundary }))
+}
+
+// A room can be opened before either preview reader reaches it. Only fetch its read
+// capability on first visibility, never during periodic message probes.
+internal suspend fun ChatApi.visitReads(
+    owner: String, room: String, actorId: String?, boundary: Long
+): ChatReads? = withContext(Dispatchers.Default) {
+    checkOwner(owner)
+    if (!chatUuid.matches(room) || actorId != null && !chatUuid.matches(actorId)) invalidRequest()
+    val self = me()
+    val data = request(owner, "/conversations/$room/snapshot") as? JSONObject ?: invalidResponse()
+    if (actorId != null) {
+        if (data.directPeer(room, self, setOf(actorId)) != actorId) return@withContext null
+    } else data.checkGroup(room, self)
+    val lines = data.snapshotLines(room, self, actorId).filter { it.createdAt > boundary }
+    ChatReads.from(data, room, actorId, lines)
+}
+
+private fun JSONObject.snapshotLines(room: String, self: String, actorId: String?): List<ChatLine> {
+    val rows = optJSONArray("messages") ?: invalidResponse()
+    if (rows.length() > 4096) invalidResponse()
+    return (0 until rows.length()).mapNotNull { index ->
+        val row = rows.optJSONObject(index) ?: invalidResponse()
+        val root = if (actorId != null || row.isNull("threadRootId")) null else row.chatId("threadRootId")
+        val line = row.chatLine(self, room, root) ?: return@mapNotNull null
+        if (actorId != null && line.authorId != actorId && line.authorId != self) invalidResponse()
+        line
+    }
+}
+
+private fun JSONObject.checkGroup(roomId: String, self: String) {
+    val room = optJSONObject("room") ?: invalidResponse()
+    if (room.opt("id") != roomId || room.opt("kind") != "group" || room.optBoolean("archived") ||
+        !room.isNull("dissolved_at") || (!room.isNull("state") && room.opt("state") != "joined")) invalidResponse()
+    val members = optJSONArray("members") ?: invalidResponse()
+    val me = (0 until members.length()).mapNotNull { members.optJSONObject(it) }
+        .singleOrNull { it.opt("id") == self } ?: invalidResponse()
+    if (me.opt("kind") != "human" || me.opt("state") != "joined") invalidResponse()
 }
 
 private fun JSONObject.directPeer(roomId: String, self: String, actors: Set<String>): String? {

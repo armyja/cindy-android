@@ -22,7 +22,7 @@ internal fun ConversationLinks(vm: LiteModel, content: @Composable () -> Unit) {
     val directory = path
     if (source != null && directory != null) {
         key(visit, source.id, directory) {
-            ComputerFolder(source.name, directory, { vm.listFolder(visit, source, it) }) { path = null }
+            ComputerFolder(source.name, directory, { vm.openComputerPath(visit, source, it) }) { path = null }
         }
     }
 }

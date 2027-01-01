@@ -6,9 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Computer
@@ -18,10 +16,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tasks.InstalledPlugin
@@ -56,27 +56,37 @@ internal fun InstalledPlugins(vm: LiteModel, back: () -> Unit) {
         vm.refreshComputers()
     }
 
-    // A different computer or a lost directory grant invalidates both the list and the open dialog.
+    // A different computer or a lost directory grant invalidates all nested pages.
     key(vm.account, vm.encrypted, pc?.id, refresh, loadingDevices, directoryError) {
         var entries by remember { mutableStateOf<List<InstalledPlugin>?>(null) }
         var selected by remember { mutableStateOf<InstalledPlugin?>(null) }
         var failure by remember { mutableStateOf<String?>(null) }
-        LaunchedEffect(Unit) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(lifecycle) {
             if (loadingDevices || directoryError != null || pc == null) return@LaunchedEffect
-            try {
-                val list = vm.readProfileDevice(pc) { rpc -> rpc.installedPlugins(pc) }
-                ensureActive()
-                entries = list
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                ensureActive()
-                failure = pluginReadMessage(error)
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                if (entries != null || failure != null) return@repeatOnLifecycle
+                try {
+                    val list = vm.readProfileDevice(pc) { rpc -> rpc.installedPlugins(pc) }
+                    ensureActive()
+                    entries = list
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    ensureActive()
+                    failure = pluginReadMessage(error)
+                }
             }
         }
         val plugins = entries
         val colors = MaterialTheme.colorScheme
-        Column(Modifier.fillMaxSize()) {
+        val scroll = rememberLazyListState()
+        val current = selected
+        if (pc != null && current != null) {
+            PageArrival(forward = true) {
+                InstalledPluginPage(vm, pc, current) { selected = null }
+            }
+        } else Column(Modifier.fillMaxSize()) {
             Header(tr(R.string.plugin_list_title), plugins?.let {
                 tr(R.string.plugin_list_counts, it.size, it.count { item -> item.enabled })
             } ?: tr(R.string.plugin_list_detail), back) {
@@ -105,20 +115,16 @@ internal fun InstalledPlugins(vm: LiteModel, back: () -> Unit) {
                 failure != null -> Issue(failure.orEmpty(), ::reload)
                 plugins == null -> PluginNotice(tr(R.string.plugin_list_loading), loading = true)
                 plugins.isEmpty() -> PluginNotice(tr(R.string.plugin_list_empty))
-                else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(
-                    start = 14.dp, end = 14.dp, top = 10.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(plugins) { plugin ->
-                        Surface(onClick = { selected = plugin }, shape = RoundedCornerShape(16.dp)) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp),
+                else -> LazyColumn(Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(
+                    start = 12.dp, end = 12.dp, top = 4.dp, bottom = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    items(plugins, key = { it.instanceKey }) { plugin ->
+                        Surface(onClick = { selected = plugin }, shape = RoundedCornerShape(14.dp)) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Surface(shape = RoundedCornerShape(12.dp), color = if (plugin.enabled)
-                                    colors.primaryContainer else colors.surfaceContainerHigh) {
-                                    Icon(Icons.Rounded.Extension, null, Modifier.padding(9.dp).size(20.dp),
-                                        tint = if (plugin.enabled) colors.primary else colors.onSurfaceVariant)
-                                }
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                PluginIcon(plugin, 36.dp)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                     Text(plugin.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                         style = MaterialTheme.typography.titleSmall)
                                     val secondary = listOfNotNull(plugin.version, plugin.author ?: plugin.namespace,
@@ -135,12 +141,11 @@ internal fun InstalledPlugins(vm: LiteModel, back: () -> Unit) {
                 }
             }
         }
-        selected?.let { plugin -> PluginDetails(plugin) { selected = null } }
     }
 }
 
 @Composable
-private fun PluginState(enabled: Boolean) {
+internal fun PluginState(enabled: Boolean) {
     val colors = MaterialTheme.colorScheme
     Surface(shape = RoundedCornerShape(8.dp),
         color = if (enabled) colors.secondaryContainer else colors.surfaceContainerHigh) {
@@ -158,36 +163,5 @@ private fun PluginNotice(message: String, loading: Boolean = false) {
         else Icon(Icons.Rounded.Extension, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(message, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun PluginDetails(plugin: InstalledPlugin, dismiss: () -> Unit) {
-    LiteAlertDialog(onDismissRequest = dismiss, title = {
-        Text(plugin.name, maxLines = 3, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-    }, text = {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PluginState(plugin.enabled)
-                if (plugin.builtin) Text(tr(R.string.plugin_list_builtin), style = MaterialTheme.typography.labelMedium)
-            }
-            if (!plugin.approved) Text(tr(R.string.plugin_list_pending), color = MaterialTheme.colorScheme.tertiary)
-            plugin.description?.let { Text(it) }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            PluginField(R.string.plugin_list_version, plugin.version)
-            plugin.author?.let { PluginField(R.string.plugin_list_author, it) }
-            PluginField(R.string.plugin_list_id, plugin.id)
-            plugin.namespace?.let { PluginField(R.string.plugin_list_namespace, it) }
-        }
-    }, confirmButton = { TextButton(onClick = dismiss) { Text(tr(R.string.lite_close)) } })
-}
-
-@Composable
-private fun PluginField(label: Int, value: String) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(tr(label), Modifier.weight(.4f), style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, Modifier.weight(.6f), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.End)
     }
 }

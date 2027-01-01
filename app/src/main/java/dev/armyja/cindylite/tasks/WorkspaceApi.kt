@@ -33,13 +33,15 @@ data class Buddy(
     val detail: String,
     val sessionId: String? = null,
     val avatar: String? = null,
-    val preview: String = ""
+    val preview: String = "",
+    val unread: BuddyUnread = BuddyUnread()
 )
-data class Attention(val taskId: String, val text: String, val kind: String)
+data class Attention(val taskId: String, val text: String, val kind: String, val completionToken: String? = null)
 internal data class TaskAlerts(
     val items: List<Attention>,
     val extraTasks: List<Task>,
-    val incomplete: Boolean
+    val incomplete: Boolean,
+    val unreadRuns: Map<String, UnreadRuns> = emptyMap()
 )
 
 /** Read-only views of the selected desktop. Limit reads to its public, mobile-visible roster. */
@@ -50,9 +52,7 @@ class WorkspaceApi(private val rpc: TaskRpc) {
     private val slots = Semaphore(4)
 
     suspend fun buddies(): List<Buddy> {
-        val client = JSONObject().put("protocolVersion", 1).put("locale", uiLanguageTag())
-            .put("primitives", JSONArray(listOf("status", "session-link")))
-        val request = JSONObject().put("collectionId", "teammates").put("client", client).put("limit", 200)
+        val request = JSONObject().put("collectionId", "teammates").put("client", buddyClient()).put("limit", 200)
         val reply = rpc.invoke("maker:remote-resources:list", JSONArray().put(request)) as? JSONObject
         val items = reply?.takeIf { it.string("collectionId") == "teammates" }?.optJSONArray("items")
             ?: throw IOException(tr(R.string.task_buddy_list_failed))
@@ -79,7 +79,7 @@ class WorkspaceApi(private val rpc: TaskRpc) {
             }
             val description = display.localized("subtitle")
             Buddy(id, name.take(120), listOfNotNull(status, description).distinct().joinToString(" · ").take(200),
-                conversation, display.avatarValue(), previewLine(display.localized("preview").orEmpty()))
+                conversation, display.avatarValue(), previewLine(display.localized("preview").orEmpty()), display.buddyUnread())
         }.distinctBy { it.id }.toList()
     }
 
@@ -149,6 +149,29 @@ class WorkspaceApi(private val rpc: TaskRpc) {
         val rows = reply?.takeIf { it.opt("ok") == true }?.optJSONArray("delegations") ?: return emptySet()
         return rows.objects().filter { it.string("requestingBotId") == target.bot }
             .mapNotNull { it.string("childSessionId") }.filter { it in unknown }.toSet()
+    }
+
+    /** Fetch the compact schedule index in parallel with activity. Older desktops may
+     * not expose it. Never fan out to individual schedules, tasks or message histories. */
+    internal suspend fun boardAlerts(
+        tasks: List<Task>, people: List<Buddy>, previous: BoardSnapshot?
+    ): TaskAlerts = coroutineScope {
+        val runs = async {
+            try {
+                withTimeoutOrNull(ALERT_READ_MS) { rpc.unreadRunsBySession() }
+            } catch (error: Exception) {
+                checkAlertFailure(error)
+                null
+            }
+        }
+        val active = taskAlerts(tasks, people)
+        val visible = (tasks + active.extraTasks).mapTo(hashSetOf()) { it.id }
+        visible.removeAll(people.mapNotNull { it.sessionId }.toSet())
+        val fallback = previous?.attention.orEmpty().filter { it.taskId in visible }
+        active.copy(
+            items = if (active.incomplete && active.items.isEmpty()) fallback else active.items,
+            unreadRuns = (runs.await() ?: previous?.unreadRuns.orEmpty()).filterKeys { it in visible }
+        )
     }
 
     /** Activity spans every session. It can update a known task, but does not establish
@@ -223,7 +246,8 @@ class WorkspaceApi(private val rpc: TaskRpc) {
                 "completed" -> tr(R.string.task_alert_result)
                 else -> return@mapNotNull null
             }
-            Attention(id, row.string("activityCurrentActionSummary")?.take(120) ?: text, phase)
+            Attention(id, row.string("activityCurrentActionSummary")?.take(120) ?: text, phase,
+                if (phase == "completed") row.taskCompletionToken() else null)
         }.toList()
         val actionable = alerts.filter { it.kind != "completed" }.mapTo(hashSetOf()) { it.taskId }
         return alerts.filterNot { it.kind == "completed" && it.taskId in actionable }

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="worker_input_placeholder">向成员发送消息…</string>
+    <string name="worker_input_send">发送给成员</string>
+    <string name="worker_input_stop">停止成员</string>
+    <string name="worker_input_stop_title">确认停止该成员？</string>
+    <string name="worker_input_stop_desc">将停止该成员当前的运行。已排队消息会保留并暂停，后续可手动恢复。</string>
+    <string name="worker_input_stop_confirm">停止</string>
+    <string name="worker_input_cancel">取消</string>
+    <string name="worker_input_busy">正在处理</string>
+    <string name="worker_input_need_foreground">请回到前台并保持成员会话打开后再操作</string>
+    <string name="worker_input_disconnected">电脑连接已断开，请重新连接后再操作</string>
+    <string name="worker_input_changed">成员或目标会话已变化，请重新打开成员</string>
+    <string name="worker_input_stale">当前成员会话或请求已过期，请重试</string>
+    <string name="worker_input_empty">请输入消息</string>
+    <string name="worker_input_failed">操作未确认，请检查连接后重试</string>
+    <string name="worker_input_not_running">该成员当前未运行</string>
+    <string name="worker_input_no_permission">无法确认对该成员或其设备的操作权限</string>
+    <string name="worker_input_target_unavailable">该成员的目标会话不可用</string>
+</resources>

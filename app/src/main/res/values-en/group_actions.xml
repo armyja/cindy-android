@@ -6,7 +6,7 @@
     <string name="group_edit">Edit message</string>
     <string name="group_save">Save changes</string>
     <string name="group_edited">Edited</string>
-    <string name="group_mention">Mention a member</string>
-    <string name="group_remove_mention">Remove mention</string>
-    <string name="group_title">Topic title</string>
+    <string name="group_title">Topic title (optional)</string>
+    <string name="group_delete">Delete message</string>
+    <string name="group_delete_confirm">This will permanently delete the message from the group.</string>
 </resources>

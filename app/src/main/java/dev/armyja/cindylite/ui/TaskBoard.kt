@@ -1,10 +1,16 @@
 package dev.armyja.cindylite.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.snap
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -25,6 +31,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -38,6 +49,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.R
@@ -48,8 +60,13 @@ import dev.armyja.cindylite.Page
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.Attention
 import dev.armyja.cindylite.tasks.BoardSnapshot
-import dev.armyja.cindylite.tasks.requiresAttention
+import dev.armyja.cindylite.tasks.UnreadRuns
+import dev.armyja.cindylite.tasks.hasUnreadResult
+import dev.armyja.cindylite.tasks.isPending
 import dev.armyja.cindylite.tasks.Task
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -69,7 +86,7 @@ internal enum class Period(private val labelId: Int) {
     val label: String get() = tr(labelId)
 }
 
-private class BoardDates(language: String) {
+internal class BoardDates(language: String) {
     private val locale = Locale.forLanguageTag(language)
     val time = DateTimeFormatter.ofPattern(tr(R.string.wb_time_pattern), locale)
     val monthDay = DateTimeFormatter.ofPattern(tr(R.string.wb_date_pattern), locale)
@@ -79,20 +96,30 @@ private class BoardDates(language: String) {
 private fun String.projectName() = trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
     .ifBlank { if (isBlank()) tr(R.string.wb_standalone) else this }
 
+/** List-only running state; it never changes the Lead task's own running flag or timers. */
+internal fun taskListRunning(task: Task): Boolean =
+    !task.archived && (task.running || task.orcaRole == "lead" && task.workerRunning)
+
 internal data class BoardEntry(
     val computer: Computer,
     val task: Task,
     val alert: Attention?,
     val hit: BoardSearchHit? = null,
-    val listed: Boolean = true
+    val listed: Boolean = true,
+    val runs: UnreadRuns? = null
 ) {
     val id = task.id
     // Device IDs may themselves contain slashes. Prefix the length to keep keys unambiguous.
     val key = boardTaskKey(computer.id, id)
+    // Both the lazy list and the open swipe/menu state identify a position within a section.
+    fun rowKey(section: Group) = "${section.name}/$key"
+    val unread = task.hasUnreadResult(alert, runs)
+    val error = alert?.kind == "error" || runs?.hasFailure == true
+    val active = taskListRunning(task)
     val group = when {
         task.archived -> Group.ARCHIVED
-        task.requiresAttention(alert) -> Group.ACTION
-        task.running -> Group.RUNNING
+        task.isPending(alert, runs) -> Group.ACTION
+        active -> Group.RUNNING
         task.manuallyCompleted -> Group.DONE
         else -> Group.RECENT
     }
@@ -105,8 +132,12 @@ internal data class BoardEntry(
     fun matches(query: String, project: String?, status: Group?, period: Period?, today: LocalDate): Boolean {
         if (task.archived != (status == Group.ARCHIVED)) return false
         if (project != null && project != path) return false
-        if (status == Group.PINNED && task.pinnedAt == null) return false
-        if (status != null && status != Group.PINNED && status != group) return false
+        when (status) {
+            null -> Unit
+            Group.PINNED -> if (task.pinnedAt == null) return false
+            Group.RUNNING -> if (!active) return false
+            else -> if (status != group) return false
+        }
         if (period != null) {
             val day = time?.toLocalDate() ?: return false
             when (period) {
@@ -129,11 +160,41 @@ internal fun boardEntries(boards: List<BoardSnapshot>, archived: Boolean = false
     boards.flatMap { board ->
         val alerts = if (archived) emptyMap() else board.attention.associateBy { it.taskId }
         board.tasks.mapNotNull { task ->
-            if (task.archived == archived) BoardEntry(board.computer, task, alerts[task.id]) else null
+            if (task.archived == archived) BoardEntry(board.computer, task, alerts[task.id],
+                runs = if (archived) null else board.unreadRuns[task.id]) else null
         }
     }.distinctBy { it.key }
         .sortedWith(compareByDescending<BoardEntry> { if (archived) null else it.task.pinnedAt }
             .thenByDescending { it.task.updatedAt })
+
+internal data class BoardSections(val count: Int, val groups: Map<Group, List<BoardEntry>>)
+
+/** Board and search results already have one entry per computer/task. Count and filter
+ * each once. A running task can also be pinned and/or waiting for user input. */
+internal fun boardSections(
+    rows: List<BoardEntry>, today: LocalDate, status: Group? = null, project: String? = null, period: Period? = null
+): BoardSections {
+    val groups = mutableMapOf<Group, MutableList<BoardEntry>>()
+    fun add(section: Group, entry: BoardEntry) {
+        groups.getOrPut(section) { mutableListOf() }.add(entry)
+    }
+    var count = 0
+    for (entry in rows) {
+        if (!entry.matches("", project, status, period, today)) continue
+        count++
+        if (status != null) {
+            add(status, entry)
+        } else if (entry.task.archived) {
+            add(Group.ARCHIVED, entry)
+        } else {
+            if (entry.group == Group.ACTION) add(Group.ACTION, entry)
+            if (entry.task.pinnedAt != null) add(Group.PINNED, entry)
+            if (entry.active) add(Group.RUNNING, entry)
+            else if (entry.group != Group.ACTION && entry.task.pinnedAt == null) add(entry.group, entry)
+        }
+    }
+    return BoardSections(count, groups)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -165,6 +226,16 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
     val archiveIssue = if (archiveReady) vm.archiveIssue else null
     val refresh: () -> Unit = if (archived) vm::refreshArchives else vm::refresh
     val colors = MaterialTheme.colorScheme
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState == Lifecycle.State.RESUMED) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, _ ->
+            resumed = lifecycle.currentState == Lifecycle.State.RESUMED
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val animateRunning = vm.animate && resumed
     val today = LocalDate.now()
     val language = uiLanguageTag()
     val dates = remember(language) { BoardDates(language) }
@@ -191,9 +262,8 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
         (entries.asSequence() + rows.asSequence().filterNot { it.listed }).map { it.path }.distinct().sorted().toList()
     }
     val filtered = term.isNotEmpty() || status != null || period != null || project != null
-    val groups = remember(rows, project, status, period, today) {
-        rows.filter { it.matches("", project, status, period, today) }
-            .groupBy { it.section }
+    val (taskCount, groups) = remember(rows, project, status, period, today) {
+        boardSections(rows, today, status, project, period)
     }
     var exposed by remember(scope, groups, folded, detail) {
         mutableStateOf<Pair<String, TaskPanel>?>(null)
@@ -215,8 +285,9 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
     BackHandler(enabled = searching && (!detail || searchFocused), onBack = closeSearch)
     BackHandler(enabled = exposed != null) { exposed = null }
     Column(Modifier.fillMaxSize().background(colors.background)) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 2.dp),
+        Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 10.dp, top = 2.dp),
             verticalAlignment = Alignment.CenterVertically) {
+            if (!searching && !detail) AccountButton()
             if (searching) {
                 val focus = remember { FocusRequester() }
                 OutlinedTextField(query, { query = it; resetPosition() },
@@ -231,11 +302,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                 TextButton(onClick = closeSearch) { Text(tr(R.string.wb_cancel)) }
                 LaunchedEffect(Unit) { if (!detail || query.isEmpty()) focus.requestFocus() }
             } else {
-                Text(tr(R.string.wb_tasks), Modifier.semantics { heading() },
-                    fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text(groups.values.sumOf { it.size }.toString(), Modifier.padding(start = 9.dp),
-                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
-                Box(Modifier.weight(1f).padding(start = 8.dp), contentAlignment = Alignment.CenterEnd) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     ScopePicker(vm) { pc ->
                         vm.fromTaskList(pc) {
                             resetPosition()
@@ -282,7 +349,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                         search.incomplete -> R.string.board_search_partial
                         else -> R.string.board_search_count
                     }
-                    Text(tr(label, groups.values.sumOf { it.size }), Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+                    Text(tr(label, taskCount), Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
                 if (groups.isEmpty() && archiveIssue == null && (term.isEmpty() || !search.pending)) item(key = "empty") {
@@ -327,7 +394,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                     item(key = "section/$section", contentType = "section") {
                         GroupHeader(section, rows.size, collapsed, vm.animate) { folded = folded xor mask }
                     }
-                    if (!collapsed) itemsIndexed(rows, key = { _, entry -> entry.key },
+                    if (!collapsed) itemsIndexed(rows, key = { _, entry -> entry.rowKey(section) },
                         contentType = { _, _ -> "task" }) { i, entry ->
                         val motion = if (vm.animate && term.isEmpty()) Modifier.animateItem(
                             fadeInSpec = tween(120), placementSpec = spring(dampingRatio = 1f, stiffness = 580f),
@@ -341,10 +408,11 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                         val task = entry.task
                         val active = detail && selectedComputer == entry.computer.id && selectedId == entry.id
                         val row = motion.clip(RoundedCornerShape(16.dp))
-                        TaskActionRow(task.takeUnless { detail || it.archived || !entry.listed }, exposed?.takeIf { it.first == entry.key }?.second,
+                        val rowKey = entry.rowKey(section)
+                        TaskActionRow(task.takeUnless { detail || it.archived || !entry.listed }, exposed?.takeIf { it.first == rowKey }?.second,
                             if (dual) row.semantics { selected = active } else row,
                             if (active) colors.primaryContainer else colors.background,
-                            reveal = { next -> exposed = next?.let { entry.key to it } },
+                            reveal = { next -> exposed = next?.let { rowKey to it } },
                             open = {
                                 when {
                                     exposed != null -> exposed = null
@@ -365,9 +433,10 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                             },
                             change = { action -> vm.changeTask(entry.computer, task, action) }
                         ) {
-                            BoardRow(entry, today, dates, vm.compact, i == rows.lastIndex,
+                            BoardRow(entry, section, today, dates, vm.compact, i == rows.lastIndex,
                                 task.buddyName ?: local?.name ?: cloud?.name,
-                                task.avatar ?: local?.avatar ?: cloud?.avatar, dual && all, term)
+                                task.avatar ?: local?.avatar ?: cloud?.avatar, dual && all, term,
+                                animateRunning)
                         }
                     }
                 }
@@ -400,9 +469,9 @@ private fun ScopePicker(vm: LiteModel, choose: (Computer?) -> Unit) {
             Text(if (all) tr(R.string.wb_all_devices) else current?.name ?: tr(R.string.wb_select_device),
                 Modifier.padding(horizontal = 6.dp).weight(1f, fill = false),
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
             Icon(Icons.Rounded.KeyboardArrowDown, tr(R.string.wb_select_device),
-                Modifier.size(17.dp).graphicsLayer { rotationZ = angle.value }, tint = colors.onSurfaceVariant)
+                Modifier.size(20.dp).graphicsLayer { rotationZ = angle.value }, tint = colors.onSurfaceVariant)
         }
         LiteDropdownMenu(
             expanded = expanded, onDismissRequest = { expanded = false },
@@ -539,7 +608,7 @@ private fun Group.tint(): Color = when (this) {
 }
 
 @Composable
-private fun GroupHeader(section: Group, count: Int, collapsed: Boolean, animate: Boolean, toggle: () -> Unit) {
+internal fun GroupHeader(section: Group, count: Int, collapsed: Boolean, animate: Boolean, toggle: () -> Unit) {
     val angle = animateFloatAsState(if (collapsed) -90f else 0f,
         if (animate) spring(dampingRatio = .92f, stiffness = 730f) else snap(), label = "Task section")
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = if (collapsed) tr(R.string.wb_expand) else tr(R.string.wb_collapse), onClick = toggle)
@@ -556,14 +625,19 @@ private fun GroupHeader(section: Group, count: Int, collapsed: Boolean, animate:
 }
 
 @Composable
-private fun BoardRow(
-    entry: BoardEntry, today: LocalDate, dates: BoardDates, compact: Boolean,
-    last: Boolean, buddy: String?, avatar: String?, showComputer: Boolean, term: String
+internal fun BoardRow(
+    entry: BoardEntry, section: Group, today: LocalDate, dates: BoardDates, compact: Boolean,
+    last: Boolean, buddy: String?, avatar: String?, showComputer: Boolean, term: String,
+    animateRunning: Boolean
 ) {
     val colors = MaterialTheme.colorScheme
     val task = entry.task
-    val error = entry.alert?.kind == "error"
-    val tint = if (error) colors.error else entry.group.tint()
+    val error = entry.error
+    val tint = when {
+        error -> colors.error
+        entry.unread -> Group.RECENT.tint()
+        else -> entry.group.tint()
+    }
     val stamp = remember(entry.time, today, dates) {
         val updated = entry.time
         when {
@@ -582,15 +656,17 @@ private fun BoardRow(
             val icon = when {
                 error -> Icons.Rounded.ErrorOutline
                 entry.group == Group.ARCHIVED -> Icons.Rounded.Archive
-                entry.group == Group.ACTION -> Icons.Rounded.PanTool
+                entry.group == Group.ACTION && !entry.unread -> Icons.Rounded.PanTool
                 task.agent == "codex" -> Icons.Rounded.Terminal
                 task.agent == "claude-code" -> Icons.Rounded.Code
                 task.agent == "pi" -> Icons.Rounded.AutoAwesome
                 else -> Icons.Rounded.Forum
             }
-            if (buddy != null || avatar != null) BuddyAvatar(buddy ?: tr(R.string.wb_buddy), avatar, size)
-            else Box(Modifier.size(size).background(tint.copy(alpha = .12f), RoundedCornerShape(9.dp)),
-                contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(17.dp), tint = tint) }
+            RunningRingBox(running = entry.active, size = size, animate = animateRunning) {
+                if (buddy != null || avatar != null) BuddyAvatar(buddy ?: tr(R.string.wb_buddy), avatar, size)
+                else Box(Modifier.size(size).background(tint.copy(alpha = .12f), RoundedCornerShape(9.dp)),
+                    contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(17.dp), tint = tint) }
+            }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -605,12 +681,13 @@ private fun BoardRow(
                         lineHeight = 21.sp, fontWeight = FontWeight.Medium, color = colors.onSurface,
                         maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.width(8.dp))
-                    if (error || (entry.section == Group.PINNED && entry.group != Group.RECENT)) {
-                        Icon(when {
-                            error -> Icons.Rounded.Error
-                            entry.group == Group.DONE -> Icons.Rounded.CheckCircle
-                            else -> Icons.Rounded.PlayCircle
-                        }, null, Modifier.size(13.dp), tint = tint)
+                    if (entry.unread) {
+                        UnreadDot()
+                        Spacer(Modifier.width(5.dp))
+                    }
+                    if (error || (section == Group.PINNED && entry.group == Group.DONE)) {
+                        Icon(if (error) Icons.Rounded.Error else Icons.Rounded.CheckCircle,
+                            null, Modifier.size(13.dp), tint = tint)
                         Spacer(Modifier.width(3.dp))
                         Text(if (error) tr(R.string.wb_error) else entry.group.label, color = tint, style = MaterialTheme.typography.labelMedium)
                     } else if (stamp.isNotEmpty()) {
@@ -633,4 +710,46 @@ private fun BoardRow(
         if (!last) HorizontalDivider(Modifier.padding(start = horizontal + size + 10.dp, end = horizontal),
             color = colors.outlineVariant.copy(alpha = .55f))
     }
+}
+
+/** A small arc just outside the icon/avatar. Draws outside its layout bounds so row height stays fixed. */
+@Composable
+private fun RunningRingBox(
+    running: Boolean, size: Dp, animate: Boolean, content: @Composable BoxScope.() -> Unit
+) {
+    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+        content()
+        if (running) {
+            val accent = MaterialTheme.colorScheme.primary
+            if (animate) {
+                val transition = rememberInfiniteTransition(label = "Task running ring")
+                val angle by transition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 1000, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "Task running ring angle"
+                )
+                Canvas(Modifier.matchParentSize()) { drawRunningArc(accent, 0.9f, angle) }
+            } else {
+                Canvas(Modifier.matchParentSize()) { drawRunningArc(accent, 0.65f, -90f) }
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawRunningArc(color: Color, alpha: Float, start: Float) {
+    val gap = 2.dp.toPx()
+    val stroke = 1.5.dp.toPx()
+    drawArc(
+        color = color.copy(alpha = alpha),
+        startAngle = start,
+        sweepAngle = 270f,
+        useCenter = false,
+        topLeft = Offset(-gap, -gap),
+        size = Size(size.width + gap * 2f, size.height + gap * 2f),
+        style = Stroke(width = stroke, cap = StrokeCap.Round)
+    )
 }

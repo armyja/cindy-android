@@ -26,6 +26,7 @@ class ChatImagesTest : LocalizedTest() {
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="))
     private val seen = ConcurrentLinkedQueue<Request>()
     @Volatile private var account = "mock"
+    private var shortReceipt = false
     private var location = "https://store.example.invalid/item?sig=not-real"
     private var putStatus = 200
     private var switchOwner = false
@@ -56,7 +57,8 @@ class ChatImagesTest : LocalizedTest() {
             media -> if (request.url.queryParameter("variant") == "thumbnail")
                 request.reply(thumbnailStatus, thumbnail) else request.reply(200, download)
             "complete" -> request.reply(204, "")
-            "messages" -> request.reply(201, request.json().put("id", UUID.randomUUID().toString())
+            "messages" -> if (shortReceipt) request.reply(201, JSONObject().put("id", UUID.randomUUID().toString())
+                .put("seq", "5")) else request.reply(201, request.json().put("id", UUID.randomUUID().toString())
                 .put("seq", "5").put("authorId", human).put("createdAt", "2026-03-01T04:00:00Z")
                 .put("author", JSONObject().put("name", "人").put("kind", "human")))
             else -> request.reply(400, "{}")
@@ -74,6 +76,15 @@ class ChatImagesTest : LocalizedTest() {
                 .build()
         } else request.reply(putStatus, "")
     }.build()
+
+    @Test fun compactReceiptPreservesUploadedAttachmentAndDoesNotUploadAgain() = runBlocking {
+        shortReceipt = true
+        val line = api.sendImageVia(room, png, "图片说明", storage)
+        assertEquals(listOf(media), line.imageIds)
+        assertEquals("图片说明", line.text)
+        assertEquals(mapOf(media to png.name), line.mediaLabels)
+        assertEquals(listOf("GET", "POST", "PUT", "POST", "POST"), seen.map { it.method })
+    }
 
     @Test fun transferIsIsolatedAndMessageUsesSealedId() = runBlocking {
         val line = api.sendImageVia(room, png, "图片说明", storage)
@@ -124,6 +135,64 @@ class ChatImagesTest : LocalizedTest() {
         assertTrue(runCatching { api.readImageVia(room, media, storage, thumbnail = false) }.isFailure)
         assertNull(seen.last().url.query)
         assertEquals(3, seen.size)
+    }
+
+    private fun document(type: String? = "application/octet-stream") = metadata()
+        .put("name", "AGENTS.md").put("type", type).put("size", file.size)
+
+    @Test fun markdownRecognizesGenericAndMissingMimeWithoutDownloadingUntilOpened() = runBlocking {
+        file = "\uFEFF# 说明\r\n\r\n第一段".toByteArray()
+        contentType = "text/plain; charset=utf-8"
+        for (type in listOf(null, "", "application/octet-stream", "text/plain", "text/markdown; charset=UTF-8")) {
+            seen.clear()
+            thumbnail = document(type)
+            download = document(type)
+            val stub = api.readImageVia(room, media, storage, thumbnail = true)
+            assertEquals("AGENTS.md", stub.name)
+            assertEquals(CHAT_MARKDOWN, stub.mime)
+            assertTrue(stub.bytes.isEmpty())
+            assertEquals("chat.cindy.app", seen.single().url.host)
+            val original = api.readImageVia(room, media, storage)
+            assertEquals("# 说明\n\n第一段", original.markdownText())
+            assertEquals(listOf("variant=thumbnail", null, "signature=fixture-only"), seen.map { it.url.query })
+            assertNull(seen.last().header("Authorization"))
+            assertNull(seen.last().header("Cookie"))
+        }
+    }
+
+    @Test fun documentsRejectDangerousLocationsCrossRoomFilesAndOversizeBeforeObjectRead() = runBlocking {
+        for (invalid in listOf(
+            document().put("size", MAX_CHAT_MARKDOWN + 1), document().put("name", "../AGENTS.md"),
+            document().put("name", "evil\u202E.md"), document().put("name", "AGENTS.md.exe"),
+            document("text/plain;charset=iso-8859-1"), document("text/html"), document("image/svg+xml"),
+            document().put("url", "file:///private.md"), document().put("url", "https://127.0.0.1/a?sig=x"),
+            document().put("roomId", "elsewhere"), document().put("mediaId", UUID.randomUUID().toString()),
+            document().put("variant", "thumbnail")
+        )) {
+            download = invalid
+            assertTrue(runCatching { api.readImageVia(room, media, storage) }.isFailure)
+        }
+        assertTrue(seen.all { it.url.host == "chat.cindy.app" })
+    }
+
+    @Test fun markdownRequiresUnambiguousUtf8AndAStableOwner() = runBlocking {
+        contentType = "application/octet-stream"
+        for (bad in listOf(byteArrayOf(0xc3.toByte(), 0x28), "hi\u0000there".toByteArray(),
+            "hello\u202Eexample".toByteArray(), png.bytes, "   \n".toByteArray())) {
+            file = bad
+            download = document()
+            assertTrue(runCatching { api.readImageVia(room, media, storage) }.isFailure)
+        }
+        file = "Hello".toByteArray()
+        download = document()
+        for (invalid in listOf("text/html", "text/plain; charset=utf-16", "image/jpeg")) {
+            contentType = invalid
+            assertTrue(runCatching { api.readImageVia(room, media, storage) }.isFailure)
+        }
+        contentType = "text/markdown"
+        switchOwner = true
+        val failure = runCatching { api.readImageVia(room, media, storage) }.exceptionOrNull() as ChatError
+        assertEquals("OWNER_CHANGED", failure.code)
     }
 
     @Test fun absentOrBrokenThumbnailFallsBackToTheAuthorizedOriginalAtMostOnce() = runBlocking {

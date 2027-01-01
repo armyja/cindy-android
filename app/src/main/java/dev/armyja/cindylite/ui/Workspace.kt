@@ -31,8 +31,8 @@ fun Issue(text: String, retry: () -> Unit) {
 @Composable
 internal fun Header(title: String, detail: String, back: (() -> Unit)? = null,
                    actions: @Composable RowScope.() -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().padding(start = if (back == null) 22.dp else 6.dp,
-        end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
         if (back != null) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr(R.string.wb_back)) }
         Column(Modifier.weight(1f)) {
             Text(title, style = type.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1,

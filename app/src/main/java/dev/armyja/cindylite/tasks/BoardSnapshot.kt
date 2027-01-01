@@ -6,22 +6,27 @@ data class BoardSnapshot(
     val computer: Computer,
     val tasks: List<Task>,
     val attention: List<Attention>,
-    val inboxUnavailable: Boolean = false
+    val inboxUnavailable: Boolean = false,
+    val unreadRuns: Map<String, UnreadRuns> = emptyMap()
 )
 
 internal fun BoardSnapshot.withoutPrivateRooms(buddies: List<Buddy>): BoardSnapshot {
     val rooms = buddies.mapNotNullTo(hashSetOf()) { it.sessionId }
     if (rooms.isEmpty()) return this
-    return copy(tasks = tasks.filterNot { it.id in rooms }, attention = attention.filterNot { it.taskId in rooms })
+    return copy(tasks = tasks.filterNot { it.id in rooms }, attention = attention.filterNot { it.taskId in rooms },
+        unreadRuns = unreadRuns - rooms)
 }
 
 internal fun Task.requiresAttention(alert: Attention?): Boolean =
     needsInput || alert?.kind == "needs-interaction" || alert?.kind == "error"
 
+internal fun Task.isPending(alert: Attention?, runs: UnreadRuns?): Boolean =
+    !archived && (requiresAttention(alert) || runs?.hasFailure == true || hasUnreadResult(alert, runs))
+
 /** Unmatched notifications never create task rows or a badge on their own. */
 fun BoardSnapshot.pendingCount(): Int {
     val alerts = attention.associateBy { it.taskId }
-    return tasks.distinctBy { it.id }.count { it.requiresAttention(alerts[it.id]) }
+    return tasks.distinctBy { it.id }.count { it.isPending(alerts[it.id], unreadRuns[it.id]) }
 }
 
 private val mobilePlatforms = setOf("android", "ios", "ipados", "iphone", "ipad", "harmony", "harmonyos")

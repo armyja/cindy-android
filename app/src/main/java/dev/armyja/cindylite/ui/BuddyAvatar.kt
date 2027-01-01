@@ -23,15 +23,23 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import dev.armyja.cindylite.auth.AccountPortrait
+import dev.armyja.cindylite.auth.accountAvatarUrl
+import dev.armyja.cindylite.auth.publicAvatarUrl
 import dev.armyja.cindylite.im.imageUploads
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Dispatcher
+import okhttp3.EventListener
 import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -39,6 +47,9 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -46,16 +57,41 @@ import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 @Composable
 internal fun BuddyAvatar(name: String, avatar: String?, size: Dp) {
     val url = remember(avatar) { buddyAvatarUrl(avatar) }
-    val photo = if (url != null) key(url) {
+    Avatar(name, avatar, size, url, buddyPhotos, "")
+}
+
+@Composable
+internal fun ProfileAvatar(portrait: AccountPortrait, size: Dp) {
+    Avatar(portrait.name, null, size, portrait.url, accountPhotos, portrait.owner)
+}
+
+@Composable
+private fun Avatar(name: String, avatar: String?, size: Dp, url: HttpUrl?, photos: AvatarStore, owner: String) {
+    val photo = if (url != null) key(owner, url) {
         val context = LocalContext.current.applicationContext
-        val cache = remember(context) { BuddyPhotos.cache(context) }
-        var bitmap by remember(cache) { mutableStateOf(cache.peek(url)) }
-        LaunchedEffect(cache) { if (bitmap == null) bitmap = cache.request(url).await() }
-        bitmap
+        val cache = remember(context, photos) { photos.cache(context, owner) }
+        if (photos === accountPhotos) {
+            val lifecycle = LocalLifecycleOwner.current.lifecycle
+            val last by cache.profile.collectAsStateWithLifecycle()
+            LaunchedEffect(cache, lifecycle) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    if (cache.request(url, recover = true).await() == null) {
+                        delay(1_600L)
+                        cache.request(url, recover = true).await()
+                    }
+                }
+            }
+            last?.takeIf { it.first == url }?.second ?: cache.peek(url)
+        } else {
+            var bitmap by remember(cache) { mutableStateOf(cache.peek(url)) }
+            LaunchedEffect(cache) { if (bitmap == null) bitmap = cache.request(url).await() }
+            bitmap
+        }
     } else null
     val colors = MaterialTheme.colorScheme
     val (background, foreground) = when ((name.hashCode() ushr 1) % 3) {
@@ -94,41 +130,55 @@ private fun firstGlyph(text: String): String? {
     return text.substring(0, end)
 }
 
-// Only public Global avatar objects. Presets and managed peer references are not web paths.
-private val publicAvatar = Regex(
-    """https://(?:hotfix|oss)\.cindy\.app/cindy/public/avatar/(?:[A-Za-z0-9_-]{1,128}/){1,4}[A-Za-z0-9_-]{1,128}\.(?:png|jpe?g|webp|gif)"""
-)
+internal fun buddyAvatarUrl(value: String?): HttpUrl? = publicAvatarUrl(value)
 
-internal fun buddyAvatarUrl(value: String?): HttpUrl? {
-    if (value == null || value.length !in 1..1024 || !publicAvatar.matches(value)) return null
-    return value.toHttpUrlOrNull()?.takeIf { it.toString() == value }
+private val buddyPhotos = AvatarStore("public-avatars-v1", ::buddyAvatarUrl)
+private val accountPhotos = AvatarStore("account-avatars-v1", ::accountAvatarUrl, maxCount = 2)
+
+// Exposed only to the existing diagnostic dump. No URL, account ID or exception text.
+internal fun profileImageStatus(portrait: AccountPortrait?): String {
+    val url = portrait?.url ?: return "unavailable"
+    val source = if (url.host.endsWith(".googleusercontent.com")) "google" else "cindy"
+    return accountPhotos.status(portrait.owner, url) + " source=" + source
 }
 
 internal fun preloadBuddyAvatars(context: Context, values: List<String?>) {
-    if (values.isNotEmpty()) BuddyPhotos.cache(context.applicationContext).preload(values)
+    if (values.isNotEmpty()) buddyPhotos.cache(context.applicationContext).preload(values)
 }
 
 internal fun clearBuddyAvatarCache(context: Context? = null) {
-    BuddyPhotos.clear(context?.applicationContext)
+    buddyPhotos.clear(context?.applicationContext)
+    accountPhotos.clear(context?.applicationContext)
 }
 
-private fun avatarDirectory(context: Context) = File(context.cacheDir, "public-avatars-v1")
-
-private object BuddyPhotos {
+private class AvatarStore(
+    private val folder: String, private val validate: (String?) -> HttpUrl?, private val maxCount: Int = 192
+) {
     private val housekeeping = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var current: ThumbnailCache<Bitmap>? = null
     private var clearing: Job? = null
+    private var activeOwner = ""
 
     @Synchronized
-    fun cache(context: Context): ThumbnailCache<Bitmap> = current ?: ThumbnailCache(
-        files = { AvatarFiles(avatarDirectory(context)) }, previous = clearing,
-        fetch = ::fetchThumbnail, encode = ::encodeThumbnail, decode = ::decodeThumbnail
-    ).also { current = it }
+    fun status(owner: String, url: HttpUrl): String =
+        if (activeOwner == owner) current?.status(url) ?: "idle" else "idle"
+
+    @Synchronized
+    fun cache(context: Context, owner: String = ""): ThumbnailCache<Bitmap> {
+        if (current != null && activeOwner != owner) clear(context)
+        activeOwner = owner
+        return current ?: ThumbnailCache(
+            files = { AvatarFiles(File(context.cacheDir, folder), maxCount = maxCount, owner = owner) },
+            previous = clearing, validate = validate,
+            fetch = { fetchThumbnail(it, owner.isNotEmpty()) }, encode = ::encodeThumbnail, decode = ::decodeThumbnail
+        ).also { current = it }
+    }
 
     @Synchronized
     fun clear(context: Context?) {
         val old = current
         current = null
+        activeOwner = ""
         val prior = clearing
         old?.cancel()
         // A new account cannot read the directory until every older writer has exited.
@@ -136,7 +186,7 @@ private object BuddyPhotos {
             prior?.join()
             try {
                 if (old != null) old.purge()
-                else if (context != null) AvatarFiles(avatarDirectory(context)).clear()
+                else if (context != null) AvatarFiles(File(context.cacheDir, folder)).clear()
             } catch (_: IOException) {
                 // The OS may already have removed the cache directory.
             } catch (_: SecurityException) {
@@ -154,10 +204,12 @@ private const val ThumbnailLifetime = 24 * 60 * 60 * 1000L
 internal class AvatarFiles(
     private val dir: File,
     private val maxBytes: Long = 8L * 1024 * 1024,
-    private val maxCount: Int = 192
+    private val maxCount: Int = 192,
+    private val owner: String = ""
 ) {
     private fun file(url: HttpUrl): File {
-        val digest = MessageDigest.getInstance("SHA-256").digest(url.toString().toByteArray())
+        val key = if (owner.isEmpty()) url.toString() else "$owner\u0000$url"
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
         return File(dir, Base64.getUrlEncoder().withoutPadding().encodeToString(digest) + ".png")
     }
 
@@ -220,9 +272,11 @@ internal class ThumbnailCache<T : Any>(
     private val decode: (ByteArray) -> T?,
     private val previous: Job? = null,
     private val clock: () -> Long = System::currentTimeMillis,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val validate: (String?) -> HttpUrl? = ::buddyAvatarUrl
 ) {
-    private class Entry<T>(val image: T?, val storedAt: Long)
+    private class Entry<T>(val image: T?, val storedAt: Long, val retries: Int = 0, val failure: String = "invalid")
+    val profile = MutableStateFlow<Pair<HttpUrl, T>?>(null)
     private val disk by lazy(files)
     private val session = SupervisorJob()
     private val scope = CoroutineScope(session + dispatcher)
@@ -233,7 +287,7 @@ internal class ThumbnailCache<T : Any>(
 
     fun preload(values: List<String?>) {
         scope.launch {
-            values.asSequence().mapNotNull(::buddyAvatarUrl).distinct().take(48).forEach { url ->
+            values.asSequence().mapNotNull(validate).distinct().take(48).forEach { url ->
                 ensureActive()
                 // Leave space for rows that become visible while a roster is warming up.
                 launch { warmers.withPermit { request(url).await() } }
@@ -251,17 +305,28 @@ internal class ThumbnailCache<T : Any>(
     fun peek(url: HttpUrl): T? = fresh(url)?.image
 
     @Synchronized
-    fun request(url: HttpUrl): Deferred<T?> {
+    fun status(url: HttpUrl): String {
+        if (url in loading) return "pending"
+        val entry = fresh(url) ?: return "idle"
+        return if (entry.image != null) "decoded" else entry.failure
+    }
+
+    @Synchronized
+    fun request(url: HttpUrl, recover: Boolean = false): Deferred<T?> {
         if (!session.isActive) return CompletableDeferred<T?>(value = null)
-        fresh(url)?.let { return CompletableDeferred<T?>(value = it.image) }
         loading[url]?.let { return it }
+        val prior = fresh(url)
+        if (prior != null && (prior.image != null || !recover || prior.retries >= 2 ||
+                clock() - prior.storedAt < 1_500L)) return CompletableDeferred<T?>(value = prior.image)
         val result = scope.async(start = CoroutineStart.LAZY) {
             previous?.join()
-            if (buddyAvatarUrl(url.toString()) != url) return@async null
+            if (validate(url.toString()) != url) return@async null
             val entry = load(url)
             synchronized(this@ThumbnailCache) {
                 ensureActive()
-                entries[url] = entry
+                entries[url] = if (prior == null || entry.image != null) entry
+                    else Entry(null, entry.storedAt, prior.retries + 1, entry.failure)
+                if (recover && entry.image != null) profile.value = url to entry.image
                 // At most 48 decoded 192-pixel thumbnails, including negative entries.
                 if (entries.size > 48) entries.remove(entries.keys.first())
             }
@@ -285,6 +350,17 @@ internal class ThumbnailCache<T : Any>(
             downloads.withPermit { fetch(url) }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: IOException) {
+            // Do not store the exception, response or URL as part of diagnostics.
+            val reason = when (e) {
+                is java.net.UnknownHostException -> "dns"
+                is AvatarTimeout -> e.diagnostic
+                is InterruptedIOException -> "timeout"
+                is javax.net.ssl.SSLException -> "tls"
+                is AvatarResponseError -> if (e.redirect) "redirect" else "http"
+                else -> "network"
+            }
+            return Entry(null, clock(), failure = reason)
         } catch (_: Exception) {
             null
         }
@@ -302,7 +378,10 @@ internal class ThumbnailCache<T : Any>(
 
     fun cancel() {
         session.cancel()
-        synchronized(this) { entries.clear() }
+        synchronized(this) {
+            entries.clear()
+            profile.value = null
+        }
     }
 
     suspend fun purge() {
@@ -328,30 +407,54 @@ private fun decodeThumbnail(bytes: ByteArray): Bitmap? {
 }
 
 private const val ImageByteLimit = 5L * 1024 * 1024
+private class AvatarResponseError(val redirect: Boolean) : IOException()
+private class AvatarTimeout(val diagnostic: String) : InterruptedIOException()
+
+/** Per-call phase only, retained with a failed cache entry for at most 30 seconds. */
+internal class PhotoTiming(private val now: () -> Long = System::nanoTime) : EventListener() {
+    private val start = now()
+    @Volatile private var phase = "queue"
+    override fun dnsStart(call: Call, domainName: String) { phase = "dns" }
+    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) { phase = "connect" }
+    override fun secureConnectStart(call: Call) { phase = "tls" }
+    override fun requestHeadersStart(call: Call) { phase = "headers" }
+    override fun responseHeadersEnd(call: Call, response: Response) { phase = "body" }
+
+    fun failure(error: IOException): IOException {
+        if (error !is InterruptedIOException) return error
+        val elapsed = TimeUnit.NANOSECONDS.toMillis(now() - start)
+        return AvatarTimeout("timeout phase=$phase elapsed_ms=$elapsed")
+    }
+}
+
 private val imageTypes = setOf("image/png", "image/jpeg", "image/webp", "image/gif")
 private val photoClient by lazy {
     OkHttpClient.Builder()
+        .eventListenerFactory { it.request().tag(PhotoTiming::class.java) ?: EventListener.NONE }
         .dns(imageUploads.dns) // Reuse only the public-address filter, never credentials or cookies.
         .dispatcher(Dispatcher().apply { maxRequests = 3; maxRequestsPerHost = 2 })
         .followRedirects(false)
         .followSslRedirects(false)
-        .retryOnConnectionFailure(false)
+        // An idempotent public image GET may need the second address on a dual-stack network.
+        .retryOnConnectionFailure(true)
         .callTimeout(10, TimeUnit.SECONDS)
         .build()
 }
 
-private suspend fun fetchThumbnail(url: HttpUrl): Bitmap? = suspendCancellableCoroutine { pending ->
-    val call = photoClient.newCall(Request.Builder().url(url).build())
+private suspend fun fetchThumbnail(url: HttpUrl, account: Boolean): Bitmap? = suspendCancellableCoroutine { pending ->
+    val timing = if (account) PhotoTiming() else null
+    val call = photoClient.newCall(Request.Builder().url(url).tag(PhotoTiming::class.java, timing).build())
     pending.invokeOnCancellation { call.cancel() }
     call.enqueue(object : Callback {
-        override fun onFailure(call: Call, e: IOException) = pending.resume(null)
+        override fun onFailure(call: Call, e: IOException) = pending.resumeWithException(timing?.failure(e) ?: e)
 
         override fun onResponse(call: Call, response: Response) {
             // Read and decode on the bounded OkHttp dispatcher. The original response is never saved.
             val bitmap = try {
-                response.use { if (pending.isActive) it.thumbnail() else null }
-            } catch (_: IOException) {
-                null
+                response.use { if (pending.isActive) it.thumbnail(account) else null }
+            } catch (e: IOException) {
+                pending.resumeWithException(timing?.failure(e) ?: e)
+                return
             } catch (_: RuntimeException) {
                 null
             }
@@ -360,11 +463,12 @@ private suspend fun fetchThumbnail(url: HttpUrl): Bitmap? = suspendCancellableCo
     })
 }
 
-private fun Response.thumbnail(): Bitmap? {
-    if (code != 200) return null
+private fun Response.thumbnail(account: Boolean): Bitmap? {
+    if (code != 200) throw AvatarResponseError(isRedirect)
     val payload = body ?: return null
-    val type = payload.contentType()?.let { it.type + "/" + it.subtype } ?: return null
-    if (type !in imageTypes || payload.contentLength() > ImageByteLimit) return null
+    val type = payload.contentType()?.let { it.type + "/" + it.subtype }
+    val untyped = account && (type == null || type == "application/octet-stream")
+    if ((!untyped && type !in imageTypes) || payload.contentLength() > ImageByteLimit) return null
     val source = payload.source()
     if (source.request(ImageByteLimit + 1)) return null
     val bytes = source.readByteArray()
@@ -372,7 +476,8 @@ private fun Response.thumbnail(): Bitmap? {
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     val width = options.outWidth
     val height = options.outHeight
-    if (options.outMimeType != type || width !in 1..8192 || height !in 1..8192 ||
+    if (options.outMimeType !in imageTypes || (!untyped && options.outMimeType != type) ||
+        width !in 1..8192 || height !in 1..8192 ||
         width.toLong() * height > 16_777_216L) return null
     options.inJustDecodeBounds = false
     options.inSampleSize = 1

@@ -55,7 +55,8 @@ internal fun TeamOptionsMenu(
     if (buddy == null) {
         OptionRow(tr(R.string.team_menu_device), device?.name ?: local, enabled, click = { picker = Picker.DEVICE })
         val selection = when {
-            model != null -> listOf(model.providerName, model.label, teamEngineName(model.agent)).joinToString(" · ")
+            model != null -> listOfNotNull(model.providerName, model.label,
+                if (model.agent == "acp") null else teamEngineName(model.agent)).joinToString(" · ")
             device != null -> tr(R.string.team_menu_model_required)
             else -> defaultModel
         }
@@ -167,7 +168,8 @@ internal fun TeamOptionsMenu(
                             else -> items(rows) { option ->
                                 val active = model != null && model.agent == option.agent && model.providerId == option.providerId &&
                                     model.model == option.model
-                                val detail = listOfNotNull(teamEngineName(option.agent),
+                                val detail = listOfNotNull(
+                                    if (option.agent == "acp") null else teamEngineName(option.agent),
                                     option.model.takeIf { it != option.label }).joinToString(" · ")
                                 OptionRow(option.label, detail, true, active) {
                                     select(TeamChoices(device = device, model = option))

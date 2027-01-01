@@ -1,0 +1,16 @@
+<resources>
+    <string name="turn_rate_open">View rate details</string>
+    <string name="turn_rate_trigger_description">Rate details, %1$s</string>
+    <string name="turn_rate_expanded">Rate details expanded</string>
+    <string name="turn_rate_collapsed">Rate details collapsed</string>
+    <string name="turn_rate_card_description">Rate details: %1$s</string>
+    <string name="turn_rate_current">Current rate</string>
+    <string name="turn_rate_last_request">Last request rate</string>
+    <string name="turn_rate_unit">tok/s</string>
+    <string name="turn_rate_chart">Measured sample rate chart</string>
+    <string name="turn_rate_average">Average</string>
+    <string name="turn_rate_output">Output tokens</string>
+    <string name="turn_rate_peak">Observed peak</string>
+    <string name="turn_rate_thinking">Thinking share</string>
+    <string name="turn_rate_tokens">tokens</string>
+</resources>

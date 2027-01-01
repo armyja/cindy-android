@@ -11,7 +11,15 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -43,6 +52,10 @@ import dev.armyja.cindylite.Page
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.Tab
 import dev.armyja.cindylite.net.Computer
+import dev.armyja.cindylite.tasks.BuddyModelTarget
+import dev.armyja.cindylite.tasks.CloudPartner
+import dev.armyja.cindylite.tasks.RosterBuddy
+import dev.armyja.cindylite.tasks.buildBuddyRoster
 import dev.armyja.cindylite.tasks.pendingCount
 import dev.armyja.cindylite.tr
 
@@ -57,30 +70,32 @@ internal val dockClearance = 68.dp
 fun Workbench(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
     val state = rememberSaveableStateHolder()
     val focus = vm.tab
-    var plugins by rememberSaveable { mutableStateOf(false) }
-    if (plugins && focus == Tab.PROFILE) {
-        PageArrival(forward = true) { InstalledPlugins(vm) { plugins = false } }
-        return
-    }
-    var automations by rememberSaveable { mutableStateOf(false) }
-    if (automations && focus == Tab.PROFILE) {
-        PageArrival(forward = true) { Automations(vm) { automations = false } }
-        return
-    }
-    var settings by rememberSaveable { mutableStateOf(false) }
-    if (settings && focus == Tab.PROFILE) {
-        PageArrival(forward = true) { Settings(vm) { settings = false } }
+    var profilePage by LocalProfilePage.current
+    if (focus == Tab.PROFILE && profilePage != DrawerDestination.PROFILE) {
+        val back = { profilePage = DrawerDestination.PROFILE }
+        PageArrival(forward = true) {
+            when (profilePage) {
+                DrawerDestination.PLUGINS -> InstalledPlugins(vm, back)
+                DrawerDestination.AUTOMATIONS -> Automations(vm, back)
+                DrawerDestination.SETTINGS -> Settings(vm, back)
+                DrawerDestination.PROFILE -> Unit
+            }
+        }
         return
     }
     Box(Modifier.fillMaxSize()) {
         val backdrop = dockBackdrop(vm.frosted)
         val boards = vm.boards
         val pending = remember(boards) { boards.sumOf { it.pendingCount() } }
+        val cloud = vm.conversations
+        val buddyRows = rememberBuddyRoster(vm)
+        val groupUnread = cloud.currentGroups.any { cloud.unread(it) }
         state.SaveableStateProvider(focus.name) {
             Column(Modifier.fillMaxSize().captureDock(backdrop)) {
                 when {
-                    focus == Tab.PROFILE -> Profile(vm, { automations = true }, { plugins = true }) { settings = true }
-                    focus == Tab.PEOPLE -> People(vm)
+                    focus == Tab.PROFILE -> Profile(vm, { profilePage = DrawerDestination.AUTOMATIONS },
+                        { profilePage = DrawerDestination.PLUGINS }) { profilePage = DrawerDestination.SETTINGS }
+                    focus == Tab.PEOPLE -> People(vm, buddyRows)
                     else -> {
                         if (vm.page == Page.TASKS) {
                             if (vm.allDevices) vm.collectionIssue?.let { Issue(it, vm::retryBoardReads) }
@@ -91,15 +106,30 @@ fun Workbench(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                 }
             }
         }
-        Dock(focus, pending, vm.animate, Modifier.align(Alignment.BottomCenter), backdrop) { page ->
+        Dock(focus, pending, vm.animate, Modifier.align(Alignment.BottomCenter), backdrop,
+            peopleUnread = buddyRows.any { it.unread } || groupUnread) { page ->
             vm.fromTaskList { vm.navigate(page) }
         }
     }
 }
 
 @Composable
+private fun rememberBuddyRoster(vm: LiteModel): List<RosterBuddy> {
+    val cloud = vm.conversations
+    val owner = cloud.currentOwner
+    val partners = cloud.currentActors.map { actor ->
+        CloudPartner(actor, cloud.unread(actor), cloud.preview(actor),
+            cloud.confirmedMainReadAt(actor), cloud.optimisticMainReadAt(actor))
+    }
+    val local = vm.buddyLists
+    return remember(partners, local, owner) {
+        buildBuddyRoster(partners, local, emptyList(), owner, owner)
+    }
+}
+
+@Composable
 internal fun Dock(active: Tab, pending: Int, animate: Boolean, modifier: Modifier = Modifier,
-                  backdrop: DockBackdrop? = null, navigate: (Tab) -> Unit) {
+                  backdrop: DockBackdrop? = null, peopleUnread: Boolean = false, navigate: (Tab) -> Unit) {
     val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1f else -1f
     Row(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -136,6 +166,8 @@ internal fun Dock(active: Tab, pending: Int, animate: Boolean, modifier: Modifie
                             verticalArrangement = Arrangement.Center) {
                             Box {
                                 Icon(glyphs[i], null, Modifier.size(21.dp), tint = tint)
+                                if (page == Tab.PEOPLE && !current && peopleUnread)
+                                    Box(Modifier.align(Alignment.TopEnd).offset(x = 4.dp)) { UnreadDot() }
                                 if (page == Tab.TASKS && !current && pending > 0) Box(Modifier.align(Alignment.TopEnd)
                                     .offset(x = 4.dp).size(7.dp).background(c.tertiary, CircleShape))
                             }
@@ -146,15 +178,6 @@ internal fun Dock(active: Tab, pending: Int, animate: Boolean, modifier: Modifie
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun Heading(text: String, action: @Composable RowScope.() -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 2.dp)
-        .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(text, Modifier.weight(1f), fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        action()
     }
 }
 
@@ -172,11 +195,13 @@ private fun EmptyPanel(icon: ImageVector, title: String, detail: String, action:
 
 @Composable
 private fun Line(icon: ImageVector, title: String, detail: String, onClick: (() -> Unit)? = null,
+                 leading: (@Composable () -> Unit)? = null,
                  trailing: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))
         .heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(13.dp)) {
-        Icon(icon, null, Modifier.size(21.dp), tint = c.onSurfaceVariant)
+        if (leading == null) Icon(icon, null, Modifier.size(21.dp), tint = c.onSurfaceVariant)
+        else leading()
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -197,7 +222,7 @@ private fun Label(value: String) {
 @Composable
 private fun Devices(vm: LiteModel, back: () -> Unit, open: (Computer) -> Unit) {
     BackHandler(onBack = back)
-    Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 2.dp),
+    Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 2.dp),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr(R.string.wb_back_settings)) }
         Text(tr(R.string.wb_devices), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -245,7 +270,7 @@ private fun Settings(vm: LiteModel, back: () -> Unit) {
     BackHandler(onBack = back)
     var picker by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 2.dp),
+        Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 2.dp),
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr(R.string.wb_back_profile)) }
             Text(tr(R.string.wb_settings), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -268,6 +293,7 @@ private fun Settings(vm: LiteModel, back: () -> Unit) {
                 }
             }
             NewTaskPermissionPreference(vm)
+            NoticeSettings(vm)
             Label(tr(R.string.wb_appearance))
             Surface(shape = tile) {
                 Column {
@@ -348,12 +374,19 @@ private fun DeviceRow(pc: Computer, current: Boolean, index: Int, count: Int, cl
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GroupedRow(index: Int, count: Int, click: (() -> Unit)?, content: @Composable RowScope.() -> Unit) {
+private fun GroupedRow(index: Int, count: Int, click: (() -> Unit)?, onLongClick: (() -> Unit)? = null,
+                       content: @Composable RowScope.() -> Unit) {
     val top = if (index == 0) 15.dp else 0.dp
     val bottom = if (index == count - 1) 15.dp else 0.dp
+    val interaction = when {
+        click != null && onLongClick != null -> Modifier.combinedClickable(onClick = click, onLongClick = onLongClick)
+        click != null -> Modifier.clickable(onClick = click)
+        else -> Modifier
+    }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom)).background(c.surface)) {
-        Row(Modifier.fillMaxWidth().then(if (click == null) Modifier else Modifier.clickable(onClick = click))
+        Row(Modifier.fillMaxWidth().then(interaction)
             .heightIn(min = 48.dp).padding(horizontal = 13.dp),
             horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically,
             content = content)
@@ -363,49 +396,104 @@ private fun GroupedRow(index: Int, count: Int, click: (() -> Unit)?, content: @C
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun People(vm: LiteModel) {
+private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
     val cloud = vm.conversations
-    val actors = cloud.actors
-    val groups = cloud.groups
-    val local = vm.buddyLists
-    val cloudIds = remember(actors) { actors.map { it.externalId }.toSet() }
-    val locals = remember(local, cloudIds) {
-        local.flatMap { (pc, buddies) -> buddies.filterNot { it.id in cloudIds }.map { pc to it } }
+    var query by remember { mutableStateOf("") }
+    val term = query.trim()
+    BackHandler(query.isNotEmpty()) { query = "" }
+    RosterSearch(query) { query = it }
+    val rows = remember(roster, term) {
+        if (term.isEmpty()) roster else roster.filter { it.title.contains(term, true) }
     }
-    val count = actors.size + locals.size
+    val allGroups = cloud.currentGroups
+    val groups = remember(allGroups, term) {
+        if (term.isEmpty()) allGroups else allGroups.filter { it.name.contains(term, true) }
+    }
+    val count = rows.size
     var folded by rememberSaveable { mutableIntStateOf(0) }
+    var models by remember { mutableStateOf<BuddyModelTarget?>(null) }
     val refresh = { cloud.refreshRoster(); vm.refreshPeople() }
     val loading = vm.buddyLoading || cloud.rosterLoading || (vm.allDevices && vm.loading)
-    Heading(tr(R.string.wb_buddies))
+    fun targetOf(row: RosterBuddy): BuddyModelTarget? {
+        val actor = row.actor
+        if (actor != null) return BuddyModelTarget(actor.homeDeviceId, actor.externalId, actor.id,
+            row.title.ifBlank { actor.name }, row.avatar)
+        val pc = row.computer ?: return null
+        val buddy = row.buddy ?: return null
+        if (buddy.id.isBlank()) return null
+        return BuddyModelTarget(pc.id, buddy.id, null, row.title.ifBlank { buddy.name }, row.avatar)
+    }
     (cloud.rosterError ?: vm.buddyError)?.let { Issue(it, refresh) }
-    PullToRefreshBox(isRefreshing = false, onRefresh = refresh) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = dockClearance)) {
-            item {
-                RosterHeader(tr(R.string.wb_buddies), count, folded and 1 != 0) { folded = folded xor 1 }
-            }
-            if (folded and 1 == 0) {
-                itemsIndexed(actors, key = { _, actor -> "cloud/" + actor.id }) { i, actor ->
-                    RosterRow(i, count, actor.name, cloud.preview(actor), false, actor.avatar) {
-                        vm.openRoom(ConversationTarget(actor = actor))
+    Box(Modifier.fillMaxSize()) {
+        PullToRefreshBox(isRefreshing = false, onRefresh = refresh) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = dockClearance)) {
+                if (!loading && term.isNotEmpty() && count == 0 && groups.isEmpty())
+                    item { RosterEmpty(tr(R.string.roster_no_match)) }
+                if (term.isEmpty() || count > 0) item {
+                    RosterHeader(tr(R.string.wb_buddies), count, folded and 1 != 0) { folded = folded xor 1 }
+                }
+                if (folded and 1 == 0) {
+                    itemsIndexed(rows, key = { _, row -> row.key }) { i, row ->
+                        val open: (() -> Unit)? = when {
+                            row.actor != null -> {
+                                val actor = row.actor
+                                { vm.openRoom(ConversationTarget(actor = actor)) }
+                            }
+                            row.computer != null && !row.buddy?.sessionId.isNullOrBlank() -> {
+                                val pc = requireNotNull(row.computer)
+                                val session = row.buddy.sessionId
+                                { vm.openBoardTask(pc, null, session) }
+                            }
+                            else -> null
+                        }
+                        val target = targetOf(row)
+                        RosterRow(i, count, row.title, row.detail, false, row.unread, row.avatar,
+                            onLongClick = target?.let { selected -> { models = selected } }, open = open)
+                    }
+                    if (!loading && term.isEmpty() && count == 0 && cloud.rosterError == null && vm.buddyError == null) item {
+                        RosterEmpty(if (vm.computer == null && !vm.allDevices) tr(R.string.wb_no_cloud_buddies) else tr(R.string.wb_no_buddies))
                     }
                 }
-                itemsIndexed(locals, key = { _, pair -> "local/" + pair.first.id + "/" + pair.second.id }) { i, (pc, buddy) ->
-                    val go = buddy.sessionId?.let { id -> { vm.openBoardTask(pc, null, id) } }
-                    RosterRow(actors.size + i, count, buddy.name,
-                        buddy.preview, false, buddy.avatar, go)
-                }
-                if (!loading && count == 0 && cloud.rosterError == null && vm.buddyError == null) item {
-                    RosterEmpty(if (vm.computer == null && !vm.allDevices) tr(R.string.wb_no_cloud_buddies) else tr(R.string.wb_no_buddies))
+                if (term.isEmpty() || groups.isNotEmpty()) item { RosterHeader(tr(R.string.wb_groups), groups.size, folded and 2 != 0) { folded = folded xor 2 } }
+                if (folded and 2 == 0) {
+                    itemsIndexed(groups, key = { _, group -> "room/" + group.id }) { i, group ->
+                        RosterRow(i, groups.size, group.name, cloud.preview(group), true, cloud.unread(group)) {
+                            vm.openRoom(ConversationTarget(group = group))
+                        }
+                    }
+                    if (!loading && term.isEmpty() && groups.isEmpty() && cloud.rosterError == null) item { RosterEmpty(tr(R.string.wb_no_groups)) }
                 }
             }
-            item { RosterHeader(tr(R.string.wb_groups), groups.size, folded and 2 != 0) { folded = folded xor 2 } }
-            if (folded and 2 == 0) {
-                itemsIndexed(groups, key = { _, group -> "room/" + group.id }) { i, group ->
-                    RosterRow(i, groups.size, group.name, cloud.preview(group), true) {
-                        vm.openRoom(ConversationTarget(group = group))
-                    }
+        }
+        models?.let { target -> BuddyModelSheet(vm, target) { models = null } }
+    }
+}
+
+@Composable
+private fun RosterSearch(query: String, change: (String) -> Unit) {
+    val focus = LocalFocusManager.current
+    val hint = tr(R.string.roster_search)
+    val type = MaterialTheme.typography.bodyMedium
+    Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 14.dp, top = 2.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        AccountButton()
+        Spacer(Modifier.width(6.dp))
+        BasicTextField(query, change, Modifier.weight(1f), singleLine = true,
+            textStyle = type.copy(color = c.onSurface), cursorBrush = SolidColor(c.primary),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() })) { field ->
+            Row(Modifier.fillMaxWidth().background(c.surfaceVariant, CircleShape)
+                .heightIn(min = 38.dp).padding(start = 13.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = c.onSurfaceVariant)
+                Box(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 5.dp)) {
+                    if (query.isEmpty()) Text(hint, style = type, color = c.onSurfaceVariant, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                    field()
                 }
-                if (!loading && groups.isEmpty() && cloud.rosterError == null) item { RosterEmpty(tr(R.string.wb_no_groups)) }
+                if (query.isNotEmpty()) IconButton({ change("") }, Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.Close, tr(R.string.wb_clear_filters), Modifier.size(18.dp))
+                }
             }
         }
     }
@@ -423,16 +511,25 @@ private fun RosterHeader(name: String, count: Int, folded: Boolean, toggle: () -
 }
 
 @Composable
-private fun RosterRow(index: Int, size: Int, title: String, detail: String, group: Boolean,
-                      avatar: String? = null, open: (() -> Unit)?) {
-    GroupedRow(index, size, open) {
+internal fun RosterRow(index: Int, size: Int, title: String, detail: String, group: Boolean,
+                      unread: Boolean, avatar: String? = null, onLongClick: (() -> Unit)? = null,
+                      open: (() -> Unit)?) {
+    val unreadLabel = tr(R.string.wb_unread)
+    GroupedRow(index, size, open, onLongClick) {
         if (group) Icon(Icons.Rounded.Groups, null, Modifier.size(21.dp), tint = c.secondary)
-        else BuddyAvatar(title, avatar, 32.dp)
+        else Box(Modifier.size(32.dp)) {
+            BuddyAvatar(title, avatar, 32.dp)
+            if (unread) Box(Modifier.align(Alignment.BottomEnd).offset(x = 1.dp, y = 1.dp).size(11.dp)
+                .background(c.surface, CircleShape).padding(2.dp)
+                .background(Color(0xFF16AC65), CircleShape)
+                .semantics { contentDescription = unreadLabel })
+        }
         Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(detail.ifBlank { tr(R.string.chat_no_messages) }, style = MaterialTheme.typography.bodySmall,
                 color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        if (group && unread) UnreadDot()
         if (open != null) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             if (group) tr(R.string.wb_open_group) else tr(R.string.wb_open_buddy), Modifier.size(16.dp), tint = c.onSurfaceVariant)
     }
@@ -448,17 +545,17 @@ private fun RosterEmpty(text: String) {
 private fun Profile(vm: LiteModel, automations: () -> Unit, plugins: () -> Unit, settings: () -> Unit) {
     var confirm by remember { mutableStateOf(false) }
     var switching by remember { mutableStateOf(false) }
-    if (switching) LiteAlertDialog(onDismissRequest = { switching = false },
-        title = { Text(tr(R.string.accounts_switch)) }, text = { Text(tr(R.string.accounts_explain)) },
-        confirmButton = { TextButton(onClick = { switching = false; vm.switchAccount() }) { Text(tr(R.string.accounts_switch)) } },
-        dismissButton = { TextButton(onClick = { switching = false }) { Text(tr(R.string.wb_cancel)) } })
-    Heading(tr(R.string.wb_profile))
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = dockClearance)) {
-        Surface(shape = tile) {
-            Line(Icons.Rounded.AccountCircle, vm.account, tr(R.string.wb_global), { switching = true }) {
-                Icon(Icons.Rounded.SwitchAccount, tr(R.string.accounts_switch), tint = c.onSurfaceVariant)
-            }
+    if (switching) ConfirmSwitch(vm) { switching = false }
+    Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 2.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        AccountButton()
+        Text(vm.account, Modifier.weight(1f).padding(horizontal = 6.dp), style = MaterialTheme.typography.bodyLarge,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        IconButton({ switching = true }, modifier = Modifier.size(48.dp)) {
+            AccountSwitchIcon(tr(R.string.accounts_switch), c.onSurfaceVariant)
         }
+    }
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = dockClearance)) {
         UsagePanel(vm)
         Label(tr(R.string.wb_app))
         Surface(shape = tile) {
@@ -480,7 +577,12 @@ private fun Profile(vm: LiteModel, automations: () -> Unit, plugins: () -> Unit,
         }
         Label(tr(R.string.wb_about))
         Surface(shape = tile) {
-            Line(Icons.Rounded.Info, "Cindy Lite  ${BuildConfig.VERSION_NAME}", tr(R.string.wb_about_license))
+            Line(Icons.Rounded.Info, "Cindy Lite  ${BuildConfig.VERSION_NAME}", tr(R.string.wb_about_license)) {
+                IconButton(onClick = repositoryAction(vm)) {
+                    Icon(painterResource(R.drawable.provider_github), tr(R.string.wb_open_github),
+                        Modifier.size(24.dp), tint = c.onSurface)
+                }
+            }
         }
         Spacer(Modifier.height(8.dp))
         TextButton(onClick = { confirm = true }, modifier = Modifier.align(Alignment.CenterHorizontally)) {

@@ -26,6 +26,16 @@ internal enum class BoardFault(val label: Int, val retry: Boolean = false) {
     LARGE(R.string.board_large)
 }
 
+/** Refresh on user navigation or resume, never by a background timer. A partial retry
+ * must not postpone the next check for new activity on the other computers. */
+internal class BoardRefreshWindow {
+    private var full: Long? = null
+    fun finished(now: Long, partial: Boolean) {
+        if (!partial) full = now
+    }
+    fun expired(now: Long) = full?.let { now - it >= 60_000L } == true
+}
+
 internal data class BoardFailure(val computer: Computer, val fault: BoardFault)
 
 internal fun List<BoardFailure>.summary(cached: List<BoardSnapshot>): String =
@@ -120,9 +130,10 @@ internal suspend fun WorkspaceApi.enrichBoard(
     pc: Computer,
     sessions: List<Task>,
     known: List<Buddy>,
+    previous: BoardSnapshot? = null,
     onRoster: (List<Buddy>) -> Unit
 ): BoardSnapshot = coroutineScope {
-    val alerts = async { taskAlerts(sessions, known) }
+    val alerts = async { boardAlerts(sessions, known, previous) }
     val refreshed = try {
         withTimeoutOrNull(4_000L) { buddies() }
     } catch (e: Exception) {
@@ -135,5 +146,5 @@ internal suspend fun WorkspaceApi.enrichBoard(
     val people = refreshed?.also(onRoster) ?: known
     val pending = alerts.await()
     val rows = attribute(sessions + pending.extraTasks, people)
-    BoardSnapshot(pc, rows, pending.items, pending.incomplete).withoutPrivateRooms(people)
+    BoardSnapshot(pc, rows, pending.items, pending.incomplete, pending.unreadRuns).withoutPrivateRooms(people)
 }

@@ -3,11 +3,14 @@ package dev.armyja.cindylite.auth
 import dev.armyja.cindylite.uiLanguageTag
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -26,19 +29,56 @@ class CindyAuth internal constructor(
     constructor(context: Context, client: OkHttpClient) :
         this(AccountVault(AndroidVault(context.applicationContext)), client, "${Build.MODEL} · Cindy Lite")
 
-    private class Session(val access: String, val memberId: String, val label: String) {
+    private class Session(val access: String, var portrait: AccountPortrait, val label: String) {
+        val memberId = portrait.owner
         val expires = expirationMs(access)
+        var portraitRead: CompletableDeferred<Unit>? = null
     }
 
     private val api = AuthProtocol(client)
     private val stateLock = Mutex()
     private val loginGeneration = AtomicLong()
+    private val activePortrait = MutableStateFlow<AccountPortrait?>(null)
+    internal val portrait = activePortrait.asStateFlow()
     @Volatile private var session: Session? = null
+        set(value) {
+            field = value
+            activePortrait.value = value?.portrait
+        }
     val account: String? get() = session?.label
     val accountId: String? get() = session?.memberId
     val deviceId: String get() = vault.deviceId
 
     internal var chooseMembership: (suspend (List<AccountChoice>) -> String)? = null
+
+    /** A token response may omit the photo. Share one optional profile lookup per live session
+     * without holding the token rotation lock over a network request. */
+    internal suspend fun refreshPortrait() {
+        val current = session ?: return
+        currentCoroutineContext().ensureActive()
+        var started = false
+        val read = synchronized(current) {
+            current.portraitRead ?: CompletableDeferred<Unit>().also {
+                started = true
+                current.portraitRead = it
+            }
+        }
+        if (!started) return read.await()
+        try {
+            if (session !== current) return
+            val url = api.portrait(current.access, current.memberId) ?: return
+            stateLock.withLock {
+                currentCoroutineContext().ensureActive()
+                // A new login or rotation can have the same member ID but a different token.
+                if (session !== current) return
+                current.portrait = current.portrait.copy(url = url)
+                activePortrait.value = current.portrait
+            }
+        } finally {
+            synchronized(current) { current.portraitRead = null }
+            read.complete(Unit)
+        }
+    }
 
     internal suspend fun savedAccounts() = withContext(Dispatchers.IO) {
         stateLock.withLock { storage { (vault as? AccountVault)?.accounts().orEmpty() } }
@@ -252,7 +292,14 @@ class CindyAuth internal constructor(
         val label = listOf("orgName", "displayName", "email")
             .mapNotNull { (member.opt(it) as? String)?.trim()?.takeIf(String::isNotEmpty) }
             .distinct().joinToString(" · ").ifBlank { "Cindy" }
-        val fresh = Session(pair.requiredText("accessToken"), id, label)
+        val name = listOf("displayName", "email").firstNotNullOfOrNull {
+            (member.opt(it) as? String)?.trim()?.takeIf(String::isNotEmpty)
+        } ?: "Cindy"
+        // Cindy's membership merge treats both absent and null as no new picture.
+        // Keep a verified photo only during the same membership's active session.
+        val url = if (member.isNull("avatarUrl")) session?.portrait?.takeIf { it.owner == id }?.url
+            else accountAvatarUrl((member.opt("avatarUrl") as? String)?.trim())
+        val fresh = Session(pair.requiredText("accessToken"), AccountPortrait(id, name, url), label)
         val refresh = pair.requiredText("refreshToken")
         storage {
             if (vault is AccountVault) vault.save(id, label, refresh) else vault.write(refresh)

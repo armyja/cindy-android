@@ -1,12 +1,16 @@
 <resources>
-    <string name="computer_files_invalid_path">这条链接不是有效的本机目录路径。</string>
-    <string name="computer_files_invalid_result">电脑返回的目录信息不完整。</string>
-    <string name="computer_files_stale">任务或设备已切换，请重新打开目录。</string>
-    <string name="computer_files_not_folder">这是文件链接，暂不支持预览文件内容。</string>
-    <string name="computer_files_missing">电脑上找不到这个目录。</string>
-    <string name="computer_files_large">这个目录内容过多，请在电脑上查看。</string>
-    <string name="computer_files_denied">没有权限查看这个目录。</string>
-    <string name="computer_files_unsupported">这台电脑暂不支持远程浏览目录。</string>
+    <string name="computer_files_invalid_path">无效的电脑路径。</string>
+    <string name="computer_files_invalid_result">电脑返回的文件信息不完整。</string>
+    <string name="computer_files_stale">任务或设备已切换，请重新打开链接。</string>
+    <string name="computer_files_not_folder">这种格式无法预览。要保存文件，请点会话里的文件卡。</string>
+    <string name="computer_files_missing">电脑上找不到这个文件或文件夹。</string>
+    <string name="computer_files_large">内容过多，请在电脑上查看。</string>
+    <string name="computer_files_denied">没有权限查看此内容。</string>
+    <string name="computer_files_unsupported">这台电脑暂不支持远程浏览。</string>
     <string name="computer_files_offline">电脑连接中断或超时，请稍后重试。</string>
-    <string name="computer_files_failed">无法读取目录，请检查电脑端的路径和访问权限。</string>
+    <string name="computer_files_failed">无法读取，请检查电脑端的路径和访问权限。</string>
+    <string name="computer_text_large">文本预览支持 256 KiB 以内的文件。</string>
+    <string name="computer_preview_failed">无法预览这个文件。</string>
+    <string name="computer_preview_open">预览文件</string>
+    <string name="computer_preview_empty">文件为空</string>
 </resources>

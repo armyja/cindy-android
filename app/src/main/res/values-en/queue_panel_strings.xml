@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="queue_worker_details_title">Queued message details</string>
+    <string name="queue_worker_sender">Sender: %1$s</string>
+    <string name="queue_worker_open_details">View full message</string>
+    <string name="queue_worker_pause">Pause sending</string>
+    <string name="queue_worker_resume">Resume this message</string>
+    <string name="queue_worker_move_first">Move to first</string>
+    <string name="queue_worker_move_first_hint">Only changes the queue order; it does not send immediately.</string>
+    <string name="queue_worker_cancel_detail">Canceling removes this Worker message before it is sent.</string>
+    <string name="queue_worker_attachments">This message includes attachments.</string>
+    <string name="queue_worker_held_hint">This message is paused and will not be sent automatically.</string>
+    <string name="queue_worker_global_paused_hint">The whole queue is paused. Use Resume at the top of the queue.</string>
+    <string name="queue_worker_summary">%1$s, %2$s, %3$s</string>
+    <string name="queue_worker_summary_files">%1$s, %2$s, %3$s, with attachments</string>
+</resources>

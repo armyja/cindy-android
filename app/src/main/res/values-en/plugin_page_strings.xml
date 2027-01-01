@@ -1,0 +1,20 @@
+<resources>
+    <string name="plugin_page_title">Plugin details</string>
+    <string name="plugin_page_loading">Loading plugin details…</string>
+    <string name="plugin_page_manual">User guide</string>
+    <string name="plugin_page_manual_missing">The guide is unavailable here. View it on the computer.</string>
+    <string name="plugin_page_panel">Plugin panel</string>
+    <string name="plugin_page_main">Plugin home</string>
+    <string name="plugin_page_settings">Plugin settings</string>
+    <string name="plugin_page_note">Preview only. Bundled pages cannot use live data or run actions here.</string>
+    <string name="plugin_page_unavailable">No pages from this plugin are available for mobile preview.</string>
+    <string name="plugin_page_confirm_title">Preview %1$s?</string>
+    <string name="plugin_page_confirm">This will start “%2$s” on “%1$s”. The phone can preview the bundled page, but live data and interactive actions are unavailable.</string>
+    <string name="plugin_page_preview">Start and preview</string>
+    <string name="plugin_page_opening">Loading plugin page…</string>
+    <string name="plugin_page_interrupted">Preview interrupted. Return to plugin details to open it again.</string>
+    <string name="plugin_page_return">Back to plugin details</string>
+    <string name="plugin_page_tools">Tools · %1$d</string>
+    <string name="plugin_page_permissions">Permissions · %1$d</string>
+    <string name="plugin_page_information">Plugin information</string>
+</resources>

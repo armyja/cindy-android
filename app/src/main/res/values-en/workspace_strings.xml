@@ -42,6 +42,7 @@
     <string name="wb_this_device">This device</string>
     <string name="wb_about">About</string>
     <string name="wb_about_license">Independent, unofficial client · Apache 2.0</string>
+    <string name="wb_open_github">Open the Cindy Lite repository on GitHub</string>
     <string name="wb_sign_out">Sign out</string>
     <string name="wb_sign_out_title">Sign out of Cindy Lite?</string>
     <string name="wb_sign_out_hint">This clears your session on this device and keeps its encrypted identity. Tasks on your computer will keep running.</string>
@@ -141,7 +142,6 @@
     <string name="wb_task_actions">Task actions</string>
     <string name="wb_got_it">Got it</string>
 
-    <string name="wb_pick_image">Choose an image</string>
     <string name="wb_file_read_failed">Unable to read this file. Select it again.</string>
     <string name="wb_file_busy">Wait for the attachment to finish loading.</string>
     <string name="wb_file_picker_failed">Unable to open the file picker.</string>
@@ -175,4 +175,8 @@
     <string name="wb_thumbnail_only">Only the thumbnail is available</string>
     <string name="wb_glass">Frosted tab bar</string>
     <string name="archive_load_failed">Could not load archives on some computers</string>
+    <string name="wb_unread">Unread messages</string>
+    <string name="account_open_drawer">Open account menu</string>
+    <string name="roster_search">Search buddies and groups</string>
+    <string name="roster_no_match">No matching buddies or groups</string>
 </resources>

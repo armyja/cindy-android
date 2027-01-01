@@ -1,0 +1,9 @@
+<resources>
+    <string name="dispatch_to_worker">To · %1$s</string>
+    <string name="dispatch_to_worker_generic">To Worker</string>
+    <string name="dispatch_failed">Failed</string>
+    <string name="dispatch_unknown">Result unknown</string>
+    <string name="dispatch_body_unavailable">Dispatch content unavailable</string>
+    <string name="dispatch_card_description">Message to %1$s</string>
+    <string name="dispatch_card_description_generic">Message to Worker</string>
+</resources>

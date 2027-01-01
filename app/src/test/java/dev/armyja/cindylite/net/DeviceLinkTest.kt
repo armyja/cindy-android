@@ -240,6 +240,49 @@ class DeviceLinkTest : LocalizedTest() {
         assertTrue(link.events.receiveCatching().isClosed)
     }
 
+    @Test fun relayNotConnectedRetiresTheLinkAndWakesTheMonitor() = session {
+        connect()
+        val call = async { runCatching { link.invoke("local-db:sessions:get", JSONArray()) } }
+        val id = next("invoke").getString("id")
+        send(frame("relay-error", """{"code":"NOT_CONNECTED","dst":"computer"}""", id))
+        assertEquals("NOT_CONNECTED", (call.await().exceptionOrNull() as LinkError).code)
+        assertFalse(link.isOpen)
+        assertEquals("NOT_CONNECTED", (runCatching { link.monitor() }.exceptionOrNull() as LinkError).code)
+        assertTrue(link.events.receiveCatching().isClosed)
+    }
+
+    @Test fun providerOperationErrorsWithTransportNamesStayRequestLocal() = session {
+        connect()
+        for (code in listOf("LINK_NOT_OPEN", "NOT_CONNECTED")) {
+            val call = async { runCatching { link.invoke("provider:call", JSONArray()) } }
+            val id = next("invoke").getString("id")
+            send(fromComputer("invoke-result", """{"ok":false,"error":{"code":"$code"}}""", id))
+            assertEquals(code, (call.await().exceptionOrNull() as LinkError).code)
+            assertTrue(code, link.isOpen)
+        }
+        val nextCall = async { link.invoke("still:works", JSONArray()) }
+        val id = next("invoke").getString("id")
+        send(fromComputer("invoke-result", """{"ok":true,"result":"ok"}""", id))
+        assertEquals("ok", nextCall.await())
+        assertTrue(link.isOpen)
+    }
+
+    @Test fun staleOrMismatchedRelayConnectionErrorCannotRetireTheLink() = session {
+        connect()
+        val first = async { link.invoke("first", JSONArray()) }
+        val firstId = next("invoke").getString("id")
+        send(fromComputer("invoke-result", """{"ok":true,"result":1}""", firstId))
+        assertEquals(1, first.await())
+        send(frame("relay-error", """{"code":"NOT_CONNECTED","dst":"computer"}""", firstId))
+        send(frame("relay-error", """{"code":"NOT_CONNECTED","dst":"computer"}""", "stale-id"))
+        val second = async { link.invoke("second", JSONArray()) }
+        val secondId = next("invoke").getString("id")
+        send(frame("relay-error", """{"code":"NOT_CONNECTED","dst":"other"}""", secondId))
+        send(fromComputer("invoke-result", """{"ok":true,"result":2}""", secondId))
+        assertEquals(2, second.await())
+        assertTrue(link.isOpen)
+    }
+
     @Test fun aMatchedOfflineRelayErrorEndsTheLink() = session {
         connect()
         val call = async { runCatching { link.invoke("local-db:sessions:get", JSONArray()) } }

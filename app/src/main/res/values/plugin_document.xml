@@ -1,0 +1,4 @@
+<resources>
+    <string name="plugin_document_dynamic">此页需要脚本或实时数据，请在电脑上的 Cindy 中打开。</string>
+    <string name="plugin_document_missing">当前设备的系统网页组件不可用。</string>
+</resources>

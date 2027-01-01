@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="team_read_only_hint">This session is read-only, so team members cannot be managed.</string>
+    <string name="team_hard_limit_hint">Team limit reached (%1$d). Archive a Worker to add another.</string>
+    <string name="team_soft_limit_hint">Recommended team size reached (%1$d). More Workers may use extra memory.</string>
+    <string name="team_worker_unreachable">The computer running this Worker is currently unreachable.</string>
+    <string name="team_worker_already_idle">This Worker is already idle.</string>
+    <string name="team_worker_label_invalid">Use 1–32 letters, numbers, hyphens or underscores for the Worker label.</string>
+    <string name="team_update_unsupported">This computer does not support editing Worker details.</string>
+    <string name="team_invalid_params">The team request was invalid. Refresh and try again.</string>
+    <string name="team_duplicate_label">This team already has a Worker with that label. Choose another.</string>
+    <string name="team_action_unconfirmed_idle">Idling the Worker timed out or was not confirmed. Refresh the member list.</string>
+    <string name="team_action_unconfirmed_archive">Archiving the Worker timed out or was not confirmed. Refresh the member list.</string>
+    <string name="team_action_unconfirmed_update">Saving Worker details timed out or was not confirmed. Refresh the member list.</string>
+    <string name="team_action_unconfirmed_end">Ending the team timed out or was not confirmed. Refresh this task.</string>
+</resources>

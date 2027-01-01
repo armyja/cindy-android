@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="team_read_only_hint">当前会话为只读，无法管理协同成员</string>
+    <string name="team_hard_limit_hint">已达上限 %1$d 个，归档后可新建</string>
+    <string name="team_soft_limit_hint">已达建议人数（%1$d），继续添加会增加内存占用</string>
+    <string name="team_worker_unreachable">Worker 所在电脑暂时无法连接</string>
+    <string name="team_worker_already_idle">Worker 已经是空闲状态</string>
+    <string name="team_worker_label_invalid">Worker 标识应为 1 至 32 个字母、数字、连字符或下划线</string>
+    <string name="team_update_unsupported">电脑端暂不支持修改 Worker 信息</string>
+    <string name="team_invalid_params">协同参数无效，请刷新后重试</string>
+    <string name="team_duplicate_label">团队内已有同名标识，请换一个标识</string>
+    <string name="team_action_unconfirmed_idle">置为空闲超时或电脑未确认结果，请刷新成员列表</string>
+    <string name="team_action_unconfirmed_archive">归档超时或电脑未确认结果，请刷新成员列表</string>
+    <string name="team_action_unconfirmed_update">保存 Worker 信息超时或电脑未确认结果，请刷新成员列表</string>
+    <string name="team_action_unconfirmed_end">结束协同超时或电脑未确认结果，请刷新当前任务</string>
+</resources>

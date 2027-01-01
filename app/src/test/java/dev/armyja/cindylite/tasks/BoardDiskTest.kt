@@ -39,6 +39,53 @@ class BoardDiskTest : LocalizedTest() {
         assertEquals(0, result.last().pendingCount())
     }
 
+    @Test fun unreadRunsBelongOnlyToTheCachedTaskOnItsOwnComputer() {
+        val first = UnreadRuns(listOf("newest", "older"), hasFailure = true)
+        val second = UnreadRuns(listOf("another"))
+        val alert = Attention(task.id, "已完成", "completed", completionToken = "manual:ephemeral")
+        val cache = seal(
+            board.copy(attention = listOf(alert), unreadRuns = mapOf(task.id to first, "session-2" to second)),
+            board.copy(computer = pc.copy(id = "second"), unreadRuns = mapOf(task.id to second))
+        )
+        val restored = open(cache)
+        assertEquals(mapOf(task.id to first), restored.first().unreadRuns)
+        assertEquals(alert.copy(completionToken = null), restored.first().attention.single())
+        assertEquals(mapOf(task.id to second), restored.last().unreadRuns)
+        assertTrue(BoardArchive.open(cache, key, "other", true, now).isEmpty())
+        assertTrue(BoardArchive.open(cache, key, owner, false, now).isEmpty())
+        // The original v1 shape, with no optional per-task run fields, remains readable.
+        assertTrue(open(seal(board)).single().unreadRuns.isEmpty())
+    }
+
+    @Test fun invalidAndOversizedRunGroupsAreOmittedWithoutLosingTasksOrSplittingFailures() {
+        val malformed = listOf(emptyList(), listOf("ok", " "), listOf("dup", "dup"),
+            listOf(" padded"), listOf("bad\nid"), listOf("x".repeat(257)),
+            List(201) { "r-$it" }, List(100) { "文".repeat(100) + it })
+        val valid = UnreadRuns(List(200) { "run-$it" }, hasFailure = true)
+        val tasks = malformed.indices.map { task.copy(id = "row-$it") } + task
+        val groups = malformed.indices.associate { "row-$it" to UnreadRuns(malformed[it], true) } +
+            (task.id to valid)
+        val result = open(seal(board.copy(tasks = tasks, unreadRuns = groups))).single()
+        assertEquals(tasks.map { it.id }, result.tasks.map { it.id })
+        assertEquals(mapOf(task.id to valid), result.unreadRuns)
+    }
+
+    @Test fun runBudgetIsPerComputerAndNeverCreatesRowsBeyondTheCacheWindow() {
+        val tasks = List(105) { task.copy(id = "task-$it") }
+        val groups = tasks.associate { row ->
+            row.id to UnreadRuns(List(100) { row.id + "-" + it + "a".repeat(100) })
+        }
+        val first = board.copy(tasks = tasks, unreadRuns = groups)
+        val second = first.copy(computer = pc.copy(id = "second"))
+        val restored = open(seal(first, second))
+        for (snapshot in restored) {
+            assertEquals(96, snapshot.tasks.size)
+            assertEquals(mapOf("task-0" to groups.getValue("task-0")), snapshot.unreadRuns)
+        }
+        val clipped = first.copy(unreadRuns = mapOf("task-104" to groups.getValue("task-104")))
+        assertTrue(open(seal(clipped)).single().unreadRuns.isEmpty())
+    }
+
     @Test fun expiresAtTwentyFourHoursAndRejectsFutureSnapshots() {
         val bytes = seal(board)
         assertEquals(1, open(bytes, now + day - 1).size)

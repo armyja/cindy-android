@@ -8,11 +8,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -44,17 +47,27 @@ class ChatPreviewsTest : LocalizedTest() {
         val reply = when (req.url.encodedPath) {
             "/v1/me" -> JSONObject("""{"actor":{"id":"$self","kind":"human"}}""")
             "/v1/actors" -> JSONArray("""[{"id":"$bot","kind":"bot","name":"Same","externalId":"cloud","homeDeviceId":"pc"}]""")
-            "/v1/conversations" -> JSONArray("""[
+            "/v1/conversations" -> if (req.method == "POST") JSONObject().put("id", direct) else JSONArray("""[
                 {"id":"$direct","state":"joined","kind":"direct","name":"Same","head":"$head"},
                 {"id":"$group","state":"joined","kind":"group","name":"Same","description":"About","head":"$head"}
             ]""")
             "/v1/conversations/$direct/snapshot" -> JSONObject("""{
                 "room":{"id":"$direct","kind":"direct"},
+                "reads":[{"thread_key":"main","read_seq":"1"}],
                 "members":[{"kind":"human","id":"$self","state":"joined"},
                            {"kind":"bot","id":"$peer","name":"Same","ownerActorId":"$self","state":"joined"}]
             }""").put("messages", JSONArray().put(message(2, bot, "Reply")).put(message(1, self, "Earlier")))
+            "/v1/conversations/$group/snapshot" -> JSONObject("""{
+                "room":{"id":"$group","kind":"group"},
+                "reads":[{"thread_key":"main","read_seq":"1"}],
+                "members":[{"kind":"human","id":"$self","state":"joined"}]
+            }""").put("messages", JSONArray().put(message(4, self, "Thread").put("threadRootId", id(43))))
             "/v1/preferences" -> JSONArray().put(JSONObject().put("key", CLEAR_KEY)
                 .put("value", JSONObject().put("clearedAtMs", clearedAt)))
+            "/v1/conversations/$direct/messages" -> JSONArray()
+                .put(message(2, bot, "Reply")).put(message(1, self, "Earlier"))
+            "/v1/conversations/$direct/read", "/v1/conversations/$group/read" ->
+                JSONObject().put("readSeq", "2").put("conversationId", req.url.pathSegments[2])
             "/v1/conversations/$group/messages" -> when {
                 req.method == "POST" -> message(5, self, "Sent").also { sent = true }
                 sent -> JSONArray().put(message(5, self, "Sent"))
@@ -84,6 +97,9 @@ class ChatPreviewsTest : LocalizedTest() {
         val room = state.groups.single()
         assertEquals("Last line", state.preview(room))
         assertEquals("Reply", state.preview(actor))
+        assertTrue(state.unread(room))
+        assertTrue(state.unread(actor))
+        assertTrue(state.hasUnread)
         assertTrue(calls.all { it.method == "GET" })
         assertEquals("8", calls.single { it.url.encodedPath.endsWith("/messages") }.url.queryParameter("limit"))
         assertEquals(bot, calls.single { it.url.encodedPath.endsWith("/preferences") }.header("X-Chat-Actor"))
@@ -97,8 +113,11 @@ class ChatPreviewsTest : LocalizedTest() {
         state.refreshRoster()
         joinReads()
         assertEquals("", state.preview(actor))
+        assertFalse(state.unread(actor))
         account = "two"
         assertEquals("", state.preview(room))
+        assertFalse(state.unread(room))
+        assertFalse(state.hasUnread)
         state.clear()
         assertTrue(state.groups.isEmpty())
     }
@@ -109,7 +128,59 @@ class ChatPreviewsTest : LocalizedTest() {
         state.refreshRoster()
         joinReads()
         assertEquals("", state.preview(state.actors.single()))
+        assertFalse(state.unread(state.actors.single()))
         assertTrue(calls.none { it.url.encodedPath.endsWith("/preferences") })
+    }
+
+    @Test fun onlyVisibleMessagesAdvanceTheirOwnRoomAndRefreshesDoNotRepeatTheWrite() = runBlocking {
+        val state = Conversations(this, api)
+        try {
+            state.refreshRoster()
+            joinReads()
+            val actor = state.actors.single()
+            val room = state.groups.single()
+            val before = calls.count { it.url.encodedPath.endsWith("/snapshot") }
+            fun receipts() = calls.filter { it.url.encodedPath.endsWith("/read") }
+            suspend fun settle() = withTimeout(5_000) {
+                while (state.historyBusy) yield()
+                assertTrue(state.ready)
+            }
+            state.open(ConversationTarget(group = room))
+            settle()
+            val message = state.messages.last().id
+            state.markVisible(id(900))
+            state.foreground(false)
+            state.markVisible(message)
+            assertTrue(receipts().isEmpty())
+            assertTrue(state.unread(room))
+            state.foreground(true)
+            settle()
+            state.markVisible(message)
+            state.markVisible(message)
+            withTimeout(5_000) { while (state.unread(room)) yield() }
+            state.markVisible(message)
+            state.refresh()
+            settle()
+            assertFalse(state.unread(room))
+            assertTrue(state.unread(actor))
+            assertTrue(state.hasUnread)
+            state.open(ConversationTarget(actor = actor))
+            settle()
+            state.markVisible(state.messages.last().id)
+            // The visible dot clears before the asynchronous read request completes.
+            withTimeout(5_000) { while (state.unread(actor) || state.hasPendingReceipts) yield() }
+            assertFalse(state.hasUnread)
+            assertEquals(before, calls.count { it.url.encodedPath.endsWith("/snapshot") })
+            assertEquals(listOf(group, direct), receipts().map { it.url.pathSegments[2] })
+            for (request in receipts()) {
+                assertEquals("POST", request.method)
+                assertNull(request.header("X-Chat-Actor"))
+                val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+                assertEquals(2, body.length())
+                assertEquals("2", body.getString("readSeq"))
+                assertTrue(chatUuid.matches(body.getString("operationId")))
+            }
+        } finally { state.clear() }
     }
 
     @Test fun successfulSendUpdatesBothRosterAndRecentWindow() = runBlocking {

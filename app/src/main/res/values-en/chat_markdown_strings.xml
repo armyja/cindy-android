@@ -1,0 +1,7 @@
+<resources>
+    <string name="chat_markdown_open">Preview Markdown file</string>
+    <string name="chat_markdown_loading">Loading file…</string>
+    <string name="chat_markdown_large">Markdown previews support files up to 256 KB.</string>
+    <string name="chat_markdown_unreadable">Cannot preview this file. Check that it is a UTF-8 Markdown document.</string>
+    <string name="chat_markdown_links">Links are disabled in previews. Long press to copy text.</string>
+</resources>

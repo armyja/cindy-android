@@ -15,7 +15,8 @@ data class TeamDevice(
 
 data class TeamModel(
     val agent: String, val providerId: String, val providerName: String,
-    val model: String, val label: String, internal val deviceId: String = ""
+    val model: String, val label: String, internal val deviceId: String = "",
+    internal val defaultEffort: String = ""
 )
 
 internal val teamDeviceId = Regex("[A-Za-z0-9_.:-]{1,128}")
@@ -46,7 +47,10 @@ internal suspend fun readTeamModelsForDevice(rpc: TaskRpc, deviceId: String): Li
         val available = read("maker:list-available-agents", JSONArray()) as? JSONArray ?: unavailable()
         val agents = (0 until available.length()).mapNotNull { available.opt(it) as? String }
             .filter { it in setOf("codex", "claude-code", "pi") }.distinct()
-        if (agents.isEmpty()) return@withContext emptyList()
+        val choices = mutableListOf<TeamModel>()
+        // Plugin engines are validated separately per device; failures or older hosts never hide built-ins.
+        choices += rpc.pluginTeamModels(deviceId, agents)
+        if (agents.isEmpty()) return@withContext choices.distinctBy { Triple(it.agent, it.providerId, it.model) }
         val flags = JSONArray().put("provider-logo-kinds-v2").put("provider-picker-v1")
             .put("mobile-bound-byok-picker-v1")
         val catalog = read("maker:provider:list", JSONArray().put(JSONObject().put("capabilities", flags)))
@@ -54,7 +58,6 @@ internal suspend fun readTeamModelsForDevice(rpc: TaskRpc, deviceId: String): Li
         if (catalog.optJSONObject("providerContinuity")?.opt("stale") == true) unavailable()
         val rows = catalog.optJSONArray("providers") ?: unavailable()
         val overrides = catalog.optJSONObject("modelVisibilityOverrides")
-        val choices = mutableListOf<TeamModel>()
         val providerIds = mutableSetOf<String>()
         for (provider in rows.objects()) {
             val id = provider.string("id") ?: continue
@@ -82,6 +85,42 @@ internal suspend fun readTeamModelsForDevice(rpc: TaskRpc, deviceId: String): Li
         }
         choices.distinctBy { Triple(it.agent, it.providerId, it.model) }
     }
+
+private suspend fun TaskRpc.pluginTeamModels(deviceId: String, agents: List<String>): List<TeamModel> {
+    val raw = try {
+        invoke("maker:list-plugin-engines", JSONArray()) as? JSONArray
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    } ?: return emptyList()
+    val engines = raw.objects().take(32).groupBy { it.string("providerId") }
+    val offered = pluginOptions(raw, task = null, mode = null, allowSwitch = true)
+        .filter { it.agent == "acp" && it.unavailable == null && it.model.isNotBlank() }
+    val candidates = offered.mapNotNull { option ->
+        val engine = engines[option.providerId]?.singleOrNull() ?: return@mapNotNull null
+        // Worker creation always requests automatic permissions; never expose an engine without auto mode.
+        if (!engine.allowsMode("auto")) return@mapNotNull null
+        if (!isLocalPlugin(option.providerId)) return@mapNotNull null
+        TeamModel(
+            agent = "acp", providerId = option.providerId, providerName = option.providerName,
+            model = option.model, label = option.label, deviceId = deviceId,
+            defaultEffort = option.defaultEffort
+        )
+    }
+    if (candidates.isEmpty()) return emptyList()
+    // A plugin engine Worker needs the device's Worker permission-mode capability.
+    val probe = agents.firstOrNull() ?: "claude-code"
+    val caps = try {
+        invoke("maker:get-capabilities", JSONArray().put(probe)) as? JSONObject
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+    if (caps?.opt("supportsOrcaWorkerPermissionMode") != true) return emptyList()
+    return candidates.distinctBy { Triple(it.agent, it.providerId, it.model) }
+}
 
 internal val builtInRoles = listOf("reviewer", "developer", "tester")
 

@@ -1,11 +1,16 @@
 package dev.armyja.cindylite.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -15,17 +20,23 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import dev.armyja.cindylite.Conversations
 import dev.armyja.cindylite.R
+import dev.armyja.cindylite.im.ChatMember
 import dev.armyja.cindylite.im.ChatLine
 import dev.armyja.cindylite.im.ChatThread
+import dev.armyja.cindylite.im.ChatThreadScope
 import dev.armyja.cindylite.tasks.previewLine
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.uiLanguageTag
@@ -33,69 +44,57 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun GroupMemberPicker(state: Conversations, onDismiss: () -> Unit) {
+internal fun GroupMemberSuggestions(
+    state: Conversations, query: String, onDismiss: () -> Unit, onChoose: (ChatMember) -> Unit
+) {
     val group = state.target?.group ?: return
     val members = state.members
     val actors = state.actors
     val avatars = remember(actors) { actors.associate { it.id to it.avatar } }
-    val selected = remember(state.mentions) { state.mentions.mapTo(hashSetOf()) { it.id } }
-    var query by remember(group.id) { mutableStateOf("") }
-    val matches = remember(members, query) {
-        val filter = query.trim().removePrefix("@")
-        members.filter { !it.mine && it.name.contains(filter, ignoreCase = true) }
-    }
+    val matches = remember(members, query) { filterGroupMentionCandidates(query, members) }
     LifecycleStartEffect(state, group.id) {
         state.loadMembers()
         onStopOrDispose { }
     }
-    LiteModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(query, { query = it.take(120) }, Modifier.weight(1f), singleLine = true,
-                shape = RoundedCornerShape(18.dp),
-                leadingIcon = { Icon(Icons.Rounded.AlternateEmail, null, Modifier.size(20.dp)) },
-                placeholder = { Text(tr(R.string.group_panel_search), maxLines = 1, overflow = TextOverflow.Ellipsis) })
-            IconButton(onDismiss) { Icon(Icons.Rounded.Close, tr(R.string.wb_close)) }
-        }
-        state.membersError?.let { Issue(it) { state.loadMembers() } }
-        val scroll = rememberLazyListState()
-        LaunchedEffect(query) { scroll.scrollToItem(0) }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), state = scroll,
-            contentPadding = PaddingValues(vertical = 8.dp)) {
-            if (matches.isEmpty() && state.membersError == null) item {
-                PanelNotice(when {
-                    state.membersLoading -> R.string.group_panel_loading
-                    members.isEmpty() -> R.string.group_panel_no_members
-                    else -> R.string.group_panel_no_matches
-                })
-            }
-            items(matches, key = { it.id }) { member ->
-                val picked = member.id in selected
-                Row(Modifier.fillMaxWidth().clickable(enabled = !picked && state.canMention, role = Role.Button) {
-                    state.mention(member)
-                    onDismiss()
-                }.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    BuddyAvatar(member.name, avatars[member.id], 32.dp)
-                    Text(member.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyLarge)
-                    val badge = when {
-                        member.kind == "bot" -> R.string.lite_buddy
-                        member.role == "owner" -> R.string.group_panel_owner
-                        member.role == "admin" -> R.string.group_panel_admin
-                        else -> null
+    val scroll = rememberLazyListState()
+    LaunchedEffect(query) { scroll.scrollToItem(0) }
+    val colors = MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxWidth().padding(horizontal = 8.dp), shape = RoundedCornerShape(18.dp),
+        color = colors.surfaceContainer, tonalElevation = 2.dp) {
+        Row(Modifier.fillMaxWidth()) {
+            LazyColumn(Modifier.weight(1f).heightIn(max = 164.dp), state = scroll) {
+                state.membersError?.let { error -> item { Issue(error) { state.loadMembers() } } }
+                if (matches.isEmpty() && state.membersError == null) item {
+                    PanelNotice(when {
+                        state.membersLoading -> R.string.group_panel_loading
+                        members.isEmpty() -> R.string.group_panel_no_members
+                        else -> R.string.group_panel_no_matches
+                    })
+                }
+                items(matches, key = { it.id }) { member ->
+                    Row(Modifier.fillMaxWidth().clickable(enabled = state.canMention, role = Role.Button) {
+                        onChoose(member)
+                    }.heightIn(min = 48.dp).padding(start = 14.dp, end = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        BuddyAvatar(member.name, avatars[member.id], 30.dp)
+                        Text(member.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyLarge)
+                        val badge = when {
+                            member.kind == "bot" -> R.string.lite_buddy
+                            member.role == "owner" -> R.string.group_panel_owner
+                            member.role == "admin" -> R.string.group_panel_admin
+                            else -> null
+                        }
+                        if (badge != null) Text(tr(badge), color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium)
                     }
-                    if (badge != null) Text(tr(badge), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelMedium)
-                    if (picked) Icon(Icons.Rounded.Check, tr(R.string.group_panel_selected),
-                        Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                 }
             }
+            IconButton(onDismiss) { Icon(Icons.Rounded.Close, tr(R.string.wb_close), Modifier.size(18.dp)) }
         }
     }
 }
@@ -105,7 +104,8 @@ internal fun GroupMemberPicker(state: Conversations, onDismiss: () -> Unit) {
 internal fun GroupThreads(state: Conversations, onNewTopic: () -> Unit, onDismiss: () -> Unit) {
     LiteModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surface,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        GroupThreadList(state, onNewTopic, Modifier.weight(1f, fill = false), onDismiss)
+        // Keep the search field stationary when an empty result replaces a long list.
+        GroupThreadList(state, onNewTopic, Modifier.fillMaxHeight(.84f), onDismiss)
     }
 }
 
@@ -118,6 +118,9 @@ internal fun GroupThreadList(
 ) {
     val group = state.target?.group ?: return
     val threads = state.threads
+    val filter = state.threadScope
+    val query = state.threadQuery
+    val term = query.trim()
     val scroll = rememberLazyListState()
     val canCreate = group.topicMode && state.canPostTopic
     val language = uiLanguageTag()
@@ -132,20 +135,45 @@ internal fun GroupThreadList(
         retryOlder = older
         state.loadThreads(older = older)
     }
+    fun filterBy(scope: ChatThreadScope, value: String) {
+        if (!visible) return
+        if (scope != filter || value.trim() != term) {
+            retryOlder = false
+            scroll.requestScrollToItem(0)
+        }
+        state.filterThreads(scope, value)
+    }
+    DisposableEffect(state, group.id) {
+        onDispose { state.dismissThreads(group.id) }
+    }
     LifecycleStartEffect(state, group.id) {
         visible = true
-        load(false)
-        onStopOrDispose { visible = false }
+        state.threadsForeground(true, group.id)
+        onStopOrDispose {
+            visible = false
+            state.threadsForeground(false, group.id)
+        }
+    }
+    LaunchedEffect(state.threadsLoading, state.threadsError) {
+        if (!state.threadsLoading && state.threadsError == null) retryOlder = false
     }
     // One automatic read per distinct tail. Repeated or filtered pages require an explicit tap.
     val tail = threads.lastOrNull()?.root?.id
-    LaunchedEffect(group.id, tail, visible, state.hasOlderThreads) {
+    LaunchedEffect(group.id, filter, term, tail, visible, state.hasOlderThreads) {
         if (!visible || tail == null || !state.hasOlderThreads) return@LaunchedEffect
         snapshotFlow {
-            !state.threadsLoading && state.threadsError == null &&
+            !state.threadsLoading && state.threadsError == null && scroll.canScrollBackward &&
                 (scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >= (threads.size - 3).coerceAtLeast(0)
         }.first { it }
         load(true)
+    }
+    val loading = state.threadsLoading && threads.isEmpty()
+    var slow by remember(filter, term, loading) { mutableStateOf(false) }
+    LaunchedEffect(filter, term, loading) {
+        if (loading) {
+            delay(500)
+            slow = true
+        }
     }
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
@@ -159,30 +187,69 @@ internal fun GroupThreadList(
                 Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
                 Text(tr(R.string.group_panel_new))
             }
-            IconButton({ load(false) }, enabled = !state.threadsLoading) {
-                Icon(Icons.Rounded.Refresh, tr(R.string.wb_refresh), Modifier.size(21.dp))
-            }
             if (onDismiss != null) IconButton(onDismiss) { Icon(Icons.Rounded.Close, tr(R.string.wb_close)) }
         }
+        ThreadSearch(query) { filterBy(filter, it) }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(filter == ChatThreadScope.MINE, { filterBy(ChatThreadScope.MINE, query) },
+                label = { Text(tr(R.string.group_panel_related)) })
+            FilterChip(filter == ChatThreadScope.ALL, { filterBy(ChatThreadScope.ALL, query) },
+                label = { Text(tr(R.string.group_panel_all)) })
+        }
         val error = state.threadsError
-        if (error != null) Issue(error) { load(retryOlder) }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = onDismiss == null), state = scroll,
+        if (error != null) Issue(error) {
+            when {
+                retryOlder && state.hasOlderThreads -> load(true)
+                threads.isEmpty() -> load(false)
+                else -> state.refreshThreads()
+            }
+        }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = scroll,
             contentPadding = PaddingValues(bottom = 10.dp)) {
-            if (threads.isEmpty() && error == null) item {
+            if (threads.isEmpty() && error == null && (!loading || slow)) item {
                 PanelNotice(when {
-                    state.threadsLoading -> R.string.group_panel_loading
+                    loading -> R.string.group_panel_loading
+                    term.isNotEmpty() -> R.string.group_panel_no_results
+                    filter == ChatThreadScope.MINE -> R.string.group_panel_none_related
                     group.topicMode -> R.string.group_panel_empty
                     else -> R.string.group_panel_start
                 })
             }
             items(threads, key = { it.root.id }) { thread ->
-                ThreadRow(thread, timestamp, enabled = !state.sending) {
+                ThreadRow(thread, timestamp, term, enabled = !state.sending) {
                     state.openThread(thread.root)
                     onDismiss?.invoke()
                 }
             }
             if (state.hasOlderThreads && error == null && !state.threadsLoading) item {
                 TextButton({ load(true) }, Modifier.fillMaxWidth()) { Text(tr(R.string.group_panel_more)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThreadSearch(query: String, change: (String) -> Unit) {
+    val focus = LocalFocusManager.current
+    val colors = MaterialTheme.colorScheme
+    val style = MaterialTheme.typography.bodyMedium
+    val hint = tr(R.string.group_panel_search)
+    BasicTextField(query, change, Modifier.fillMaxWidth().padding(horizontal = 14.dp)
+        .semantics { contentDescription = hint }, singleLine = true,
+        textStyle = style.copy(color = colors.onSurface), cursorBrush = SolidColor(colors.primary),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() })) { field ->
+        Row(Modifier.fillMaxWidth().background(colors.surfaceContainerHigh, CircleShape)
+            .heightIn(min = 40.dp).padding(start = 13.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+            Box(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 5.dp)) {
+                if (query.isEmpty()) Text(hint, style = style, color = colors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                field()
+            }
+            if (query.isNotEmpty()) IconButton({ change("") }, Modifier.size(38.dp)) {
+                Icon(Icons.Rounded.Close, tr(R.string.group_panel_clear_search), Modifier.size(18.dp))
             }
         }
     }
@@ -195,20 +262,23 @@ private fun ChatLine.preview() = previewLine(text).ifBlank {
 }
 
 @Composable
-private fun ThreadRow(thread: ChatThread, clock: DateTimeFormatter, enabled: Boolean, open: () -> Unit) {
+private fun ThreadRow(thread: ChatThread, clock: DateTimeFormatter, query: String, enabled: Boolean, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val root = thread.root
-    val title = remember(root) { root.title ?: root.preview() }
-    val summary = remember(thread) {
+    val title = remember(root, query, colors.primary) {
+        boardHighlight(boardExcerpt(root.title ?: root.preview(), query), query, colors.primary)
+    }
+    val summary = remember(thread, query, colors.primary) {
         val last = thread.latestReply
-        when {
+        val body = root.title?.let { previewLine(root.text.removePrefix(it).trimStart()) }.orEmpty()
+        val preview = when {
+            query.isNotEmpty() && root.author.contains(query, true) -> root.author
+            query.isNotEmpty() && body.contains(query, true) -> tr(R.string.group_panel_line, root.sender(), body)
             last != null -> tr(R.string.group_panel_line, last.sender(), last.preview())
-            root.title != null -> {
-                val text = previewLine(root.text.removePrefix(root.title).trimStart())
-                if (text.isEmpty()) root.sender() else tr(R.string.group_panel_line, root.sender(), text)
-            }
+            body.isNotEmpty() -> tr(R.string.group_panel_line, root.sender(), body)
             else -> root.sender()
         }
+        boardHighlight(boardExcerpt(preview, query), query, colors.primary)
     }
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = open)
         .heightIn(min = 54.dp).padding(horizontal = 16.dp, vertical = 8.dp),
@@ -241,8 +311,11 @@ internal fun GroupThreadHeader(root: ChatLine, onBack: (() -> Unit)? = null, sta
     val colors = MaterialTheme.colorScheme
     val title = remember(root) { root.title ?: root.preview() }
     val sender = root.sender()
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        if (onBack != null) IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr(R.string.wb_back)) }
+    Row(Modifier.fillMaxWidth().padding(start = if (onBack != null) 6.dp else 0.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (onBack != null) {
+            IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr(R.string.wb_back)) }
+        }
         Row(Modifier.weight(1f).clickable(role = Role.Button, onClickLabel = tr(R.string.group_panel_root)) {
             expanded = true
         }.heightIn(min = 48.dp).padding(start = if (onBack == null) 16.dp else 0.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
@@ -276,7 +349,7 @@ internal fun GroupThreadHeader(root: ChatLine, onBack: (() -> Unit)? = null, sta
                 SelectionContainer { MarkdownBody(root.text, startsInCode = false, error = false) }
             }
             if (root.imageIds.isNotEmpty()) item {
-                if (state != null) CloudMedia(root.imageIds, root.mediaLabels, state.ready, root.mine, state::preview)
+                if (state != null) CloudMedia(root.imageIds, root.mediaLabels, state.ready, root.mine, load = state::preview)
                 else Text(tr(R.string.lite_attachment))
             }
         }

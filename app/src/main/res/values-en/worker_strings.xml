@@ -1,0 +1,31 @@
+<resources>
+    <string name="worker_back_to_lead">Back to Lead</string>
+    <string name="worker_status_running">Running</string>
+    <string name="worker_status_done">Done</string>
+    <string name="worker_status_error">Error</string>
+    <string name="worker_status_idle">Idle</string>
+    <string name="worker_status_unknown">Unknown</string>
+    <string name="worker_role_developer">Developer</string>
+    <string name="worker_role_reviewer">Reviewer</string>
+    <string name="worker_role_tester">Tester</string>
+    <string name="worker_remote_device">Runs on · %1$s</string>
+    <string name="worker_unavailable_remote_device">Cannot securely reach this member\'s device</string>
+    <string name="worker_unavailable_remote_session">This member has no secure remote session information</string>
+    <string name="worker_changed">Member details changed. Open it again from the Lead.</string>
+    <string name="worker_missing">This member is no longer in the current team</string>
+    <string name="worker_load_error">Could not load the member session. Try again.</string>
+    <string name="worker_retry">Retry</string>
+    <string name="worker_lead_closed">Open the Lead session first</string>
+    <string name="worker_disconnected">The computer disconnected. Please reconnect.</string>
+    <string name="worker_loading">Loading member session…</string>
+    <string name="worker_unsupported">Could not confirm this member\'s link to the current Lead. Refresh the team and try again.</string>
+    <string name="worker_wrong_host">This member is linked to a different Lead or device</string>
+    <string name="worker_report_expand">Expand</string>
+    <string name="worker_report_collapse">Collapse</string>
+    <string name="worker_bar_lead">Team %1$d · Active %2$d</string>
+    <string name="worker_bar_error_suffix">Failed %1$d</string>
+    <string name="worker_bar_remote_suffix">Remote %1$d</string>
+    <string name="worker_bar_worker">Collab Worker · Back to Lead</string>
+    <string name="worker_bar_local_device">This computer</string>
+    <string name="worker_bar_other_device">Other computer</string>
+</resources>

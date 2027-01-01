@@ -42,6 +42,7 @@
     <string name="wb_this_device">本机</string>
     <string name="wb_about">关于</string>
     <string name="wb_about_license">独立开发的非官方客户端 · Apache 2.0</string>
+    <string name="wb_open_github">在 GitHub 上打开 Cindy Lite 仓库</string>
     <string name="wb_sign_out">退出登录</string>
     <string name="wb_sign_out_title">退出 Cindy Lite？</string>
     <string name="wb_sign_out_hint">清除本机登录会话，保留加密的设备身份。电脑上的任务会继续运行。</string>
@@ -141,7 +142,6 @@
     <string name="wb_task_actions">任务操作</string>
     <string name="wb_got_it">知道了</string>
 
-    <string name="wb_pick_image">选择图片</string>
     <string name="wb_file_read_failed">无法读取所选文件，请重新选择</string>
     <string name="wb_file_busy">请等待当前附件读取完成</string>
     <string name="wb_file_picker_failed">无法打开系统文件选择器</string>
@@ -175,4 +175,8 @@
     <string name="wb_thumbnail_only">只能显示缩略图</string>
     <string name="wb_glass">底栏磨砂玻璃</string>
     <string name="archive_load_failed">部分电脑的归档任务无法读取</string>
+    <string name="wb_unread">未读消息</string>
+    <string name="account_open_drawer">打开账号菜单</string>
+    <string name="roster_search">搜索伙伴和群聊</string>
+    <string name="roster_no_match">没有匹配的伙伴或群聊</string>
 </resources>

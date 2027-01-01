@@ -1,0 +1,9 @@
+<resources>
+    <string name="dispatch_to_worker">发给 · %1$s</string>
+    <string name="dispatch_to_worker_generic">发给 Worker</string>
+    <string name="dispatch_failed">发送失败</string>
+    <string name="dispatch_unknown">结果未知</string>
+    <string name="dispatch_body_unavailable">派发内容暂不可用</string>
+    <string name="dispatch_card_description">发给 %1$s 的消息</string>
+    <string name="dispatch_card_description_generic">发给 Worker 的消息</string>
+</resources>

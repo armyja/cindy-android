@@ -1,11 +1,9 @@
 <resources>
-    <string name="group_panel_search">搜索要提醒的群成员</string>
     <string name="group_panel_loading">正在读取…</string>
     <string name="group_panel_no_members">没有可提醒的群成员</string>
     <string name="group_panel_no_matches">没有找到匹配的群成员</string>
     <string name="group_panel_owner">群主</string>
     <string name="group_panel_admin">管理员</string>
-    <string name="group_panel_selected">已选择</string>
     <string name="group_panel_topics">话题</string>
     <string name="group_panel_new">新话题</string>
     <string name="group_panel_empty">还没有话题</string>
@@ -15,4 +13,10 @@
     <string name="group_panel_locked">话题已锁定</string>
     <string name="group_panel_replies">%1$d 条回复</string>
     <string name="group_panel_root">查看首条消息</string>
+    <string name="group_panel_related">与我相关</string>
+    <string name="group_panel_all">全部</string>
+    <string name="group_panel_search">搜索话题、回复或成员</string>
+    <string name="group_panel_clear_search">清空搜索</string>
+    <string name="group_panel_none_related">暂无与你相关的话题</string>
+    <string name="group_panel_no_results">未找到匹配的话题</string>
 </resources>

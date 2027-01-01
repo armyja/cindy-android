@@ -1,0 +1,16 @@
+<resources>
+    <string name="turn_rate_open">查看速率详情</string>
+    <string name="turn_rate_trigger_description">速率详情，%1$s</string>
+    <string name="turn_rate_expanded">速率详情已展开</string>
+    <string name="turn_rate_collapsed">速率详情已收起</string>
+    <string name="turn_rate_card_description">速率详情：%1$s</string>
+    <string name="turn_rate_current">当前速率</string>
+    <string name="turn_rate_last_request">上次请求速率</string>
+    <string name="turn_rate_unit">tok/s</string>
+    <string name="turn_rate_chart">真实样本速率折线</string>
+    <string name="turn_rate_average">均速</string>
+    <string name="turn_rate_output">总输出</string>
+    <string name="turn_rate_peak">已观测峰值</string>
+    <string name="turn_rate_thinking">思考占比</string>
+    <string name="turn_rate_tokens">token</string>
+</resources>

@@ -4,7 +4,9 @@ import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.TaskAttachment
 import dev.armyja.cindylite.tasks.validateAttachments
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Dns
@@ -55,29 +57,61 @@ suspend fun ChatApi.sendImage(
 internal suspend fun ChatApi.sendImageVia(
     roomId: String, image: TaskAttachment, text: String, uploadClient: OkHttpClient,
     mentions: List<String> = emptyList(), replyToId: String? = null, threadRootId: String? = null, title: String? = null
+): ChatLine = sendMediaVia(roomId, image, image.name.trim(), image.checkedImageType(), text, uploadClient,
+    mentions, replyToId, threadRootId, title)
+
+private suspend fun ChatApi.sendMediaVia(
+    roomId: String, file: TaskAttachment, name: String, type: String, text: String, uploadClient: OkHttpClient,
+    mentions: List<String>, replyToId: String?, threadRootId: String?, title: String?
 ): ChatLine {
     val owner = owner()
-    val name = image.name.trim()
-    val type = image.checkedImageType()
     val base = "/conversations/$roomId"
     val operation = UUID.randomUUID().toString()
     val pending = prepareMessage(owner, roomId, operation, text, mentions, replyToId, threadRootId, title)
     val prepare = JSONObject().put("operationId", "media:$operation")
-        .put("name", name).put("type", type).put("size", image.bytes.size)
+        .put("name", name).put("type", type).put("size", file.bytes.size)
     val signed = request(owner, "$base/media", prepare) as? JSONObject ?: invalidResponse()
     val media = signed.chatId("id")
     val target = uploadTarget(signed.opt("uploadUrl") as? String ?: invalidResponse())
     checkOwner(owner)
-    uploadClient.upload(target, type, image.bytes)
+    uploadClient.upload(target, type, file.bytes)
     checkOwner(owner)
     val seal = request(owner, "$base/media/$media/complete", JSONObject().put("operationId", "seal:$media"))
     if (seal !== JSONObject.NULL && (seal !is JSONObject || seal.opt("ok") == false ||
             seal.has("id") && seal.opt("id") != media)) invalidResponse()
-
     return pending.deliver(this, media, name)
 }
 
 internal class ImageReadIssue(message: String) : IOException(message)
+
+/** A non-image chat file is represented by its authenticated name until the user explicitly saves it. */
+internal const val CHAT_FILE_STUB = "application/x-cindylite-chat-file"
+
+private val chatMime = Regex("[a-z0-9][a-z0-9.+_-]{0,63}/[a-z0-9][a-z0-9.+_-]{0,127}")
+
+private fun TaskAttachment.checkedUploadType(): String {
+    try {
+        validateAttachments(listOf(this))
+    } catch (e: IllegalArgumentException) {
+        throw IOException(e.message)
+    }
+    val raw = mime.substringBefore(';').trim().lowercase().let { if (it == "image/jpg") "image/jpeg" else it }
+    if (raw in imageTypes) return checkedImageType()
+    val type = raw.takeIf { chatMime.matches(it) } ?: "application/octet-stream"
+    // Formats outside the preview allowlist are transferred as ordinary files, never rendered.
+    return if (type.startsWith("image/")) "application/octet-stream" else type
+}
+
+suspend fun ChatApi.sendAttachment(
+    roomId: String, file: TaskAttachment, text: String, mentions: List<String> = emptyList(),
+    replyToId: String? = null, threadRootId: String? = null, title: String? = null
+): ChatLine = sendAttachmentVia(roomId, file, text, imageUploads, mentions, replyToId, threadRootId, title)
+
+internal suspend fun ChatApi.sendAttachmentVia(
+    roomId: String, file: TaskAttachment, text: String, uploadClient: OkHttpClient,
+    mentions: List<String> = emptyList(), replyToId: String? = null, threadRootId: String? = null, title: String? = null
+): ChatLine = sendMediaVia(roomId, file, file.name.trim(), file.checkedUploadType(), text, uploadClient,
+    mentions, replyToId, threadRootId, title)
 
 // Only the authenticated media endpoint supplies these URLs. Chat messages never
 // choose download targets. A signed object can live outside the API's own domain.
@@ -91,12 +125,27 @@ private fun mediaTarget(value: String): HttpUrl {
 private val imageTypes = setOf("image/jpeg", "image/png", "image/gif", "image/webp",
     "image/bmp", "image/avif", "image/heic", "image/heif")
 
-/** Resolve each object through the authenticated conversation, never through message text. */
+/** Markdown thumbnails contain only a display name. Read the file on explicit open. */
 suspend fun ChatApi.readImage(roomId: String, mediaId: String, thumbnail: Boolean = true): TaskAttachment =
     readImageVia(roomId, mediaId, imageUploads, thumbnail)
 
+/** Images and Markdown keep their dedicated preview/read rules; other files only return a name stub
+ * for thumbnails and download bytes on an explicit open/save request. */
+suspend fun ChatApi.readChatMedia(roomId: String, mediaId: String, thumbnail: Boolean = true): TaskAttachment =
+    readChatMediaVia(roomId, mediaId, imageUploads, thumbnail)
+
+internal suspend fun ChatApi.readChatMediaVia(
+    roomId: String, mediaId: String, storage: OkHttpClient, thumbnail: Boolean = false
+): TaskAttachment = readMediaVia(roomId, mediaId, storage, thumbnail, allowFiles = true)
+
 internal suspend fun ChatApi.readImageVia(
     roomId: String, mediaId: String, storage: OkHttpClient, thumbnail: Boolean = false
+): TaskAttachment = readMediaVia(roomId, mediaId, storage, thumbnail, allowFiles = false)
+
+/** One metadata GET feeds image, Markdown and file decisions. The thumbnail variant keeps its
+ * explicit fallback to the original metadata; no branch re-requests an accepted response. */
+private suspend fun ChatApi.readMediaVia(
+    roomId: String, mediaId: String, storage: OkHttpClient, thumbnail: Boolean, allowFiles: Boolean
 ): TaskAttachment {
     val owner = owner()
     if (!chatUuid.matches(roomId) || !chatUuid.matches(mediaId)) throw ChatError(0, "INVALID_CHAT_REQUEST")
@@ -112,7 +161,7 @@ internal suspend fun ChatApi.readImageVia(
         }
         if (preview != null) {
             try {
-                return downloadImage(owner, roomId, mediaId, preview, storage)
+                return resolveMedia(owner, roomId, mediaId, preview, storage, thumbnail = true, allowFiles)
             } catch (error: IOException) {
                 // Without this explicit marker we already received the original.
                 if (error is ChatError || preview.opt("variant") != "thumbnail") throw error
@@ -121,11 +170,12 @@ internal suspend fun ChatApi.readImageVia(
         }
     }
     val media = request(owner, path) as? JSONObject ?: invalidResponse()
-    return downloadImage(owner, roomId, mediaId, media, storage)
+    return resolveMedia(owner, roomId, mediaId, media, storage, thumbnail, allowFiles)
 }
 
-private suspend fun ChatApi.downloadImage(
-    owner: String, roomId: String, mediaId: String, media: JSONObject, storage: OkHttpClient
+private suspend fun ChatApi.resolveMedia(
+    owner: String, roomId: String, mediaId: String, media: JSONObject, storage: OkHttpClient,
+    thumbnail: Boolean, allowFiles: Boolean
 ): TaskAttachment {
     media.checkRoom(roomId)
     if (media.has("id") && media.opt("id") != mediaId ||
@@ -136,24 +186,63 @@ private suspend fun ChatApi.downloadImage(
         else -> null
     } ?: invalidResponse()
     if (size <= 0) invalidResponse()
-    if (size > TaskAttachment.MAX_BYTES) throw ImageReadIssue(tr(R.string.lite_image_size))
-    val type = (media.opt("type") as? String)?.imageMime() ?: invalidResponse()
-    if (type !in imageTypes) throw ImageReadIssue(tr(R.string.lite_image_unsupported))
-    // The display name is never a destination path. Do not discard a valid photo
-    // merely because another platform permits colons or longer file names.
     val label = (media.opt("name") as? String)?.trim().orEmpty()
     if ('/' in label || '\\' in label) invalidResponse()
+    if (label.any { it.isISOControl() || it.category == CharCategory.FORMAT ||
+            it in '\u202A'..'\u202E' || it in '\u2066'..'\u2069' }) invalidResponse()
+    val raw = media.opt("type") as? String
+    if (raw == null && !media.isNull("type")) invalidResponse()
+    if (isChatMarkdown(label, raw)) {
+        if (size > MAX_CHAT_MARKDOWN) throw ImageReadIssue(tr(R.string.chat_markdown_large))
+        checkOwner(owner)
+        if (thumbnail) return TaskAttachment(label, CHAT_MARKDOWN, byteArrayOf())
+        if (media.opt("variant") == "thumbnail") invalidResponse()
+        val url = mediaTarget(media.opt("url") as? String ?: invalidResponse())
+        val file = TaskAttachment(label, CHAT_MARKDOWN, storage.download(url, CHAT_MARKDOWN, size.toInt()))
+        if (withContext(Dispatchers.Default) { file.markdownText() == null })
+            throw ImageReadIssue(tr(R.string.chat_markdown_unreadable))
+        checkOwner(owner)
+        return file
+    }
+    val normalized = raw?.imageMime()
+    if (normalized in imageTypes) {
+        if (size > TaskAttachment.MAX_BYTES) throw ImageReadIssue(tr(R.string.lite_image_size))
+        val type = normalized ?: invalidResponse()
+        // The display name is never a destination path. Do not discard a valid photo
+        // merely because another platform permits colons or longer file names.
+        val name = label.filterNot { it.isISOControl() || it.category == CharCategory.FORMAT }
+            .replace(':', '_').takeIf { it.isNotBlank() && it != "." && it != ".." &&
+                it.toByteArray().size <= TaskAttachment.MAX_NAME_BYTES }
+            ?: "image." + type.substringAfter('/')
+        val url = mediaTarget(media.opt("url") as? String ?: invalidResponse())
+        checkOwner(owner)
+        val bytes = storage.download(url, type, size.toInt())
+        checkOwner(owner)
+        val image = TaskAttachment(name, type, bytes)
+        image.checkedImageType()
+        return image
+    }
+    if (!allowFiles) {
+        if (size > TaskAttachment.MAX_BYTES) throw ImageReadIssue(tr(R.string.lite_image_size))
+        val type = raw?.imageMime() ?: invalidResponse()
+        if (type !in imageTypes) throw ImageReadIssue(tr(R.string.lite_image_unsupported))
+        invalidResponse()
+    }
+    if (size > TaskAttachment.MAX_BYTES) throw ImageReadIssue(tr(R.string.chat_file_too_large))
+    if ((raw?.length ?: 0) > 512 || raw?.any { it.isISOControl() } == true) invalidResponse()
+    val type = raw?.substringBefore(';')?.trim()?.lowercase()
+        ?.takeIf { chatMime.matches(it) }?.takeIf { !it.startsWith("image/") } ?: "application/octet-stream"
     val name = label.filterNot { it.isISOControl() || it.category == CharCategory.FORMAT }
-        .replace(':', '_').takeIf { it.isNotBlank() && it != "." && it != ".." &&
-            it.toByteArray().size <= TaskAttachment.MAX_NAME_BYTES }
-        ?: "image." + type.substringAfter('/')
+        .replace(':', '_').takeIf {
+            it.isNotBlank() && it != "." && it != ".." && it.toByteArray().size <= TaskAttachment.MAX_NAME_BYTES
+        } ?: "file.bin"
+    if (thumbnail) return TaskAttachment(name, CHAT_FILE_STUB, byteArrayOf())
+    if (media.opt("variant") == "thumbnail") invalidResponse()
     val url = mediaTarget(media.opt("url") as? String ?: invalidResponse())
     checkOwner(owner)
     val bytes = storage.download(url, type, size.toInt())
     checkOwner(owner)
-    val image = TaskAttachment(name, type, bytes)
-    image.checkedImageType()
-    return image
+    return TaskAttachment(name, type, bytes)
 }
 
 private fun String.imageMime(): String = when (val mime = substringBefore(';').trim().lowercase()) {
@@ -177,8 +266,13 @@ private suspend fun OkHttpClient.download(url: HttpUrl, type: String, size: Int)
                     val bytes = response.use {
                         if (it.code != 200) throw ImageReadIssue(tr(R.string.lite_image_http, it.code))
                         val body = it.body ?: invalidResponse()
-                        val mime = body.contentType()?.let { value -> "${value.type}/${value.subtype}".imageMime() }
-                        if (mime != null && mime != type && mime != "application/octet-stream") invalidResponse()
+                        if (type == CHAT_MARKDOWN) {
+                            if (!markdownStorageType(it.header("Content-Type") ?: body.contentType()?.toString()) ||
+                                it.header("Content-Encoding")?.equals("identity", ignoreCase = true) == false) invalidResponse()
+                        } else {
+                            val mime = body.contentType()?.let { value -> "${value.type}/${value.subtype}".imageMime() }
+                            if (mime != null && mime != type && mime != "application/octet-stream") invalidResponse()
+                        }
                         if (body.contentLength() !in listOf(-1L, size.toLong())) invalidResponse()
                         val source = body.source()
                         val data = ByteArray(size)

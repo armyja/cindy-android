@@ -2,18 +2,25 @@ package dev.armyja.cindylite.auth
 
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONException
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 class AuthException internal constructor(
     val code: String,
@@ -90,6 +97,54 @@ internal class AuthProtocol(client: OkHttpClient) {
         .retryOnConnectionFailure(false)
         .callTimeout(25, TimeUnit.SECONDS)
         .build()
+
+    /** Only the auth service's active membership describes the account photo. Never follow
+     * redirects, retry authentication or pass this credential to the image downloader. */
+    suspend fun portrait(access: String, owner: String): HttpUrl? {
+        val request = try {
+            Request.Builder().url("https://auth.cindy.app/api/me")
+                .header("Authorization", "Bearer $access")
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache, no-store")
+                .build()
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        return suspendCancellableCoroutine { pending ->
+            val call = http.newCall(request)
+            call.timeout().timeout(10, TimeUnit.SECONDS)
+            pending.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) = pending.resume(null)
+
+                override fun onResponse(call: Call, response: Response) {
+                    val picture = try {
+                        response.use { if (pending.isActive) it.readPortrait(owner) else null }
+                    } catch (_: IOException) {
+                        null
+                    } catch (_: JSONException) {
+                        null
+                    }
+                    pending.resume(picture)
+                }
+            })
+        }
+    }
+
+    private fun Response.readPortrait(owner: String): HttpUrl? {
+        if (code != 200) return null
+        val payload = body ?: return null
+        val limit = 256L * 1024
+        if (payload.contentLength() > limit) return null
+        val source = payload.source()
+        if (source.request(limit + 1)) return null
+        val parser = JSONTokener(source.readUtf8())
+        val profile = parser.nextValue() as? JSONObject ?: return null
+        if (parser.nextClean() != '\u0000' || !profile.isNull("error")) return null
+        val membership = profile.optJSONObject("membership") ?: return null
+        if (membership.opt("id") != owner) return null
+        return accountAvatarUrl((membership.opt("avatarUrl") as? String)?.trim())
+    }
 
     fun post(path: String, body: JSONObject, access: String? = null): JSONObject {
         val request = Request.Builder()

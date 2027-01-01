@@ -1,0 +1,7 @@
+<resources>
+    <string name="chat_markdown_open">查看 Markdown 文件</string>
+    <string name="chat_markdown_loading">正在读取文件…</string>
+    <string name="chat_markdown_large">Markdown 预览支持 256 KB 以内的文件</string>
+    <string name="chat_markdown_unreadable">无法预览该文件，请确认它是 UTF-8 编码的 Markdown 文本。</string>
+    <string name="chat_markdown_links">附件为只读预览，链接可长按复制</string>
+</resources>

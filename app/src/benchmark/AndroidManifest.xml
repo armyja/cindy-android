@@ -10,5 +10,8 @@
             android:exported="true"
             android:excludeFromRecents="true"
             android:windowSoftInputMode="adjustResize" />
+        <service
+            android:name="dev.armyja.cindylite.notify.NoticeService"
+            tools:node="remove" />
     </application>
 </manifest>

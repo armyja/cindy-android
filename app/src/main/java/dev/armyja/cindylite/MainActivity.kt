@@ -27,6 +27,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private val vm by viewModels<LiteModel>()
+    override fun dump(prefix: String, fd: java.io.FileDescriptor?, writer: java.io.PrintWriter, args: Array<out String>?) {
+        if (args?.contains("--lite-avatar") == true) {
+            writer.println("lite-avatar=" + profileImageStatus(vm.accountPortrait.value))
+        } else super.dump(prefix, fd, writer, args)
+    }
+
     override fun onStart() { super.onStart(); vm.onForeground(true) }
     override fun onStop() { vm.onForeground(false); super.onStop() }
 
@@ -52,48 +58,50 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(vm) { for (text in vm.notices) snack.showSnackbar(text) }
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
-                        ConversationLinks(vm) {
-                            TaskPanes(vm, list = { dual ->
-                                boards.SaveableStateProvider("workbench") {
-                                    PageArrival(forward = false) { Workbench(vm, taskScroll, dual) }
-                                }
-                            }) { back ->
-                                when (vm.page) {
-                                    Page.START -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
-                                    Page.LOGIN -> {
-                                        MembershipPicker(vm)
-                                        LoginScreen(
-                                            vm.busy, vm.loginError, vm.sentTo,
-                                            onGoogle = {
-                                                vm.google { url ->
-                                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                                        .addCategory(Intent.CATEGORY_BROWSABLE))
-                                                }
-                                            },
-                                            onScan = {
-                                                scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                                                    .setOrientationLocked(false).setBeepEnabled(false)
-                                                    .setPrompt(tr(R.string.lite_scan_prompt)))
-                                            },
-                                            onEmailCode = { email -> scope.launch {
-                                                vm.code(email) { awaitEmailCaptcha(this@MainActivity) }
-                                            } },
-                                            onEmailLogin = vm::email,
-                                            onCancel = if (vm.signingOut) null else vm::cancelLogin,
-                                            accounts = { SavedAccounts(vm) }
-                                        )
+                        AccountNavigation(vm) {
+                            ConversationLinks(vm) {
+                                TaskPanes(vm, list = { dual ->
+                                    boards.SaveableStateProvider("workbench") {
+                                        PageArrival(forward = false) { Workbench(vm, taskScroll, dual) }
                                     }
-                                    Page.TASKS -> Unit
-                                    Page.ROOM -> ChatArrival(vm.visit) { ConversationScreen(vm) }
-                                    Page.CREATE -> PageArrival(forward = true) { Column { CreateTask(vm) } }
-                                    Page.CHAT -> vm.selected?.let { task ->
-                                        ChatArrival(vm.visit) {
-                                            ChatScreen(task, vm.messages, vm.reply.timeline, vm.draft, vm.connected && !vm.verifyingLink, vm.sending,
-                                                vm.loading, vm.hasOlder, vm::editDraft, back, vm::refresh,
-                                                { vm.refreshHistory(older = true) }, vm::send, vm::stop,
-                                                vm.computer?.name.orEmpty(), readOnly = vm.readingBuddy || task.archived,
-                                                readOnlyHint = tr(if (vm.readingBuddy) R.string.chat_readonly else R.string.lite_chat_archived),
-                                                taskController = vm)
+                                }) { back ->
+                                    when (vm.page) {
+                                        Page.START -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+                                        Page.LOGIN -> {
+                                            MembershipPicker(vm)
+                                            LoginScreen(
+                                                vm.busy, vm.loginError, vm.sentTo,
+                                                onGoogle = {
+                                                    vm.google { url ->
+                                                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                                            .addCategory(Intent.CATEGORY_BROWSABLE))
+                                                    }
+                                                },
+                                                onScan = {
+                                                    scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                                        .setOrientationLocked(false).setBeepEnabled(false)
+                                                        .setPrompt(tr(R.string.lite_scan_prompt)))
+                                                },
+                                                onEmailCode = { email -> scope.launch {
+                                                    vm.code(email) { awaitEmailCaptcha(this@MainActivity) }
+                                                } },
+                                                onEmailLogin = vm::email,
+                                                onCancel = if (vm.signingOut) null else vm::cancelLogin,
+                                                accounts = { SavedAccounts(vm) }
+                                            )
+                                        }
+                                        Page.TASKS -> Unit
+                                        Page.ROOM -> ChatArrival(vm.visit) { ConversationScreen(vm) }
+                                        Page.CREATE -> PageArrival(forward = true) { Column { CreateTask(vm) } }
+                                        Page.CHAT -> vm.selected?.let { task ->
+                                            ChatArrival(vm.visit) {
+                                                ChatScreen(task, vm.messages, vm.reply.timeline, vm.draft, vm.connected && !vm.verifyingLink, vm.sending,
+                                                    vm.loading, vm.hasOlder, vm::editDraft, back, vm::refresh,
+                                                    { vm.refreshHistory(older = true) }, vm::send, vm::stop,
+                                                    vm.computer?.name.orEmpty(), readOnly = vm.readingBuddy || task.archived,
+                                                    readOnlyHint = tr(if (vm.readingBuddy) R.string.chat_readonly else R.string.lite_chat_archived),
+                                                    taskController = vm)
+                                            }
                                         }
                                     }
                                 }

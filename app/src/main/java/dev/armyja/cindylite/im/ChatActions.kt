@@ -2,6 +2,7 @@ package dev.armyja.cindylite.im
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
 
 private const val MaxRevision = 9_007_199_254_740_991L
 private val spaces = Regex("""\s+""")
@@ -57,6 +58,7 @@ internal class OutgoingChat(
     private val content = JSONArray()
     private val body = JSONObject().put("operationId", operationId)
     private lateinit var author: String
+    private var supportsDelete = false
 
     init {
         if (!chatUuid.matches(room) || recipients.any { !chatUuid.matches(it) } ||
@@ -71,8 +73,9 @@ internal class OutgoingChat(
         }
     }
 
-    suspend fun prepare(api: ChatApi, self: String, independentReplies: Boolean) {
+    suspend fun prepare(api: ChatApi, self: String, independentReplies: Boolean, supportsDelete: Boolean) {
         author = self
+        this.supportsDelete = supportsDelete
         if (reply != null) {
             val original = api.originalMessage(owner, room, reply)
             val scope = if (reply == root) null else root
@@ -95,24 +98,69 @@ internal class OutgoingChat(
 
     suspend fun deliver(api: ChatApi, mediaId: String? = null, name: String? = null): ChatLine {
         if (mediaId != null) content.put(JSONObject().put("type", "media").put("mediaId", mediaId).put("caption", name))
-        val receipt = api.request(owner, "/conversations/$room/messages", body) as? JSONObject
-        val line = receipt?.chatLine(author, room, root)
+        val line = try {
+            val receipt = api.request(owner, "/conversations/$room/messages", body) as? JSONObject
+                ?: unconfirmed()
+            acceptReceipt(api, receipt)
+        } catch (e: ChatError) {
+            if (e.code == "INVALID_CHAT_RESPONSE") unconfirmed()
+            throw e
+        }
         if (line == null || !line.mine || mediaId != null && mediaId !in line.imageIds ||
             reply != null && line.quote?.messageId != reply ||
-            body.has("title") && line.title != body.opt("title")) throw ChatError(0, "MESSAGE_UNCONFIRMED")
+            body.has("title") && line.title != body.opt("title")) unconfirmed()
         return line
+    }
+
+    private fun unconfirmed(): Nothing = throw ChatError(0, "MESSAGE_UNCONFIRMED")
+
+    // The POST can acknowledge just id + seq. Only fill absent fields from this
+    // exact write. The normal history refresh replaces this projection by id.
+    private suspend fun acceptReceipt(api: ChatApi, row: JSONObject): ChatLine? {
+        row.checkRoom(room)
+        val id = row.chatId("id")
+        if (!row.isNull("error") || row.has("ok") && row.opt("ok") != true ||
+            row.has("success") && row.opt("success") != true ||
+            row.has("operationId") && row.opt("operationId") != body.opt("operationId") ||
+            row.has("authorId") && row.opt("authorId") != author ||
+            row.has("threadRootId") && !((root == null && row.isNull("threadRootId")) || row.opt("threadRootId") == root) ||
+            row.has("deleted") && row.opt("deleted") != false || !row.isNull("deletedAt")) unconfirmed()
+        if (!row.has("seq")) {
+            // An id alone cannot supply ordering. Resolve it in the original room
+            // without replaying the POST or matching unrelated messages by text.
+            val original = try {
+                api.originalMessage(owner, room, id)
+            } catch (e: ChatError) {
+                if (e.code == "OWNER_CHANGED") throw e
+                unconfirmed()
+            }
+            return original.chatLine(author, room, root, supportsDelete)
+        }
+        val complete = row.has("authorId") && row.has("author") && row.has("content") && row.has("createdAt")
+        if (complete) return row.chatLine(author, room, root, supportsDelete)
+        if (!row.isNull("actingFor") || !row.isNull("maskAttribution") ||
+            row.has("author") && row.optJSONObject("author")?.opt("kind") != "human") unconfirmed()
+        if (!row.has("authorId")) row.put("authorId", author)
+        if (!row.has("author")) row.put("author", JSONObject().put("kind", "human"))
+        if (!row.has("createdAt")) row.put("createdAt", Instant.now().toString())
+        for (field in listOf("threadRootId", "title", "content")) {
+            if (!row.has(field) && body.has(field)) row.put(field, body.get(field))
+        }
+        // No edit/delete permissions inferred from a partial acknowledgement.
+        return row.chatLine(author, room, root)?.copy(editable = false, editText = "")
     }
 }
 
 /** Only replace the user's text. Retain the host's quote and sealed media, never rerun a bot. */
 internal suspend fun ChatApi.editOwnMessage(
-    owner: String, roomId: String, self: String, line: ChatLine, text: String, operationId: String
+    owner: String, roomId: String, self: String, line: ChatLine, text: String, operationId: String,
+    supportsDelete: Boolean
 ): ChatLine {
     val value = text.trim()
     if (value.length > 8000) throw ChatError(0, "TOO_LONG")
     if (line.authorId != self || value.isEmpty() && line.imageIds.isEmpty()) throw ChatError(0, "MESSAGE_NOT_EDITABLE")
     val original = originalMessage(owner, roomId, line.id)
-    val fresh = original.chatLine(self, roomId, line.threadRootId)
+    val fresh = original.chatLine(self, roomId, line.threadRootId, supportsDelete)
     if (fresh == null || !fresh.editable || fresh.seq != line.seq) throw ChatError(0, "MESSAGE_NOT_EDITABLE")
     if (fresh.revision != line.revision || fresh.editText != line.editText || fresh.imageIds != line.imageIds ||
         fresh.quote != line.quote) throw ChatError(409, "REVISION_CONFLICT")
@@ -138,6 +186,7 @@ internal suspend fun ChatApi.editOwnMessage(
         receipt.has("authorId") && receipt.opt("authorId") != self || receipt.optBoolean("deleted") ||
         receipt.has("threadRootId") && !receipt.isNull("threadRootId") && receipt.opt("threadRootId") != line.threadRootId)
         throw ChatError(0, "MESSAGE_UNCONFIRMED")
-    return original.put("revision", revision).put("content", content).chatLine(self, roomId, line.threadRootId)
+    return original.put("revision", revision).put("content", content)
+        .chatLine(self, roomId, line.threadRootId, supportsDelete)
         ?: throw ChatError(0, "MESSAGE_UNCONFIRMED")
 }

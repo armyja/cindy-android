@@ -4,7 +4,6 @@
     <string name="chat_back">Back</string>
     <string name="chat_close">Close</string>
     <string name="chat_retry">Retry</string>
-    <string name="chat_reload">Reload</string>
     <string name="chat_collapse">Collapse</string>
     <string name="chat_expand">Expand</string>
     <string name="chat_selected">Selected</string>
@@ -28,6 +27,8 @@
     <string name="chat_files">Files</string>
     <string name="chat_files_unsupported">This connection does not support attachments</string>
     <string name="chat_files_busy">Attachment limit reached or message sending</string>
+    <string name="chat_file_too_large">File exceeds 8 MiB</string>
+    <string name="chat_file_save_hint">Tap to save file</string>
     <string name="chat_plugins">Plugins</string>
     <string name="chat_plugin">Plugin</string>
     <string name="chat_disconnected">Computer disconnected</string>
@@ -44,18 +45,11 @@
     <string name="chat_model_reconnect">Reconnect to the computer to choose a model</string>
     <string name="chat_model_empty">No other models are available on this computer</string>
     <string name="chat_model_incompatible">Incompatible model settings. Refresh the task and try again.</string>
-    <string name="chat_model_pending">Pending · %1$s</string>
-    <string name="chat_model_pending_hint">Cindy will try to apply pending changes after this turn or with your next message.</string>
     <string name="chat_model_loading">Loading models from the computer…</string>
     <string name="chat_provider">Provider</string>
     <string name="chat_model_selected">Selected</string>
     <string name="chat_effort">Reasoning effort</string>
-    <string name="chat_model_unavailable">Unavailable</string>
     <string name="chat_model_choose">Choose a model</string>
-    <string name="chat_model_plugin">Use plugin model</string>
-    <string name="chat_model_switch">Switch to %1$s</string>
-    <string name="chat_model_submit">Submit changes</string>
-    <string name="chat_model_apply">Apply to this task</string>
 
     <string name="chat_modes_unconfirmed">Could not confirm the change. Reopen this panel to check.</string>
     <string name="chat_modes">Modes</string>
@@ -126,8 +120,7 @@
     <string name="chat_stop_description">The computer will stop this turn. Queued messages will stay in the queue and delivery will pause.</string>
     <string name="chat_back_to_tasks">Back to tasks</string>
     <string name="chat_edit_title">Edit task title</string>
-    <string name="chat_details_refresh">Chat details and refresh</string>
-    <string name="chat_refreshing">Refreshing…</string>
+    <string name="chat_details_refresh">Chat details</string>
     <string name="chat_refresh">Refresh chat</string>
     <string name="chat_message_unloaded">Task opened. The linked message is outside the loaded history.</string>
     <string name="chat_running">Running…</string>
@@ -182,15 +175,10 @@
     <string name="chat_tool_partial">Partial</string>
     <string name="chat_tool_copy_error">Could not copy</string>
     <string name="chat_tool_copy">Copy %1$s</string>
-
-    <string name="chat_context_details">View context usage</string>
-    <string name="chat_context_used">%1$d%% of context used</string>
     <string name="chat_seconds">%1$ds</string>
     <string name="chat_minutes">%1$dm %2$ss</string>
     <string name="chat_hours">%1$dh %2$dm %3$ss</string>
-    <string name="chat_token_rate">%1$.1f token/s</string>
-    <string name="chat_token_usage">%1$,d / %2$,d tokens</string>
-    <string name="chat_context_percent">%1$d%%</string>
+    <string name="chat_token_rate">%1$s tok/s</string>
 
     <string name="chat_table_fullscreen">View full-screen table</string>
     <string name="chat_table_close">Close table</string>

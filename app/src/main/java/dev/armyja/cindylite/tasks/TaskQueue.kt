@@ -37,7 +37,14 @@ data class QueuedInput(
     val canSteer: Boolean,
     val canCancel: Boolean,
     internal val stamp: String? = null,
-    val canEdit: Boolean = false
+    val canEdit: Boolean = false,
+    val orcaAuthor: String? = null,
+    val orcaSenderSessionId: String? = null,
+    val canToggleHold: Boolean = false,
+    val held: Boolean = false,
+    val canMoveFirst: Boolean = false,
+    val queueHeadId: String? = null,
+    val queuePredecessorId: String? = null
 ) {
     override fun toString() = "QueuedInput(redacted)"
 }
@@ -111,7 +118,56 @@ class TaskQueue(private val rpc: TaskRpc) {
             item.clientId in after.inFlight || after.data.opt("inputDeliveryCancelled") == false) {
             throw IOException(tr(R.string.lite_cancel_unknown))
         }
-        QueueWithdrawal(after.snapshot, current.text)
+        QueueWithdrawal(after.snapshot, if (current.orcaAuthor != null) "" else current.text)
+    }
+
+    suspend fun toggleHold(sessionId: String, item: QueuedInput): QueueSnapshot = write {
+        if (item.sessionId != sessionId || !item.canToggleHold) changed()
+        val before = projection(sessionId)
+        val current = before.current(item)
+        if (!current.canToggleHold) changed()
+        val release = current.held
+        val args = if (release) {
+            JSONArray().put(sessionId).put(JSONObject.NULL)
+                .put(JSONObject().put("releaseClientId", current.clientId))
+        } else {
+            JSONArray().put(sessionId).put(current.clientId)
+        }
+        val after = before.confirm(rpc.invoke("maker:input:set-hold", args))
+        val target = after.snapshot.entries.singleOrNull { it.clientId == current.clientId } ?: changed()
+        if (target.held != !release || !target.canToggleHold ||
+            target.text != current.text || target.hasAttachments != current.hasAttachments) changed()
+        val otherBefore = before.snapshot.entries.filter { it.clientId != current.clientId }
+            .associate { it.clientId to it.held }
+        val otherAfter = after.snapshot.entries.filter { it.clientId != current.clientId }
+            .associate { it.clientId to it.held }
+        if (otherBefore != otherAfter) changed()
+        after.snapshot
+    }
+
+    suspend fun moveFirst(sessionId: String, item: QueuedInput): QueueSnapshot = write {
+        if (item.sessionId != sessionId || !item.canMoveFirst) changed()
+        val before = projection(sessionId)
+        val current = before.current(item)
+        if (!current.canMoveFirst) changed()
+        if (item.queueHeadId == null || item.queuePredecessorId == null) changed()
+        val beforeVisible = before.snapshot.entries.map { it.clientId }
+        val first = beforeVisible.firstOrNull() ?: changed()
+        if (first == current.clientId || first != item.queueHeadId) changed()
+        val currentIndex = beforeVisible.indexOf(current.clientId)
+        if (currentIndex <= 0) changed()
+        if (beforeVisible[currentIndex - 1] != item.queuePredecessorId) changed()
+        if (current.queueHeadId != item.queueHeadId || current.queuePredecessorId != item.queuePredecessorId) changed()
+        val rawIndex = before.rawIds.indexOf(first).takeIf { it >= 0 } ?: changed()
+        val args = JSONArray().put(sessionId).put(current.clientId).put(rawIndex)
+            .put(JSONObject().put("beforeClientId", first))
+        val after = before.confirm(rpc.invoke("maker:input:move", args))
+        val expected = listOf(current.clientId) + beforeVisible.filterNot { it == current.clientId }
+        if (after.snapshot.entries.map { it.clientId } != expected) changed()
+        val moved = after.snapshot.entries.firstOrNull() ?: changed()
+        if (moved.clientId != current.clientId || moved.text != current.text ||
+            moved.hasAttachments != current.hasAttachments) changed()
+        after.snapshot
     }
 
     /** Hold only this queue entry while the dialog is open. The host lock prevents
@@ -182,7 +238,8 @@ private class Projection(
     val rows: Map<String, JSONObject>,
     val withdrawn: Set<String>,
     val inFlight: Set<String>,
-    val blocked: Boolean
+    val blocked: Boolean,
+    val rawIds: List<String>
 ) {
     fun current(item: QueuedInput): QueuedInput = snapshot.entries.singleOrNull {
         it.clientId == item.clientId && it.stamp == item.stamp &&
@@ -230,9 +287,11 @@ private fun decode(sessionId: String, data: Any?): Projection {
         data.optJSONObject("dispatchedInput")?.string("clientId"))
     val withdrawn = data.ids("withdrawnQueueClientIds")
     val rows = linkedMapOf<String, JSONObject>()
+    val rawIds = mutableListOf<String>()
     val visible = mutableListOf<QueuedInput>()
     for (row in queue.objects()) {
         val id = row.string("clientId") ?: continue
+        rawIds += id
         if (rows.put(id, row) != null) invalidQueue()
         if (id in dispatched || id in withdrawn ||
             id.startsWith("question-reply:answered:") || id.startsWith("remote-exec-bg:")) continue
@@ -241,15 +300,19 @@ private fun decode(sessionId: String, data: Any?): Projection {
             chat?.string("clientId")?.let { it != id } == true ||
             row.string("sessionId")?.let { it != sessionId } == true ||
             chat?.string("sessionId")?.let { it != sessionId } == true) continue
-        val persisted = row.opt("persistedContent") as? String
+        val persistedValue = row.opt("persistedContent")
+        val persisted = persistedValue as? String
         val envelope = if (persisted?.startsWith('{') == true) runCatching { JSONObject(persisted) }.getOrNull()
             else row.optJSONObject("persistedContent")
+        val originObject = row.optJSONObject("origin")
+        val origin = originObject?.string("kind")
+        val orca = originObject?.let { if (origin == "orca") orcaQueueSource(it, persistedValue, chat?.opt("content")) else null }
+        val isOrca = orca != null
         // The engine-facing text may contain additional instructions. Never preview or restore it.
-        val visibleText = chat?.opt("content") as? String ?: envelope?.opt("text") as? String
+        val visibleText = orca?.body ?: (chat?.opt("content") as? String ?: envelope?.opt("text") as? String)
         val attached = row.hasItems("files") || chat?.hasItems("files") == true || chat?.hasItems("images") == true ||
             envelope?.hasItems("files") == true || envelope?.hasItems("images") == true
-        val origin = row.optJSONObject("origin")?.string("kind")
-        val automatic = origin in listOf("scheduler", "session", "orca") ||
+        val automatic = origin in listOf("scheduler", "session") ||
             row.optJSONObject("sourcePlugin")?.string("pluginId") != null ||
             row.string("text")?.startsWith("[UI_ACTION_TRIGGER]") == true || id.startsWith("question-reply:")
         val reference = row.hasItems("sessionRefs") || row.hasItems("agentReferences") ||
@@ -261,18 +324,23 @@ private fun decode(sessionId: String, data: Any?): Projection {
         val canCancel = !sending && !automatic && !blocked && id !in editing && !reference && hasContent
         // Text-only edits preserve file descriptors but would discard special command
         // metadata or an expanded plugin prompt. Leave those to the owning client.
-        val canEdit = canCancel && chat?.string("role") == "user" && chat.opt("content") is String &&
+        val canEdit = !isOrca && canCancel && chat?.string("role") == "user" && chat.opt("content") is String &&
             row.opt("text") == visibleText && (envelope?.opt("text") == visibleText || persisted == visibleText) &&
             listOfNotNull(row, chat, envelope).none { part ->
                 part.optBoolean("quotesEncoded") || part.hasItems("pastedTextRanges") ||
                     part.hasItems("agentReferences") || part.hasItems("slashCommandRanges") ||
                     part.hasItems("manualMergeSections") || part.hasItems("sessionRefs") || !part.isNull("replyQuote")
             }
+        val steerDataOk = row.opt("text") is String &&
+            (if (isOrca) persistedValue != null else persisted != null)
+        val steerChatOk = chat?.string("role") == "user" &&
+            (if (isOrca) chat.opt("content") != null else chat.opt("content") is String)
         val canSteer = canCancel && !held && !paused && !waiting && running != false &&
             !data.optBoolean("steerUnsupported") && steering.isEmpty() &&
-            row.opt("text") is String && persisted != null && chat?.string("role") == "user" &&
-            chat.opt("content") is String &&
+            steerDataOk && steerChatOk &&
             row.optJSONObject("createOpts") != null && row.opt("model") is String && row.opt("workingDir") is String
+        val canToggleHold = data.opt("queueHoldPerMessage") == true && !sending && !blocked && id !in editing
+        val canMoveFirst = !sending && !blocked && id !in editing && visible.isNotEmpty()
         val status = when {
             sending -> QueueStatus.SENDING
             automatic -> QueueStatus.AUTOMATIC
@@ -291,9 +359,13 @@ private fun decode(sessionId: String, data: Any?): Projection {
             JSONArray().put(host).put(data.opt("clearBoundaryMs")).put(row).toString().toByteArray()
         )
         visible += QueuedInput(sessionId, id, if (automatic) "" else visibleText.orEmpty(), status, attached,
-            canSteer, canCancel, Base64.getEncoder().encodeToString(stamp), canEdit)
+            canSteer, canCancel, Base64.getEncoder().encodeToString(stamp), canEdit,
+            orcaAuthor = orca?.author, orcaSenderSessionId = orca?.senderSessionId,
+            canToggleHold = canToggleHold, held = held, canMoveFirst = canMoveFirst,
+            queueHeadId = if (canMoveFirst) visible.firstOrNull()?.clientId else null,
+            queuePredecessorId = if (canMoveFirst) visible.lastOrNull()?.clientId else null)
     }
     val snapshot = QueueSnapshot(sessionId, visible, paused, data.opt("accepted") as? Boolean,
         host, sequence, running, withdrawn)
-    return Projection(snapshot, data, rows, withdrawn, dispatched + steering, blocked)
+    return Projection(snapshot, data, rows, withdrawn, dispatched + steering, blocked, rawIds)
 }

@@ -1,0 +1,6 @@
+<resources>
+    <string name="delivery_save">保存文件</string>
+    <string name="delivery_cancel">取消下载</string>
+    <string name="delivery_saved">文件已保存</string>
+    <string name="delivery_failed">保存失败，请检查设备连接、源文件和可用空间</string>
+</resources>

@@ -27,6 +27,10 @@ class ArchivedTaskBoardTest {
         assertEquals("old", row.id)
         assertNull(row.alert)
         assertEquals(Group.ARCHIVED, row.section)
+        val archivedOnly = boardSections(listOf(row), today, status = Group.ARCHIVED)
+        assertEquals(1, archivedOnly.count)
+        assertEquals(mapOf(Group.ARCHIVED to listOf(row)), archivedOnly.groups)
+        assertTrue(boardSections(listOf(row), today).groups.isEmpty())
         assertFalse(row.matches("", null, null, null, today))
         assertEquals(listOf(Group.ARCHIVED),
             Group.entries.filter { row.matches("", null, it, null, today) })

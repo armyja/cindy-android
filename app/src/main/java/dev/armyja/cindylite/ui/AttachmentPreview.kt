@@ -59,7 +59,7 @@ internal fun TaskAttachment.isImagePreview(): Boolean {
 // Serialize large decodes across the composer and chats. A closed dialog never retains a full bitmap.
 private val previewDecoder = Dispatchers.Default.limitedParallelism(1)
 
-private fun decodePreview(bytes: ByteArray, maxEdge: Int): ImageBitmap? {
+internal fun decodePreview(bytes: ByteArray, maxEdge: Int): ImageBitmap? {
     if (bytes.size !in 1..TaskAttachment.MAX_BYTES) return null
     return try {
         // ImageDecoder applies EXIF orientation (including mirror flags) before display on API 28+.
@@ -129,6 +129,41 @@ internal fun AttachmentPreview(file: TaskAttachment, onRemove: (() -> Unit)? = n
 }
 
 @Composable
+internal fun ComputerThumbnail(file: TaskAttachment, retry: () -> Unit) {
+    val decoded = preview(file.bytes, 2048) ?: return
+    val photo = decoded.image
+    if (photo == null) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(tr(R.string.computer_preview_failed))
+            TextButton(retry) { Text(tr(R.string.wb_retry)) }
+        }
+        return
+    }
+    ZoomablePhoto(file.name, photo, remember(photo) { PreviewZoom() }, Modifier.fillMaxSize())
+}
+
+@Composable
+private fun ZoomablePhoto(name: String, photo: ImageBitmap, zoom: PreviewZoom, modifier: Modifier,
+                          dismiss: (() -> Unit)? = null, overlay: @Composable BoxScope.() -> Unit = {}) {
+    val latest by rememberUpdatedState(photo)
+    val onDismiss by rememberUpdatedState(dismiss)
+    Box(modifier.clipToBounds().onSizeChanged { zoom.resize(it) }
+        .pointerInput(zoom) {
+            detectTapGestures(onDoubleTap = { zoom.toggle(latest, it) }, onTap = { onDismiss?.invoke() })
+        }.pointerInput(zoom) {
+            detectTransformGestures { centroid, pan, factor, _ -> zoom.transform(latest, centroid, pan, factor) }
+        }) {
+        Image(photo, name, Modifier.fillMaxSize().graphicsLayer {
+            scaleX = zoom.scale
+            scaleY = zoom.scale
+            translationX = zoom.offset.x
+            translationY = zoom.offset.y
+        }, contentScale = ContentScale.Fit)
+        overlay()
+    }
+}
+
+@Composable
 private fun PreviewDialog(file: TaskAttachment, thumb: ImageBitmap,
                           original: (suspend () -> TaskAttachment?)?, dismiss: () -> Unit) {
     val full by produceState<Preview?>(null, file.bytes) {
@@ -150,21 +185,7 @@ private fun PreviewDialog(file: TaskAttachment, thumb: ImageBitmap,
                         if (enlarged) tr(R.string.wb_zoom_reset) else tr(R.string.wb_zoom_in), tint = Color.White)
                 }
             }
-            val latest by rememberUpdatedState(photo)
-            Box(Modifier.fillMaxWidth().weight(1f).clipToBounds().onSizeChanged { zoom.resize(it) }
-                .pointerInput(zoom) {
-                    detectTapGestures(onDoubleTap = { zoom.toggle(latest, it) }, onTap = { dismiss() })
-                }.pointerInput(zoom) {
-                    detectTransformGestures { centroid, pan, factor, _ ->
-                        zoom.transform(latest, centroid, pan, factor)
-                    }
-                }) {
-                Image(photo, file.name, Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = zoom.scale
-                    scaleY = zoom.scale
-                    translationX = zoom.offset.x
-                    translationY = zoom.offset.y
-                }, contentScale = ContentScale.Fit)
+            ZoomablePhoto(file.name, photo, zoom, Modifier.fillMaxWidth().weight(1f), dismiss) {
                 if (full != null && full?.image == null) {
                     Text(tr(R.string.wb_thumbnail_only), Modifier.align(Alignment.BottomCenter).padding(12.dp),
                         color = Color.White, style = MaterialTheme.typography.bodySmall)

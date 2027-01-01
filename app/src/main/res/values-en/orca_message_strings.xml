@@ -1,0 +1,7 @@
+<resources>
+    <string name="orca_sender_worker">Worker</string>
+    <string name="orca_sender_lead">Lead</string>
+    <string name="orca_sender_worker_named">Worker · %1$s</string>
+    <string name="orca_sender_workers">Workers · %1$d</string>
+    <string name="orca_message_empty">Empty message</string>
+</resources>

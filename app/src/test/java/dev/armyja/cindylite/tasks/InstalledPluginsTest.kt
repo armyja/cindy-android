@@ -66,11 +66,31 @@ class InstalledPluginsTest : LocalizedTest() {
         assertEquals(listOf(manifest, invoke), channels)
         assertEquals(2, result.size)
         assertEquals(InstalledPlugin("demo", "Demo", null, true, "1.2.0", "Author",
-            "A description", true, true), result.first())
+            "A description", true, true, "_root__demo", "pc"), result.first())
         assertFalse(result.last().enabled)
         assertFalse(result.last().approved)
         assertEquals("ns", result.last().namespace)
+        assertEquals("ns__demo", result.last().instanceKey)
+        assertNull(result.last().iconDataUrl)
         assertFalse(result.toString().contains("private"))
+    }
+
+    @Test fun acceptsOnlyBoundedRasterDataAndRequiresSeparateToolUiApproval() = runTest {
+        val icon = "data:image/png;base64,iVBORw0KGgoAAAAN"
+        val item = plugin().put("iconDataUrl", icon)
+        item.getJSONObject("manifest").put("mcpApps", JSONObject().put("ui", JSONObject()))
+        val rpc = TaskRpc { channel, _ -> if (channel == manifest) capability() else reply(item) }
+        val installed = rpc.installedPlugins(pc).single()
+        assertEquals(icon, installed.iconDataUrl)
+        assertFalse(installed.toString().contains(icon))
+        assertTrue(installed.pageRestricted)
+        item.put("uiCapabilityApproved", true)
+        assertFalse(rpc.installedPlugins(pc).single().pageRestricted)
+        for (invalid in listOf("file:///icon.png", "data:image/svg+xml;base64,PHN2Zy8+",
+            icon.replace("png", "webp"), icon + "A".repeat(128 * 1024), icon + "@@")) {
+            item.put("iconDataUrl", invalid)
+            assertNull(rpc.installedPlugins(pc).single().iconDataUrl)
+        }
     }
 
     @Test fun noSnapshotRequestWithoutUnambiguousEnabledCapability() = runTest {

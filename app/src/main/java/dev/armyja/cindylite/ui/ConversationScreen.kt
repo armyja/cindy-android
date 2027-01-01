@@ -9,6 +9,8 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.LiteModel
+import dev.armyja.cindylite.im.CompanionActor
+import dev.armyja.cindylite.tasks.BuddyModelTarget
 import dev.armyja.cindylite.tasks.Task
 
 @Composable
@@ -20,6 +22,8 @@ fun ConversationScreen(vm: LiteModel) {
         Task(room.key, room.name, null, "", kind, 0L, false, "")
     }
     val source = room.actor?.let { actor -> vm.computers.firstOrNull { it.id == actor.homeDeviceId }?.name }
+    var modelTarget by remember(room.key) { mutableStateOf<CompanionActor?>(null) }
+    val openModels: ((CompanionActor) -> Unit)? = room.actor?.let { actor -> { modelTarget = actor } }
     Column(Modifier.fillMaxSize()) {
         state.error?.let { Issue(it) { state.refresh() } }
         state.sendError?.let { text ->
@@ -39,9 +43,18 @@ fun ConversationScreen(vm: LiteModel) {
                     else -> R.string.group_api_manager
                 }))
         }
-        if (root == null) holder.SaveableStateProvider(room.key, content)
+        val provided = @Composable {
+            CompositionLocalProvider(LocalBuddyModelOpen provides openModels, content = content)
+        }
+        if (root == null) holder.SaveableStateProvider(room.key, provided)
         else key(root.id) {
-            CompositionLocalProvider(LocalChatVisit provides null, content = content)
+            CompositionLocalProvider(LocalChatVisit provides null) { provided() }
+        }
+        modelTarget?.let { actor ->
+            BuddyModelSheet(
+                vm,
+                BuddyModelTarget(actor.homeDeviceId, actor.externalId, actor.id, actor.name, actor.avatar)
+            ) { modelTarget = null }
         }
     }
 }

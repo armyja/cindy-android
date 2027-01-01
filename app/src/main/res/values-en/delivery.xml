@@ -1,0 +1,6 @@
+<resources>
+    <string name="delivery_save">Save file</string>
+    <string name="delivery_cancel">Cancel download</string>
+    <string name="delivery_saved">File saved</string>
+    <string name="delivery_failed">Could not save. Check the device connection, source file and free space.</string>
+</resources>

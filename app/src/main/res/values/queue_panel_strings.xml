@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="queue_worker_details_title">排队消息详情</string>
+    <string name="queue_worker_sender">发送者：%1$s</string>
+    <string name="queue_worker_open_details">查看完整消息</string>
+    <string name="queue_worker_pause">暂停发送</string>
+    <string name="queue_worker_resume">继续发送这条消息</string>
+    <string name="queue_worker_move_first">移到队首</string>
+    <string name="queue_worker_move_first_hint">只调整排队顺序，不会立即插话发送。</string>
+    <string name="queue_worker_cancel_detail">取消后这条协同消息不会再发送。</string>
+    <string name="queue_worker_attachments">这条消息带有附件。</string>
+    <string name="queue_worker_held_hint">这条消息已暂停，不会自动发送。</string>
+    <string name="queue_worker_global_paused_hint">整个队列已暂停，请使用队列顶部的继续发送。</string>
+    <string name="queue_worker_summary">%1$s，%2$s，%3$s</string>
+    <string name="queue_worker_summary_files">%1$s，%2$s，%3$s，含附件</string>
+</resources>

@@ -4,6 +4,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
+
+enum class ChatThreadScope(val wire: String) { MINE("mine"), ALL("all") }
+
+internal fun validThreadQuery(text: String): Boolean =
+    text.length <= 200 && !text.any(Char::isISOControl) && Charsets.UTF_8.newEncoder().canEncode(text)
 
 data class ChatMember(val id: String, val name: String, val kind: String, val mine: Boolean, val role: String)
 data class ChatThread(val root: ChatLine, val latestReply: ChatLine?, val replyCount: Int, val updatedAt: Long)
@@ -37,9 +43,16 @@ internal suspend fun ChatApi.originalMessage(owner: String, roomId: String, id: 
 }
 
 /** The index cursor belongs to the last reply, not to the creation order of roots. */
-internal suspend fun ChatApi.readThreads(owner: String, roomId: String, self: String, before: String?): ChatThreadPage =
+internal suspend fun ChatApi.readThreads(owner: String, roomId: String, self: String, before: String?,
+                                         supportsDelete: Boolean, scope: ChatThreadScope, query: String): ChatThreadPage =
     withContext(Dispatchers.Default) {
-        val path = "/conversations/$roomId/threads?limit=20&scope=all" + (before?.let { "&before=$it" } ?: "")
+        // The server searches the whole thread and its participants. Filtering the returned
+        // root or newest reply again would hide hits in older replies.
+        val path = buildString {
+            append("/conversations/$roomId/threads?limit=20&scope=").append(scope.wire)
+            if (before != null) append("&before=").append(before)
+            if (query.isNotEmpty()) append("&q=").append(URLEncoder.encode(query, "UTF-8"))
+        }
         val page = request(owner, path) as? JSONObject ?: invalidResponse()
         page.checkRoom(roomId)
         val rows = page.optJSONArray("threads") ?: invalidResponse()
@@ -54,9 +67,9 @@ internal suspend fun ChatApi.readThreads(owner: String, roomId: String, self: St
             val row = rows.optJSONObject(i) ?: invalidResponse()
             row.checkRoom(roomId)
             // Do not surface private notices, deleted roots or replies from a different topic.
-            val root = row.optJSONObject("root")?.chatLine(self, roomId) ?: continue
+            val root = row.optJSONObject("root")?.chatLine(self, roomId, supportsDelete = supportsDelete) ?: continue
             if (!chatUuid.matches(root.id)) invalidResponse()
-            val latest = row.optJSONObject("latestReply")?.chatLine(self, roomId, root.id)
+            val latest = row.optJSONObject("latestReply")?.chatLine(self, roomId, root.id, supportsDelete)
             val count = row.optInt("replyCount", root.replyCount).coerceAtLeast(0)
             val updated = row.chatTime("lastReplyAt") ?: latest?.createdAt ?: root.createdAt
             result[root.id] = ChatThread(root.copy(replyCount = count), latest, count, updated)

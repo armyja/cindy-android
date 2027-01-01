@@ -1,11 +1,9 @@
 <resources>
-    <string name="group_panel_search">Find a member to mention</string>
     <string name="group_panel_loading">Loading…</string>
     <string name="group_panel_no_members">No members to mention</string>
     <string name="group_panel_no_matches">No matching members</string>
     <string name="group_panel_owner">Owner</string>
     <string name="group_panel_admin">Admin</string>
-    <string name="group_panel_selected">Selected</string>
     <string name="group_panel_topics">Threads</string>
     <string name="group_panel_new">New topic</string>
     <string name="group_panel_empty">No topics yet</string>
@@ -15,4 +13,10 @@
     <string name="group_panel_locked">Thread locked</string>
     <string name="group_panel_replies">Replies · %1$d</string>
     <string name="group_panel_root">View original message</string>
+    <string name="group_panel_related">Relevant to me</string>
+    <string name="group_panel_all">All</string>
+    <string name="group_panel_search">Search threads, replies or members</string>
+    <string name="group_panel_clear_search">Clear search</string>
+    <string name="group_panel_none_related">No threads relevant to you yet</string>
+    <string name="group_panel_no_results">No matching threads</string>
 </resources>

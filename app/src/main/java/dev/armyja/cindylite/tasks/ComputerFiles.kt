@@ -13,6 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URLDecoder
+import java.util.Base64
 
 internal enum class ComputerFileKind { DIRECTORY, FILE, SYMLINK }
 
@@ -26,16 +27,36 @@ internal data class ComputerFile(
     override fun toString() = "ComputerFile(redacted)"
 }
 
+internal sealed interface ComputerLocation { val path: String }
+
 internal data class ComputerDirectory(
-    val path: String,
+    override val path: String,
     val parent: String?,
     val entries: List<ComputerFile>,
     val truncated: Boolean = false
-) {
+) : ComputerLocation {
     override fun toString() = "ComputerDirectory(redacted)"
 }
 
-internal class ComputerFilesIssue(@StringRes id: Int) : IOException(tr(id))
+internal class ComputerPreview(override val path: String, val file: TaskAttachment) : ComputerLocation
+
+internal class ComputerFilesIssue(@StringRes id: Int, val retryable: Boolean = true) : IOException(tr(id))
+
+private const val TEXT_LIMIT = 256 * 1024
+private const val THUMB_LIMIT = 512 * 1024
+private val markdown = setOf("md", "markdown", "mkd", "mdown")
+private val images = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heif", "heic", "avif")
+private val documents = setOf("txt", "log", "json", "csv", "xml", "yaml", "yml", "toml", "diff", "patch",
+    "js", "jsx", "ts", "tsx", "html", "css", "java", "kt", "kts", "swift", "py", "go", "rs", "c", "cpp", "h", "sh")
+
+private fun fileType(name: String): String? = when (name.substringAfterLast('.', "").lowercase()) {
+    in markdown -> "text/markdown"
+    in images -> "image/webp"
+    in documents -> "text/plain"
+    else -> null
+}
+
+internal fun ComputerFile.canPreview() = kind == ComputerFileKind.FILE && fileType(name) != null
 
 private const val MAX_ENTRIES = 2000
 private const val MAX_PATH = 4096
@@ -97,11 +118,10 @@ private fun literalPath(raw: String): String? {
 
 private fun invalidResult(): Nothing = throw ComputerFilesIssue(R.string.computer_files_invalid_result)
 
-private fun checkedDirectory(requested: String, stat: JSONObject): String {
+private fun checkedPath(requested: String, stat: JSONObject): String {
     when (stat.opt("kind")) {
         "missing" -> throw ComputerFilesIssue(R.string.computer_files_missing)
-        "file" -> throw ComputerFilesIssue(R.string.computer_files_not_folder)
-        "dir" -> Unit
+        "file", "dir" -> Unit
         else -> invalidResult()
     }
     val path = stat.string("resolvedPath")?.let(::literalPath) ?: invalidResult()
@@ -149,7 +169,7 @@ private suspend fun directory(path: String, rows: JSONArray): ComputerDirectory 
     return ComputerDirectory(path, parent, sorted, sorted.size < rows.length())
 }
 
-/** One user's explicit directory request. Check the local path before listDir, because
+/** One user's explicit link click. Check the local path before browsing, because
  * file-browser:remote-op alone can also address a workdir belonging to an SSH session. */
 internal class ComputerFiles(
     private val rpc: TaskRpc,
@@ -160,13 +180,14 @@ internal class ComputerFiles(
         if (!current()) throw ComputerFilesIssue(R.string.computer_files_stale)
     }
 
-    suspend fun list(path: String): ComputerDirectory {
+    suspend fun open(path: String): ComputerLocation {
         val requested = computerPath(path) ?: throw ComputerFilesIssue(R.string.computer_files_invalid_path)
         checkCurrent()
         try {
             val stat = rpc.invoke("fs:stat-path", JSONArray().put(JSONObject().put("path", requested)))
             checkCurrent()
-            val root = checkedDirectory(requested, stat as? JSONObject ?: invalidResult())
+            val root = checkedPath(requested, stat as? JSONObject ?: invalidResult())
+            if (stat.opt("kind") == "file") return preview(root)
             val request = JSONObject().put("op", "listDir").put("workdir", root)
                 .put("relPath", "").put("maxEntries", MAX_ENTRIES)
             val result = rpc.invoke("file-browser:remote-op", JSONArray().put(request))
@@ -195,5 +216,49 @@ internal class ComputerFiles(
             }
             throw ComputerFilesIssue(reason)
         }
+    }
+
+    private suspend fun preview(path: String): ComputerPreview {
+        val separator = if (drive.containsMatchIn(path)) '\\' else '/'
+        val name = path.substringAfterLast(separator)
+        val type = fileType(name) ?: throw ComputerFilesIssue(R.string.computer_files_not_folder, false)
+        val parent = path.substring(0, path.lastIndexOf(separator).coerceAtLeast(if (separator == '\\') 3 else 1))
+        val image = type == "image/webp"
+        suspend fun request(op: String): JSONObject {
+            checkCurrent()
+            val args = JSONObject().put("workdir", parent).put("relPath", name).put("op", op)
+            val result = rpc.invoke("file-browser:remote-op", JSONArray().put(args))
+            checkCurrent()
+            return result as? JSONObject ?: invalidResult()
+        }
+        val stat = request("stat")
+        if (stat.opt("type") != "file" || stat.opt("relPath") != name || !stat.isNull("symlinkTarget")) invalidResult()
+        val size = (stat.opt("size") as? Number)?.toDouble() ?: invalidResult()
+        if (size !in 0.0..9007199254740991.0 || size.toLong().toDouble() != size) invalidResult()
+        if (!image && size > TEXT_LIMIT) throw ComputerFilesIssue(R.string.computer_text_large, false)
+        val response = request(if (image) "thumbnail" else "readFile")
+        if (response.opt("ok") != true) throw ComputerFilesIssue(R.string.computer_preview_failed)
+        val bytes = withContext(Dispatchers.Default) {
+            val data = if (image) response else response.optJSONObject("data") ?: invalidResult()
+            if ((data.opt("size") as? Number)?.toDouble() != size ||
+                !stat.isNull("mtimeMs") && stat.opt("mtimeMs") != data.opt("mtimeMs")) invalidResult()
+            if (image) {
+                val base64 = data.opt("dataBase64") as? String ?: invalidResult()
+                if (data.opt("mimeType") != "image/webp" || base64.length > 4 * ((THUMB_LIMIT + 2) / 3)) invalidResult()
+                val raw = try { Base64.getDecoder().decode(base64) } catch (_: IllegalArgumentException) { invalidResult() }
+                if (raw.size !in 12..THUMB_LIMIT || raw.decodeToString(0, 4) != "RIFF" ||
+                    raw.decodeToString(8, 12) != "WEBP") invalidResult()
+                raw
+            } else {
+                if (data.opt("relPath") != name || data.has("resolvedPath") && data.opt("resolvedPath") != name ||
+                    data.has("contentEncoding") || data.optBoolean("truncated") || data.optBoolean("notUtf8")) invalidResult()
+                val text = data.opt("content") as? String ?: invalidResult()
+                if (text.length > TEXT_LIMIT || text.any { it == '\u0000' || it in '\u202a'..'\u202e' ||
+                        it in '\u2066'..'\u2069' } || !Charsets.UTF_8.newEncoder().canEncode(text)) invalidResult()
+                text.toByteArray().also { if (it.size > TEXT_LIMIT) invalidResult() }
+            }
+        }
+        checkCurrent()
+        return ComputerPreview(path, TaskAttachment(name, type, bytes))
     }
 }

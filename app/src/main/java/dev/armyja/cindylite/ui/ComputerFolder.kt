@@ -35,6 +35,10 @@ import dev.armyja.cindylite.tasks.ComputerDirectory
 import dev.armyja.cindylite.tasks.ComputerFile
 import dev.armyja.cindylite.tasks.ComputerFileKind
 import dev.armyja.cindylite.tasks.ComputerFilesIssue
+import dev.armyja.cindylite.tasks.ComputerLocation
+import dev.armyja.cindylite.tasks.ComputerPreview
+import dev.armyja.cindylite.tasks.Message
+import dev.armyja.cindylite.tasks.canPreview
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.uiLanguageTag
 import java.time.Instant
@@ -43,6 +47,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 // Modal-only history. Never put paths or directory listings in saved instance state.
 private class FolderVisit(val path: String) {
@@ -55,7 +61,7 @@ private class FolderVisit(val path: String) {
 internal fun ComputerFolder(
     deviceName: String,
     initialPath: String,
-    listDirectory: suspend (String) -> ComputerDirectory,
+    openPath: suspend (String) -> ComputerLocation,
     onDismiss: () -> Unit
 ) {
     val history = remember(deviceName, initialPath) { mutableStateListOf(FolderVisit(initialPath)) }
@@ -70,28 +76,31 @@ internal fun ComputerFolder(
             .fillMaxSize(), shape = RoundedCornerShape(22.dp), color = colors.surface) {
             key(visit) {
                 val scroll = remember { LazyListState(visit.index, visit.offset) }
-                var directory by remember { mutableStateOf(visit.cached) }
+                var location by remember { mutableStateOf<ComputerLocation?>(visit.cached) }
                 var error by remember { mutableStateOf<String?>(null) }
+                var canRetry by remember { mutableStateOf(true) }
                 var attempt by remember { mutableIntStateOf(0) }
-                var loading by remember { mutableStateOf(directory == null) }
+                var loading by remember { mutableStateOf(location == null) }
                 LaunchedEffect(attempt) {
-                    if (attempt == 0 && directory != null) return@LaunchedEffect
+                    if (attempt == 0 && location != null) return@LaunchedEffect
                     error = null
                     loading = true
                     try {
-                        val result = listDirectory(visit.path)
+                        val result = openPath(visit.path)
                         currentCoroutineContext().ensureActive()
-                        directory = result
+                        location = result
                     } catch (e: Exception) {
                         currentCoroutineContext().ensureActive()
-                        directory = null
+                        location = null
+                        canRetry = (e as? ComputerFilesIssue)?.retryable != false
                         error = (e as? ComputerFilesIssue)?.message ?: tr(R.string.computer_folder_error)
                     } finally {
                         loading = false
                     }
                 }
 
-                val data = directory
+                val preview = location as? ComputerPreview
+                val data = location as? ComputerDirectory
                 Column {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically) {
@@ -108,13 +117,17 @@ internal fun ComputerFolder(
                         IconButton(onDismiss) { Icon(Icons.Rounded.Close, tr(R.string.wb_close)) }
                     }
                     // Keep the leaf visible first, while allowing inspection of the entire path.
-                    val path = data?.path ?: visit.path
+                    val path = location?.path ?: visit.path
                     val pathScroll = remember(path) { ScrollState(Int.MAX_VALUE) }
                     Text(path, Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 10.dp)
                         .horizontalScroll(pathScroll), style = MaterialTheme.typography.bodySmall,
                         maxLines = 1, softWrap = false, color = colors.onSurfaceVariant)
                     HorizontalDivider(color = colors.outlineVariant)
-                    if (data == null || data.entries.isEmpty() && !data.truncated) {
+                    if (preview != null) {
+                        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            ComputerFileBody(preview) { location = null; attempt++ }
+                        }
+                    } else if (data == null || data.entries.isEmpty() && !data.truncated) {
                         val message = error ?: tr(if (data == null) R.string.computer_folder_loading
                             else R.string.computer_folder_empty)
                         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
@@ -123,7 +136,7 @@ internal fun ComputerFolder(
                                 horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(message, style = MaterialTheme.typography.bodyMedium,
                                     textAlign = TextAlign.Center, color = colors.onSurfaceVariant)
-                                if (error != null) TextButton({ attempt++ }) { Text(tr(R.string.wb_retry)) }
+                                if (error != null && canRetry) TextButton({ attempt++ }) { Text(tr(R.string.wb_retry)) }
                             }
                         }
                     } else {
@@ -140,6 +153,25 @@ internal fun ComputerFolder(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ComputerFileBody(preview: ComputerPreview, retry: () -> Unit) {
+    val file = preview.file
+    if (file.mime == "image/webp") {
+        ComputerThumbnail(file, retry)
+        return
+    }
+    val parts by produceState<List<Part>?>(null, preview) {
+        value = withContext(Dispatchers.Default) {
+            val text = file.bytes.decodeToString().removePrefix("\uFEFF").replace("\r\n", "\n")
+            buildList { splitMessage(Message("preview", "assistant", text, 0), text, maxChars = 1536) }
+        }
+    }
+    parts?.let {
+        if (it.isEmpty()) Text(tr(R.string.computer_preview_empty))
+        else DocumentBody(it, plain = file.mime == "text/plain")
     }
 }
 
@@ -174,8 +206,10 @@ private fun FolderEntry(file: ComputerFile, clock: DateTimeFormatter, enter: (St
             file.mtimeMs?.let { add(clock.format(Instant.ofEpochMilli(it))) }
         }.joinToString("  ·  ")
     }
-    val action = if (folder) Modifier.clickable(role = Role.Button,
-        onClickLabel = tr(R.string.computer_folder_open)) { enter(file.path) } else Modifier
+    val action = if (folder || file.canPreview()) Modifier.clickable(role = Role.Button,
+        onClickLabel = tr(if (folder) R.string.computer_folder_open else R.string.computer_preview_open)) {
+            enter(file.path)
+        } else Modifier
     Row(Modifier.fillMaxWidth().then(action).heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(when {

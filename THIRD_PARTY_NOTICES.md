@@ -18,14 +18,14 @@ Cindy Lite 参考 [Cindy](https://github.com/makecindy/cindy) 的公开协议实
 
 OkHttp 随包分发的 `publicsuffixes.gz` 来源于 [Public Suffix List](https://publicsuffix.org/list/public_suffix_list.dat)，采用 [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/)。原始声明保留在 APK 的 `okhttp3/internal/publicsuffix/NOTICE`。
 
-## 供应商标识
+## 品牌标识
 
-模型选择和用量界面的品牌标识来自 [Lobe Icons](https://github.com/lobehub/lobe-icons/tree/979a584b5e04a0354532c3ec296092ce57d9a9c9)，采用 [MIT 许可](https://github.com/lobehub/lobe-icons/blob/979a584b5e04a0354532c3ec296092ce57d9a9c9/LICENSE)。
+模型选择、用量和「关于」界面的品牌标识来自 [Lobe Icons](https://github.com/lobehub/lobe-icons/tree/979a584b5e04a0354532c3ec296092ce57d9a9c9)，采用 [MIT 许可](https://github.com/lobehub/lobe-icons/blob/979a584b5e04a0354532c3ec296092ce57d9a9c9/LICENSE)。
 
 - `res/drawable/provider_*.xml` 由 [@lobehub/icons-static-svg 1.107.0](https://www.npmjs.com/package/@lobehub/icons-static-svg/v/1.107.0) 的 SVG 转换为 Android 矢量资源，原文件名见各 XML 文件开头。根据浅色和深色背景调整单色标识的颜色，渐变坐标适配 Android 视口。
 - `provider_antigravity.png` 使用同一版本仓库中的 [Antigravity 彩色 PNG](https://github.com/lobehub/lobe-icons/blob/979a584b5e04a0354532c3ec296092ce57d9a9c9/packages/static-png/light/antigravity-color.png)，保留原图的渐变和蒙版效果。
 
-品牌名称和商标归各自权利人所有。标识仅用于辨识供应商，不代表任何品牌对 Cindy Lite 的认可或授权。
+品牌名称和商标归各自权利人所有。标识用于辨识供应商和指向本项目的 GitHub 仓库，不代表任何品牌对 Cindy Lite 的认可或授权。
 
 ```text
 MIT License

@@ -1,5 +1,6 @@
 package dev.armyja.cindylite.ui
 
+import dev.armyja.cindylite.auth.accountAvatarUrl
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -33,11 +34,74 @@ class BuddyAvatarTest {
             decode = { it.decodeToString().takeIf { text -> text.startsWith("tiny-") }?.removePrefix("tiny-") },
             previous = prior, clock = { now }, dispatcher = StandardTestDispatcher(testScheduler))
 
+    @Test fun timeoutPhaseIsPerRequestAndContainsNoProfileOrAddress() = runTest {
+        val timer = PhotoTiming { now * 1_000_000L }
+        val call = okhttp3.OkHttpClient().newCall(okhttp3.Request.Builder().url(url).build())
+        val cache = cache(temp.newFolder()) {
+            timer.dnsStart(call, url.host)
+            timer.connectStart(call, java.net.InetSocketAddress.createUnresolved(url.host, 443), java.net.Proxy.NO_PROXY)
+            now += 9876
+            throw timer.failure(java.net.SocketTimeoutException("sensitive ${url.encodedPath}"))
+        }
+        assertNull(cache.request(url, recover = true).await())
+        assertEquals("timeout phase=connect elapsed_ms=9876", cache.status(url))
+        now += 30_000
+        assertEquals("idle", cache.status(url))
+        cache.cancel()
+    }
+
     @Test fun onlyPublicGlobalImageObjectsPass() {
         listOf("hotfix", "oss").forEach { host ->
             val input = "https://$host.cindy.app$path"
             assertEquals(input, buddyAvatarUrl(input)?.toString())
         }
+    }
+
+    @Test fun accountOnlyAllowsUnsignedCindyAndGoogleProfilePictures() {
+        val google = "https://lh3.googleusercontent.com/a/account=s96-c"
+        assertEquals(url, accountAvatarUrl(url.toString()))
+        for (picture in listOf(google,
+            "https://lh4.googleusercontent.com/a-/ALV-UjExample_1=s128-c-k-c0x00ffffff-no-rj",
+            "https://lh6.googleusercontent.com/ogw/AKPQZExample=s96-c",
+            "https://lh5.googleusercontent.com/a/Example=w96-h96-c")) {
+            assertEquals(picture, accountAvatarUrl(picture)?.toString())
+            assertNull(buddyAvatarUrl(picture))
+        }
+        listOf(null, "", "$google?signature=bad", "$google#fragment", "$url?token=bad",
+            google.replace("https:", "http:"), google.replace("lh3.", "proxy."),
+            google.replace("lh3.", "user@lh3."), google.replace(".com/", ".com.invalid/"),
+            google.replace("/a/", "/account/"), google.replace("/a/", "/a/../a/"),
+            google.replace("/a/", "/a/a%2f"), google.replace(".com/", ".com:9090/"),
+            google.replace("=s96-c", "=s96-c=extra"), google.replace("/a/", "/a/a%2fb")
+        ).forEach { assertNull(accountAvatarUrl(it)) }
+    }
+
+    @Test fun accountThumbnailsAreIsolatedEvenWhenTheUrlIsSharedAfterRestart() = runTest {
+        val dir = temp.newFolder()
+        val photo = "https://lh3.googleusercontent.com/a-/example=s128-c".toHttpUrl()
+        var requests = 0
+        fun create(owner: String) = ThumbnailCache(
+            files = { AvatarFiles(dir, owner = owner) }, validate = ::accountAvatarUrl,
+            fetch = { requests++; "photo-$requests" }, encode = { it.toByteArray() },
+            decode = { it.decodeToString() }, clock = { now }, dispatcher = StandardTestDispatcher(testScheduler)
+        )
+        val first = create("one")
+        assertEquals("photo-1", first.request(photo).await())
+        first.cancel()
+        val restored = create("one")
+        assertEquals("photo-1", restored.request(photo).await())
+        assertEquals(1, requests)
+        restored.cancel()
+        val other = create("two")
+        assertEquals("photo-2", other.request(photo).await())
+        assertEquals(2, requests)
+        assertNull(other.request("$photo?signature=bad".toHttpUrl()).await())
+        assertEquals(2, requests)
+        assertEquals(2, dir.listFiles()!!.size)
+        assertTrue(dir.listFiles()!!.all { it.name.matches(Regex("""[A-Za-z0-9_-]{43}\.png""")) })
+        other.cancel()
+        other.purge()
+        assertFalse(dir.exists())
     }
 
     @Test fun rejectsOtherLocationsCredentialsAndPathTricks() {
@@ -101,6 +165,42 @@ class BuddyAvatarTest {
         assertEquals(1, calls)
         assertEquals("tiny-after", file.readText())
         second.cancel()
+    }
+
+    @Test fun accountPhotoRecoveryIsSharedAndThrottled() = runTest {
+        var tries = 0
+        val cache = cache(temp.newFolder()) { if (++tries == 3) "photo" else null }
+        assertNull(cache.request(url, recover = true).await())
+        now += 1000
+        assertNull(cache.request(url, recover = true).await())
+        assertEquals(1, tries)
+        now += 600
+        val next = cache.request(url, recover = true)
+        assertSame(next, cache.request(url, recover = true))
+        assertNull(next.await())
+        now += 2000
+        assertEquals("photo", cache.request(url, recover = true).await())
+        assertEquals(url to "photo", cache.profile.value)
+        cache.cancel()
+        assertNull(cache.profile.value)
+    }
+
+    @Test fun accountPhotoDiagnosticReflectsOnlyCurrentRequestWithoutRetainingNetworkDetails() = runTest {
+        var tries = 0
+        val cache = cache(temp.newFolder()) {
+            if (++tries == 1) throw java.net.UnknownHostException("not for diagnostics")
+            "photo"
+        }
+        assertEquals("idle", cache.status(url))
+        val first = cache.request(url, recover = true)
+        assertEquals("pending", cache.status(url))
+        assertNull(first.await())
+        assertEquals("dns", cache.status(url))
+        now += 2000
+        assertEquals("photo", cache.request(url, recover = true).await())
+        assertEquals("decoded", cache.status(url))
+        cache.cancel()
+        assertEquals("idle", cache.status(url))
     }
 
     @Test fun corruptFilesRefreshAndFailuresBackOffBriefly() = runTest {

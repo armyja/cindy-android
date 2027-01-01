@@ -25,7 +25,9 @@ class ChatPollingTest : LocalizedTest() {
     private val target = ConversationTarget(group = ChatGroup(room, "Group", 0, false, "", false))
     private val limits = ConcurrentLinkedQueue<Int>()
     private val routes = ConcurrentLinkedQueue<String>()
+    private val threadRequests = ConcurrentLinkedQueue<String>()
     @Volatile private var count = 100
+    @Volatile private var threadReply = "T0"
     @Volatile private var hidden = false
     @Volatile private var cleared = false
     @Volatile private var gate: CompletableDeferred<Unit>? = null
@@ -40,6 +42,21 @@ class ChatPollingTest : LocalizedTest() {
         routes.add(request.url.encodedPath)
         val reply = when (request.url.encodedPath) {
             "/v1/me" -> JSONObject().put("actor", JSONObject().put("id", id(200)).put("kind", "human"))
+                .put("capabilities", JSONObject().put("groupThreadIndex", 1))
+            "/v1/conversations/$room/threads" -> {
+                threadRequests.add(request.url.encodedQuery.orEmpty())
+                val root = line(500).apply {
+                    put("conversationId", room).put("revision", 1)
+                    put("content", JSONArray().put(JSONObject().put("type", "text").put("text", "Topic")))
+                }
+                val latest = line(501).apply {
+                    put("conversationId", room).put("revision", 1).put("threadRootId", id(500))
+                    put("content", JSONArray().put(JSONObject().put("type", "text").put("text", threadReply)))
+                }
+                JSONObject().put("threads", JSONArray().put(JSONObject()
+                    .put("root", root).put("latestReply", latest).put("replyCount", 1)
+                    .put("lastReplyAt", "2026-01-01T00:00:00Z"))).put("hasMore", false)
+            }
             "/v1/conversations/$room/messages" -> if (request.method == "POST") line(++count) else {
                 val limit = request.url.queryParameter("limit")!!.toInt()
                 limits.add(limit)
@@ -64,7 +81,8 @@ class ChatPollingTest : LocalizedTest() {
     private suspend fun TestScope.settle(state: Conversations, advance: Long = 0) {
         if (advance > 0) testScheduler.advanceTimeBy(advance)
         testScheduler.runCurrent()
-        while (state.historyBusy || state.sending || state.rosterLoading) yield()
+        while (state.historyBusy || state.sending || state.rosterLoading ||
+            state.threadsLoading || state.threadsRefreshing) yield()
         assertNull(state.error)
     }
 
@@ -93,6 +111,46 @@ class ChatPollingTest : LocalizedTest() {
         assertEquals("M116", state.messages.last().text)
         assertEquals(listOf(8, 100), limits.toList().takeLast(2))
         state.clear()
+    }
+
+    @Test fun groupTopicsFollowExistingPollOnlyWhileOpenAndRefreshOnChangesAndResume() = runTest {
+        val state = Conversations(backgroundScope, api)
+        try {
+            state.open(target)
+            settle(state)
+            settle(state, 6000)
+            assertEquals(0, threadRequests.size)
+
+            state.loadThreads()
+            settle(state)
+            assertEquals(1, threadRequests.size)
+            assertEquals("T0", state.threads.single().latestReply?.text)
+
+            count = 117
+            threadReply = "T1"
+            settle(state, 6000)
+            assertEquals(2, threadRequests.size)
+            assertEquals("T1", state.threads.single().latestReply?.text)
+
+            val same = state.threads
+            settle(state, 6000)
+            assertEquals(3, threadRequests.size)
+            assertSame(same, state.threads)
+
+            state.foreground(false)
+            settle(state, 120000)
+            assertEquals(3, threadRequests.size)
+            state.foreground(true)
+            settle(state)
+            assertEquals(4, threadRequests.size)
+
+            state.dismissThreads(room)
+            settle(state, 6000)
+            settle(state, 6000)
+            assertEquals(4, threadRequests.size)
+        } finally {
+            state.clear()
+        }
     }
 
     @Test fun aBuddyClearIsHonoredBeforeSamplingAndSurvivesReopening() = runTest {

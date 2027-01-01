@@ -32,7 +32,9 @@ data class Task(
     val estimatedStart: Boolean = false,
     val contextTokens: Long? = null,
     val contextWindow: Long? = null,
-    val archived: Boolean = false
+    val archived: Boolean = false,
+    val orcaRole: String? = null,
+    val workerRunning: Boolean = false
 ) {
     val contextPercent: Int? get() {
         val used = contextTokens?.takeIf { it >= 0 } ?: return null
@@ -43,6 +45,22 @@ data class Task(
     // Newer activity reopens a previously handled task on all devices.
     val manuallyCompleted: Boolean
         get() = inboxHandledAt != null && (activityAt == null || inboxHandledAt >= activityAt)
+}
+
+/** The desktop can patch either field independently, and a JSON null explicitly clears it. */
+data class TaskContextPatch(
+    val contextTokens: Long? = null,
+    val contextWindow: Long? = null,
+    val hasTokens: Boolean = contextTokens != null,
+    val hasWindow: Boolean = contextWindow != null
+)
+
+internal fun Task.withContextPatch(change: TaskChange): Task {
+    val patch = change.context?.takeIf { change.sessionId == id } ?: return this
+    val used = if (patch.hasTokens) patch.contextTokens else contextTokens
+    val capacity = if (patch.hasWindow) patch.contextWindow else contextWindow
+    if (used == contextTokens && capacity == contextWindow) return this
+    return copy(contextTokens = used, contextWindow = capacity)
 }
 
 data class Message(
@@ -56,7 +74,11 @@ data class Message(
     val imageIds: List<String> = emptyList(),
     val canFork: Boolean = false,
     val canEdit: Boolean = false,
-    val mediaLabels: Map<String, String> = emptyMap()
+    val mediaLabels: Map<String, String> = emptyMap(),
+    // Peer blobs and cloud chat media IDs belong to different transports.
+    val taskImages: List<String> = emptyList(),
+    val deliveredFiles: List<DeliveredFile> = emptyList(),
+    val orcaSenderSessionId: String? = null
 )
 
 // JSONObject.optString may return the literal string "null" for a JSON null on Android.
@@ -65,6 +87,11 @@ internal fun JSONObject.string(key: String): String? =
 
 internal fun JSONObject.avatarValue(): String? = optJSONObject("avatar")?.string("value")
     ?.takeIf { it.length <= 768 * 1024 }?.trim()
+
+internal fun JSONObject.contextNumber(key: String): Long? =
+    (opt(key) as? Number)?.toDouble()?.takeIf {
+        it >= 0 && it <= 9_007_199_254_740_991.0 && it % 1.0 == 0.0
+    }?.toLong()
 
 internal fun JSONObject.millis(key: String): Long? {
     return when (val value = opt(key)) {
@@ -118,8 +145,9 @@ internal fun JSONObject.task(): Task {
         activityAt = millis("lastActivityAt") ?: millis("userSendAt"),
         clearedAt = cleared,
         startedAt = started?.takeIf { unfinished && !interrupted && it > 0 },
-        contextTokens = (opt("contextTokens") as? Number)?.toLong(),
-        contextWindow = (opt("contextWindow") as? Number)?.toLong()
+        contextTokens = contextNumber("contextTokens"),
+        contextWindow = contextNumber("contextWindow"),
+        orcaRole = string("orcaRole")
     )
 }
 
@@ -134,7 +162,9 @@ internal fun JSONObject.message(): Message? {
     val meta = optJSONObject("agentMeta")
     if (meta?.string("parentUuid") != null) return null
     val tool = if (role == "tool_use") toolCall() else null
-    val body = when (role) {
+    val images = if (role == "assistant") assistantImages(content) else emptyList()
+    val orca = if (role == "user") orcaMessage(meta, extractText(content)) else null
+    val body = (if (orca != null) orca.body else when (role) {
         "user", "assistant" -> extractText(content)
         "tool_use" -> tool?.let { tr(R.string.lite_tool_prefix, it.name.take(80)) }
         "error" -> extractText(content) ?: tr(R.string.lite_execution_failed)
@@ -144,18 +174,23 @@ internal fun JSONObject.message(): Message? {
                 ?.objects()?.mapNotNull { it.string("question") }?.joinToString("\n")
         }
         else -> null
-    }?.takeIf { it.isNotBlank() } ?: return null
-    val displayRole = if (role == "user" || role == "assistant" || role == "error") role else "system"
+    })?.takeIf { it.isNotBlank() } ?: if (images.isNotEmpty()) "" else return null
+    val displayRole = when {
+        orca != null -> orca.role
+        role == "user" || role == "assistant" || role == "error" -> role
+        else -> "system"
+    }
     val client = string("clientId").orEmpty()
-    val own = role == "user" && client.isNotBlank() && !id.startsWith("pending/") &&
+    val own = orca == null && role == "user" && client.isNotBlank() && !id.startsWith("pending/") &&
         !client.startsWith("question-reply:") && !client.startsWith("remote-exec-bg:") &&
         !client.startsWith("plugin-task:") && !client.startsWith("input-handoff-result:") &&
         !client.startsWith("bot-authorization-resume:") &&
         !body.startsWith("[UI_ACTION_TRIGGER]") && !optBoolean("isStreaming") && isNull("rewindAt") &&
         (content is String || fields?.string("text") == body) &&
         (isNull("agentMeta") || meta != null && meta.isOwnerInput())
-    return Message(id, displayRole, body, millis("createdAt") ?: 0, client, tool = tool,
-        canFork = own, canEdit = own && (fields == null || fields.isPlainInput()))
+    return Message(id, displayRole, body, millis("createdAt") ?: 0, client, author = orca?.author, tool = tool,
+        taskImages = images, canFork = own, canEdit = own && (fields == null || fields.isPlainInput()),
+        orcaSenderSessionId = orca?.senderSessionId)
 }
 
 // A user row may also be automation, a forwarded instruction or another member.

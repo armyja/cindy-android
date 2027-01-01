@@ -81,7 +81,7 @@ class ChatApiTest : LocalizedTest() {
             .put(JSONObject().put("root", row(17)).put("latestReply", other))
         replies.add(200 to actor.put("capabilities", JSONObject().put("groupThreadIndex", 1)))
         replies.add(200 to JSONObject().put("threads", threads).put("hasMore", true).put("nextBefore", cursor))
-        val page = api.threads(room)
+        val page = api.threads(room, scope = ChatThreadScope.ALL)
         assertEquals("/v1/conversations/$room/threads", requests.last().url.encodedPath)
         assertEquals("all", requests.last().url.queryParameter("scope"))
         assertEquals(cursor, page.before)
@@ -91,7 +91,7 @@ class ChatApiTest : LocalizedTest() {
         assertTrue(page.threads.first().root.locked)
         assertEquals("进展", page.threads.first().root.title)
         replies.add(200 to JSONObject().put("threads", JSONArray()).put("hasMore", true).put("nextBefore", cursor))
-        assertTrue(runCatching { api.threads(room, cursor) }.isFailure)
+        assertTrue(runCatching { api.threads(room, cursor, ChatThreadScope.ALL) }.isFailure)
         assertEquals(cursor, requests.last().url.queryParameter("before"))
         replies.add(200 to root)
         assertEquals(id(20), api.threadRoot(room, id(20)).id)
@@ -211,6 +211,83 @@ class ChatApiTest : LocalizedTest() {
         assertTrue(requests.all { it.method == "GET" })
     }
 
+    private fun enabled() = actor.put("capabilities", JSONObject().put("groupMessageDelete", 1))
+
+    @Test fun deletionChecksTheLiveActorAndOriginalBeforeOneHumanOnlyRequest() = runBlocking {
+        val original = row(24).put("threadRootId", id(20)).put("revision", 3)
+        replies.add(200 to enabled())
+        replies.add(200 to JSONArray().put(original).put(row(23, id(22)).put("threadRootId", id(20))))
+        val history = api.history(room, threadRootId = id(20))
+        assertFalse(history.messages.first().canDelete)
+        val own = history.messages.last()
+        assertTrue(own.canDelete)
+        replies.add(200 to enabled())
+        replies.add(200 to original)
+        replies.add(200 to JSONObject().put("deleted", true))
+        api.deleteMessage(room, own, "test-delete-24")
+        assertEquals(listOf("GET", "GET", "GET", "GET", "DELETE"), requests.map { it.method })
+        assertEquals("/v1/me", requests.elementAt(2).url.encodedPath)
+        val write = requests.last()
+        assertEquals("/v1/conversations/$room/messages/" + own.id, write.url.encodedPath)
+        assertEquals(write.url, requests.elementAt(3).url)
+        assertNull(write.header("X-Chat-Actor"))
+        assertTrue(write.body!!.isOneShot())
+        assertEquals(1, write.json().length())
+        assertEquals("test-delete-24", write.json().getString("operationId"))
+    }
+
+    @Test fun deletionRejectsUnsupportedMaskedStaleOrForeignMessages() = runBlocking {
+        val line = checkNotNull(row(1).chatLine(self, room, supportsDelete = true))
+        assertFalse(checkNotNull(row(1).chatLine(self, room)).canDelete)
+        for (invalid in listOf(row(1, id(4)), row(1).put("maskAttribution", JSONObject()),
+            row(1).put("actingFor", id(7)), row(1).put("canDelete", false),
+            row(1).put("origin", "system"), row(1).put("author", JSONObject().put("kind", "bot")))) {
+            assertNotEquals(true, invalid.chatLine(self, room, supportsDelete = true)?.canDelete)
+        }
+        assertTrue(runCatching { api.deleteMessage(room, line.copy(canDelete = false)) }.isFailure)
+        assertTrue(runCatching { api.deleteMessage(id(9), line) }.isFailure)
+        assertTrue(runCatching { api.deleteMessage(room, line, "../invalid") }.isFailure)
+        assertTrue(requests.isEmpty())
+        replies.add(200 to actor.put("capabilities", JSONObject().put("groupMessageDelete", "1")))
+        assertTrue(runCatching { api.deleteMessage(room, line) }.isFailure)
+        assertEquals(1, requests.size)
+        for (changed in listOf(row(1, id(50)), row(1).put("revision", 2), row(1).put("deleted", true),
+            row(1).put("threadRootId", id(33)), row(1).put("conversationId", id(9)), row(2),
+            row(1).put("content", row(9).getJSONArray("content")), row(1).put("replyCount", 3))) {
+            replies.add(200 to enabled())
+            replies.add(200 to changed)
+            assertTrue(runCatching { api.deleteMessage(room, line) }.isFailure)
+        }
+        changeOwner = true
+        replies.add(200 to enabled())
+        val failure = runCatching { api.deleteMessage(room, line) }.exceptionOrNull() as ChatError
+        assertEquals("OWNER_CHANGED", failure.code)
+        assertTrue(requests.all { it.method == "GET" })
+    }
+
+    @Test fun deletionDoesNotAcceptAmbiguousReceiptsOrReplayOnAuthOrServerFailures() = runBlocking {
+        val line = checkNotNull(row(1).chatLine(self, room, supportsDelete = true))
+        fun receipt() = JSONObject().put("deleted", true)
+        val cases = listOf(
+            200 to JSONObject().put("deleted", "true"), 200 to JSONObject().put("ok", true),
+            200 to receipt().put("ok", false), 200 to receipt().put("error", JSONObject()),
+            200 to receipt().put("success", false), 200 to (receipt().toString() + "{}"),
+            200 to receipt().put("messageId", id(92)), 200 to receipt().put("threadRootId", id(2)),
+            200 to receipt().put("roomId", id(801)), 200 to receipt().put("operationId", "different"),
+            202 to receipt(), 204 to JSONObject(), 503 to JSONObject(),
+            401 to JSONObject().put("code", "TOKEN_EXPIRED"), 403 to JSONObject().put("code", "MESSAGE_DELETE_FORBIDDEN")
+        )
+        for ((status, result) in cases) {
+            replies.add(200 to enabled())
+            replies.add(200 to row(1))
+            replies.add(status to result)
+            val failure = runCatching { api.deleteMessage(room, line) }.exceptionOrNull() as ChatError
+            if (status !in listOf(401, 403)) assertEquals("MESSAGE_DELETE_UNCONFIRMED", failure.code)
+        }
+        assertEquals(cases.size, requests.count { it.method == "DELETE" })
+        assertEquals(cases.size * 3, requests.size)
+    }
+
     @Test fun groupListExcludesHiddenInvitedAndDirectRoomsAcrossPages() = runBlocking {
         replies.add(200 to actor.put("capabilities", JSONObject().put("conversationListStateVersion", 1)))
         replies.add(200 to JSONArray().put(JSONObject().put("conversationId", id(1)).put("hidden", true)))
@@ -301,6 +378,45 @@ class ChatApiTest : LocalizedTest() {
         assertThrows(ChatError::class.java) {
             row(4).put("content", JSONArray().put(otherRoom)).chatLine(self, room)
         }
+    }
+
+    @Test fun compactReceiptUsesOnlyTheSentPayloadAndGrantsNoEditingRights() = runBlocking {
+        replies.add(200 to actor.put("capabilities", JSONObject().put("groupMessageDelete", 1)))
+        val ack = JSONObject().put("id", id(8)).put("seq", "9223372036854775909")
+            .put("operationId", "test-message-8").put("createdAt", "2026-04-14T06:00:00Z")
+        replies.add(201 to ack)
+        val line = api.send(room, "First", "test-message-8", title = " Topic ")
+        assertTrue(line.mine)
+        assertEquals("9223372036854775909", line.seq)
+        assertEquals("Topic\nFirst", line.text)
+        assertEquals(self, line.authorId)
+        assertFalse(line.editable)
+        assertFalse(line.canDelete)
+        assertEquals(listOf("GET", "POST"), requests.map { it.method })
+    }
+
+    @Test fun idAloneResolvesOneMessageWithoutReposting() = runBlocking {
+        replies.add(200 to actor)
+        replies.add(201 to JSONObject().put("id", id(8)))
+        replies.add(200 to row(8))
+        assertEquals("消息8", api.send(room, "消息8").text)
+        assertEquals(listOf("GET", "POST", "GET"), requests.map { it.method })
+        assertEquals("/v1/conversations/$room/messages/" + id(8), requests.last().url.encodedPath)
+    }
+
+    @Test fun invalidSendAcknowledgementsNeverBorrowIdentityOrCauseAReplay() = runBlocking {
+        replies.add(200 to actor)
+        val variants = listOf("id" to "../other", "authorId" to id(9), "threadRootId" to id(7),
+            "seq" to "-1", "conversationId" to id(500), "operationId" to "other-message-8",
+            "content" to JSONObject(), "author" to JSONObject().put("kind", "bot"),
+            "deleted" to true, "ok" to false, "error" to JSONObject())
+        for ((key, value) in variants) {
+            replies.add(201 to JSONObject().put("id", id(8)).put("seq", "5").put(key, value))
+            val failure = runCatching { api.send(room, "消息8") }.exceptionOrNull() as ChatError
+            assertEquals(key, "MESSAGE_UNCONFIRMED", failure.code)
+        }
+        assertEquals(variants.size, requests.count { it.method == "POST" })
+        assertEquals(1, requests.count { it.method == "GET" })
     }
 
     @Test fun textSendKeepsOperationIdentityOnExplicitTokenRefresh() = runBlocking {

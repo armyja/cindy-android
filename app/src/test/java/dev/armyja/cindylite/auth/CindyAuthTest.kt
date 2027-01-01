@@ -42,7 +42,8 @@ class CindyAuthTest : LocalizedTest() {
     }
 
     // Every HTTP call terminates in this interceptor. The tests need no network or credentials.
-    private fun fakeAuth(response: (String, JSONObject, String?) -> Pair<Int, String>): CindyAuth {
+    private fun fakeAuth(storage: SessionVault = vault,
+                         response: (String, JSONObject, String?) -> Pair<Int, String>): CindyAuth {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             assertEquals("https", request.url.scheme)
@@ -54,7 +55,7 @@ class CindyAuthTest : LocalizedTest() {
             Response.Builder().protocol(Protocol.HTTP_1_1).request(request)
                 .message("test").code(status).body(json.toResponseBody()).build()
         }.build()
-        return CindyAuth(vault, client, "Test Android")
+        return CindyAuth(storage, client, "Test Android")
     }
 
     private fun browserCallback(redirect: HttpUrl, query: String, host: String = "127.0.0.1"): String {
@@ -242,6 +243,46 @@ class CindyAuthTest : LocalizedTest() {
         assertEquals(List(8) { "access" }, results)
         assertEquals("next", vault.refresh)
         assertEquals(1, calls)
+    }
+
+    @Test fun restoredMembershipPublishesOnlyItsOwnValidatedPortrait() = runBlocking {
+        val accounts = AccountVault(vault)
+        accounts.save("user1", "One", "refresh-one")
+        val profile = JSONObject(pair)
+        val member = profile.getJSONObject("membership")
+        val picture = "https://oss.cindy.app/cindy/public/avatar/user1/profile.png"
+        member.put("avatarUrl", picture).put("orgName", "Team")
+        val auth = fakeAuth(accounts) { _, _, _ -> 200 to profile.toString() }
+        assertNull(auth.portrait.value)
+        auth.accessToken()
+        val original = auth.portrait.value!!
+        assertEquals("user1", original.owner)
+        assertEquals("用户", original.name)
+        assertEquals(picture, original.url.toString())
+        assertFalse(original.toString().contains("user1"))
+        assertFalse(vault.read()!!.contains("profile.png"))
+        member.remove("avatarUrl")
+        auth.accessToken(forceRefresh = true)
+        assertEquals(original, auth.portrait.value)
+        member.put("avatarUrl", JSONObject.NULL)
+        auth.accessToken(forceRefresh = true)
+        assertEquals(original, auth.portrait.value)
+        member.put("avatarUrl", "https://lh3.googleusercontent.com/a/default-user=s96-c")
+        auth.accessToken(forceRefresh = true)
+        assertEquals("lh3.googleusercontent.com", auth.portrait.value?.url?.host)
+        assertFalse(vault.read()!!.contains("googleusercontent"))
+        auth.pauseAccount()
+        assertNull(auth.portrait.value)
+        member.put("id", "user2").put("avatarUrl", JSONObject.NULL)
+        auth.loginEmail("demo@example.com", "001122")
+        assertEquals("user2", auth.portrait.value?.owner)
+        assertNull(auth.portrait.value?.url)
+        member.put("avatarUrl", "$picture?signature=invalid")
+        auth.accessToken(forceRefresh = true)
+        assertNull(auth.portrait.value?.url)
+        assertFalse(vault.read()!!.contains("signature"))
+        auth.logout()
+        assertNull(auth.portrait.value)
     }
 
     @Test fun serverFailureRetainsSessionButExplicitRevocationClearsIt() = runBlocking {

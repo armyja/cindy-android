@@ -37,6 +37,10 @@ class AgentAccount internal constructor(
     val phones: List<Computer> = directory.phones
     private val instance = agentBase64(ByteArray(16).also(SecureRandom()::nextBytes))
     val expiresAt: Long get() = local.expiresAt
+    internal val relayIdentity = RelayIdentity(local.subject, local.networkId, local.deviceId,
+        local.root, local.signingKey, local.transportKey)
+
+    internal fun requireCurrent() = guard()
 
     /** A proof may be used once. Generate a fresh request for every reconnect. */
     fun upgrade(): Request {

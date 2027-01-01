@@ -1,0 +1,18 @@
+<resources>
+    <string name="task_info_title">任务信息</string>
+    <string name="task_info_back">返回菜单</string>
+    <string name="task_info_open">查看任务信息</string>
+    <string name="task_info_model">模型</string>
+    <string name="task_info_provider">供应商</string>
+    <string name="task_info_effort">思考强度</string>
+    <string name="task_info_usage">用量</string>
+    <string name="task_info_context">上下文</string>
+    <string name="task_info_context_tokens">Tokens %1$,d / %2$,d</string>
+    <string name="task_info_account_limits">账号限额</string>
+    <string name="task_info_limit">限额</string>
+    <string name="task_info_reset">重置</string>
+    <string name="task_info_device">设备</string>
+    <string name="task_info_working_dir">工作目录</string>
+    <string name="task_info_copy_path">复制工作目录</string>
+    <string name="task_info_unavailable">—</string>
+</resources>

@@ -58,7 +58,7 @@ internal fun LiteModalBottomSheet(
     val density = LocalDensity.current
     ModalBottomSheet(onDismissRequest = onDismissRequest, sheetState = sheetState,
         containerColor = containerColor, dragHandle = dragHandle) {
-        CompositionLocalProvider(LocalDensity provides density) { content() }
+        CompositionLocalProvider(LocalDensity provides density, LocalAccountButton provides null) { content() }
     }
 }
 
@@ -74,6 +74,6 @@ internal fun LiteDropdownMenu(
     val density = LocalDensity.current
     DropdownMenu(expanded = expanded, onDismissRequest = onDismissRequest, modifier = modifier,
         shape = shape, containerColor = containerColor) {
-        CompositionLocalProvider(LocalDensity provides density) { content() }
+        CompositionLocalProvider(LocalDensity provides density, LocalAccountButton provides null) { content() }
     }
 }

@@ -1,12 +1,16 @@
 <resources>
-    <string name="computer_files_invalid_path">This link does not contain a valid local folder path.</string>
-    <string name="computer_files_invalid_result">The computer returned incomplete folder details.</string>
-    <string name="computer_files_stale">The task or device changed. Open the folder again.</string>
-    <string name="computer_files_not_folder">This link points to a file. File previews are not available yet.</string>
-    <string name="computer_files_missing">The computer could not find this folder.</string>
-    <string name="computer_files_large">This folder is too large to list. View it on the computer.</string>
-    <string name="computer_files_denied">You do not have permission to view this folder.</string>
-    <string name="computer_files_unsupported">This computer does not support remote folder browsing.</string>
+    <string name="computer_files_invalid_path">Invalid computer path.</string>
+    <string name="computer_files_invalid_result">The computer returned incomplete file details.</string>
+    <string name="computer_files_stale">The task or device changed. Open the link again.</string>
+    <string name="computer_files_not_folder">No preview for this format. To save a file, tap its file card in the conversation.</string>
+    <string name="computer_files_missing">The computer could not find the file or folder.</string>
+    <string name="computer_files_large">Too large to preview. View it on the computer.</string>
+    <string name="computer_files_denied">You do not have permission to view this item.</string>
+    <string name="computer_files_unsupported">This computer does not support remote browsing.</string>
     <string name="computer_files_offline">The computer disconnected or timed out. Try again later.</string>
-    <string name="computer_files_failed">Could not list the folder. Check the path and access permissions on the computer.</string>
+    <string name="computer_files_failed">Check the path and access permissions on the computer.</string>
+    <string name="computer_text_large">Text previews support files up to 256 KiB.</string>
+    <string name="computer_preview_failed">Could not preview this file.</string>
+    <string name="computer_preview_open">Preview file</string>
+    <string name="computer_preview_empty">Empty file</string>
 </resources>

@@ -15,7 +15,8 @@ data class ToolCall(
     val name: String,
     val input: String?,
     val inputPartial: Boolean = false,
-    val result: ToolResult? = null
+    val result: ToolResult? = null,
+    val mcpToolName: String? = null
 ) {
     override fun toString() = "ToolCall(redacted)"
 }
@@ -40,11 +41,13 @@ internal fun JSONObject.toolCall(preview: Boolean = true): ToolCall? {
     val fields = optJSONObject("content") ?: return null
     val input = fields.opt("input").body()
     val limit = if (preview) 4096 else 512 * 1024
+    val mcpToolName = fields.string("mcpToolName")
     return ToolCall(
-        string("id") ?: return null, useId(), fields.string("toolName") ?: return null,
+        string("id") ?: return null, useId(), fields.string("toolName") ?: mcpToolName ?: return null,
         input?.take(limit), truncated() || fields.optBoolean("mobilePayloadProjected") ||
             optJSONObject("mobileToolInputProjection")?.optBoolean("projected") == true ||
-            (input?.length ?: 0) > limit
+            (input?.length ?: 0) > limit,
+        mcpToolName = mcpToolName
     )
 }
 
@@ -67,12 +70,13 @@ private fun JSONObject.toolResult(preview: Boolean = true): ToolResult? {
 internal fun visibleMessages(rows: List<JSONObject>): List<Message> {
     val owner = mutableMapOf<String, Int>()
     val results = mutableMapOf<Int, JSONObject>()
+    val ambiguous = hashSetOf<String>()
     for ((index, row) in rows.withIndex()) {
         if (!row.topLevel()) continue
         val id = row.useId() ?: continue
         when (row.string("role")) {
-            "tool_use" -> owner[id] = index
-            "tool_result" -> owner[id]?.let { results[it] = row }
+            "tool_use" -> if (owner.put(id, index) != null) ambiguous.add(id)
+            "tool_result" -> owner[id]?.let { if (results.put(it, row) != null) ambiguous.add(id) }
         }
     }
     return rows.mapIndexedNotNull { index, row ->
@@ -80,7 +84,12 @@ internal fun visibleMessages(rows: List<JSONObject>): List<Message> {
         val call = message.tool ?: return@mapIndexedNotNull message
         val output = if (call.useId != null) results[index]
             else rows.getOrNull(index + 1)?.takeIf { it.useId() == null }
-        message.copy(tool = call.copy(result = output?.toolResult()))
+        val result = output?.toolResult()
+        val images = if (result == null || result.failed == true) emptyList()
+            else generatedImages(call.name, output.opt("content"))
+        val files = if (result == null || result.failed == true || call.useId in ambiguous) emptyList()
+            else deliveredFiles(row, output)
+        message.copy(tool = call.copy(result = result), taskImages = images, deliveredFiles = files)
     }.distinctBy { it.id }
 }
 

@@ -1,9 +1,11 @@
 package dev.armyja.cindylite.im
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import dev.armyja.cindylite.ui.GroupEditor
 import dev.armyja.cindylite.ConversationTarget
 import dev.armyja.cindylite.Conversations
 import dev.armyja.cindylite.ui.groupMessageActions
-import dev.armyja.cindylite.ui.opensMemberPicker
 import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
@@ -34,6 +36,11 @@ class GroupStateTest : LocalizedTest() {
     private val routes = ConcurrentLinkedQueue<String>()
     @Volatile private var owner = "account"
     @Volatile private var role = "member"
+    @Volatile private var deletable = false
+    @Volatile private var loseReceipt = false
+    @Volatile private var compactReceipt = false
+    @Volatile private var staleTip = false
+    @Volatile private var mismatchedAck = false
     @Volatile private var gate: CompletableDeferred<Unit>? = null
 
     private fun line(n: Int, from: String, text: String) = JSONObject().put("id", id(n))
@@ -58,26 +65,37 @@ class GroupStateTest : LocalizedTest() {
         if (body != null) writes.add(body)
         val response = when {
             path == "/v1/me" -> JSONObject().put("actor", JSONObject().put("id", self).put("kind", "human"))
-                .put("capabilities", JSONObject().put("groupThreadIndex", 1))
+                .put("capabilities", JSONObject().put("groupThreadIndex", 1)
+                    .put("groupMessageDelete", if (deletable) 1 else 0))
             path == "$endpoint/members" -> JSONArray().put(member(self, "Me", role)).put(member(peer, "Peer", "member"))
             path == "$endpoint/threads" -> {
                 val older = req.url.queryParameter("before") != null
-                val list = JSONArray().put(JSONObject().put("root", rows[1]).put("replyCount", 1))
+                val list = JSONArray().put(JSONObject().put("root", rows[1]).put("replyCount", 1)
+                    .put("latestReply", rows[2]))
                 if (older) list.put(JSONObject().put("root", rows[0]))
                 JSONObject().put("threads", list).put("hasMore", !older).put("nextBefore", "2")
             }
             path == "$endpoint/messages" && body == null -> {
                 val root = req.url.queryParameter("threadRootId")
-                JSONArray(rows.asReversed().filter { it.opt("threadRootId") == root })
+                val visible = if (staleTip) rows.dropLast(1) else rows
+                JSONArray(visible.asReversed().filter { it.opt("threadRootId") == root })
             }
             path == "$endpoint/messages" && req.method == "POST" && body != null ->
                 line(rows.size + 1, self, "Pending").put("content", body.getJSONArray("content"))
                     .put("threadRootId", body.opt("threadRootId")).put("title", body.opt("title")).also { rows.add(it) }
+                    .let {
+                        if (mismatchedAck) JSONObject(it, arrayOf("id", "seq")).put("authorId", peer)
+                        else if (compactReceipt) JSONObject(it, arrayOf("id", "seq")) else it
+                    }
             path.startsWith("$endpoint/messages/") -> {
                 val message = rows.single { it.getString("id") == path.substringAfterLast('/') }
                 if (req.method == "PATCH" && body != null)
                     message.put("content", body.getJSONArray("content")).put("revision", 2)
-                message
+                if (req.method == "DELETE") {
+                    message.put("deleted", true)
+                    rows.find { it.opt("id") == message.opt("threadRootId") }?.put("replyCount", 0)
+                    if (loseReceipt) JSONObject() else message
+                } else message
             }
             else -> JSONObject()
         }
@@ -99,6 +117,119 @@ class GroupStateTest : LocalizedTest() {
         return state
     }
 
+    @Test fun shortSendReceiptShowsOnceAndClearsInputWithoutAnErrorDialog() = runTest {
+        compactReceipt = true
+        val state = open()
+        try {
+            state.draft = "One post"
+            state.send()
+            state.send()
+            settle(state)
+            assertNull(state.sendError)
+            assertEquals("", state.draft)
+            assertEquals(1, writes.size)
+            assertEquals(1, state.messages.count { it.id == id(4) && it.text == "One post" })
+            assertEquals("Author", state.line(id(4))?.author)
+            state.openThread(state.line(id(2))!!)
+            settle(state)
+            state.reply(state.line(id(3))!!)
+            state.draft = "Thread reply"
+            state.send()
+            settle(state)
+            assertNull(state.sendError)
+            assertEquals("", state.draft)
+            assertEquals(2, writes.size)
+            assertEquals(id(3), state.line(id(5))?.quote?.messageId)
+            assertEquals(1, state.messages.count { it.id == id(5) && it.text == "Thread reply" })
+        } finally {
+            state.clear()
+        }
+    }
+
+    @Test fun lateHistoryCannotMakeAnAcknowledgedMessageBlinkOut() = runTest {
+        compactReceipt = true
+        val state = open()
+        staleTip = true
+        state.draft = "Another post"
+        state.send()
+        settle(state)
+        assertNull(state.sendError)
+        assertEquals("Another post", state.messages.last().text)
+        assertFalse(state.line(id(4))!!.editable)
+        staleTip = false
+        state.refresh()
+        settle(state)
+        assertEquals(1, state.messages.count { it.id == id(4) })
+        assertTrue(state.line(id(4))!!.editable)
+        assertEquals(1, writes.size)
+        state.clear()
+    }
+
+    @Test fun conflictingReceiptKeepsDraftAndDoesNotAutoResend() = runTest {
+        mismatchedAck = true
+        val state = open()
+        state.draft = "Unconfirmed"
+        state.send()
+        settle(state)
+        assertEquals(tr(R.string.lite_chat_delivery_unknown), state.sendError)
+        assertEquals("Unconfirmed", state.draft)
+        assertEquals(1, writes.size)
+        state.clear()
+    }
+
+    @Test fun mentionFollowsTheCaretAndOnlyAnExplicitSelectionIsSent() = runTest {
+        val state = open()
+        state.loadMembers()
+        settle(state)
+        val editor = GroupEditor("", emptyList())
+        fun change(text: String, caret: Int = text.length) {
+            editor.change(TextFieldValue(text, TextRange(caret)), state) { fail("group editor bypassed") }
+        }
+        change("mail@example.org")
+        assertNull(editor.query(state.members))
+        change("请看这行")
+        change("请看这行", 2)
+        change("请看@这行", 3)
+        assertEquals("", editor.query(state.members)?.query)
+        editor.dismiss()
+        assertNull(editor.query(state.members))
+        change("请看这行", 2)
+        change("请看＠这行", 3)
+        editor.choose(state, state.members.single())
+        assertEquals("请看@Peer 这行", state.draft)
+        assertEquals(8, editor.value.selection.end)
+        assertNull(editor.query(state.members))
+        assertEquals(listOf(peer), state.mentions.map { it.id })
+        change("请看@Pee 这行", 6)
+        assertTrue(state.mentions.isEmpty())
+        change("@Peer ")
+        assertTrue(state.mentions.isEmpty())
+        change("@Peer @")
+        editor.choose(state, state.members.single())
+        assertTrue(editor.matches(state.draft, state.mentions))
+        state.send()
+        settle(state)
+        val body = writes.single()
+        assertEquals(1, body.getJSONArray("mentions").length())
+        assertEquals(peer, body.getJSONArray("mentions").getString(0))
+        assertEquals("@Peer @Peer", body.getJSONArray("content").getJSONObject(0).getString("text"))
+        assertTrue(state.mentions.isEmpty())
+        state.clear()
+    }
+
+    @Test fun deleteActionAsksForConfirmationAndRespectsServerCapabilityAndOwner() = runTest {
+        deletable = true
+        val state = open()
+        var prompted = false
+        val own = groupMessageActions(state, state.line(id(1))!!) { prompted = true }
+        assertFalse(R.string.group_delete in groupMessageActions(state, state.line(id(2))!!) { fail() })
+        own.getValue(R.string.group_delete)()
+        assertTrue(prompted)
+        assertTrue(writes.isEmpty())
+        assertNotNull(state.line(id(1)))
+        state.clear()
+    }
+
     @Test fun messageMenuHonorsAuthorshipAndThreadDepth() = runTest {
         val state = open()
         val own = state.line(id(1))!!
@@ -116,14 +247,6 @@ class GroupStateTest : LocalizedTest() {
         settle(state)
         assertEquals(peer, state.replyingTo)
         state.clear()
-    }
-
-    @Test fun onlyAStandaloneAtKeystrokeOpensThePicker() {
-        assertTrue(opensMemberPicker("", "@"))
-        assertTrue(opensMemberPicker("Hey ", "Hey @"))
-        assertFalse(opensMemberPicker("name", "name@"))
-        assertFalse(opensMemberPicker("", "name@example.invalid"))
-        assertFalse(opensMemberPicker("a ", "b @"))
     }
 
     @Test fun editableTextRestoresThePreviousReplyAndMentionDraftAfterConfirmation() = runTest {
@@ -165,6 +288,148 @@ class GroupStateTest : LocalizedTest() {
         assertNull(state.replyingTo)
         assertEquals(peer, writes.last().getJSONArray("mentions").getString(0))
         assertEquals(id(2), state.line(id(4))?.quote?.messageId)
+        state.clear()
+    }
+
+    @Test fun inlineSelectionCanBeRemovedOfflineButCannotAcquireNewRecipients() = runTest {
+        val state = open()
+        state.loadMembers()
+        settle(state)
+        val member = state.members.single()
+        state.editDraft("@Peer hello", listOf(member, member.copy(name = "Old"), member))
+        assertEquals(listOf(member), state.mentions)
+        state.foreground(false)
+        state.editDraft("@Peer hello there", listOf(member))
+        assertEquals(listOf(member), state.mentions)
+        state.editDraft("hello there", emptyList())
+        assertTrue(state.mentions.isEmpty())
+        state.editDraft("@Peer hello there", listOf(member))
+        assertTrue(state.mentions.isEmpty())
+        state.foreground(true)
+        settle(state)
+        state.editDraft("@Peer hello there", listOf(member))
+        state.edit(state.line(id(1))!!)
+        state.editDraft("@Peer edited", listOf(member))
+        assertTrue(state.mentions.isEmpty())
+        state.cancelAction()
+        assertEquals(listOf(member), state.mentions)
+        state.editDraft("@Old", listOf(member.copy(name = "Old")))
+        assertTrue(state.mentions.isEmpty())
+        state.clear()
+    }
+
+    @Test fun confirmedDeletionRemovesFirstRowAndQuoteButLeavesDraftAndCacheIntact() = runTest {
+        deletable = true
+        val state = open()
+        val first = state.line(id(1))!!
+        assertTrue(state.canDelete(first))
+        assertFalse(state.canDelete(state.line(id(2))!!))
+        state.reply(first)
+        state.draft = "Keep my draft"
+        state.delete(first)
+        state.delete(first)
+        settle(state)
+        assertNull(state.sendError)
+        assertEquals(1, writes.size)
+        assertNull(state.replyingTo)
+        assertNull(state.line(first.id))
+        assertEquals("Other", state.preview(group))
+        state.open(ConversationTarget(group = group))
+        assertEquals(listOf("Other"), state.messages.map { it.text })
+        assertEquals("Keep my draft", state.draft)
+        settle(state)
+        state.clear()
+    }
+
+    @Test fun deletingTheActiveRootReturnsToTheMainDraftAndDropsTheTopicAndPreview() = runTest {
+        deletable = true
+        rows[1] = line(2, self, "Topic").put("replyCount", 1)
+        val state = open()
+        state.loadThreads()
+        settle(state)
+        assertEquals("Topic", state.preview(group))
+        state.draft = "Main"
+        state.openThread(state.threads.single().root)
+        settle(state)
+        state.draft = "Child"
+        state.delete(state.thread!!)
+        settle(state)
+        assertNull(state.sendError)
+        assertNull(state.thread)
+        assertEquals("Main", state.draft)
+        assertTrue(state.threads.isEmpty())
+        assertEquals(listOf("Mine"), state.messages.map { it.text })
+        assertEquals("Mine", state.preview(group))
+        state.clear()
+    }
+
+    @Test fun deletingAReplyKeepsTheTopicButClearsItsStalePreview() = runTest {
+        deletable = true
+        rows[1].put("replyCount", 1)
+        rows[2] = line(3, self, "Reply").put("threadRootId", id(2))
+        val state = open()
+        state.loadThreads()
+        settle(state)
+        assertEquals("Reply", state.threads.single().latestReply?.text)
+        state.openThread(state.threads.single().root)
+        settle(state)
+        state.draft = "Child"
+        state.delete(state.line(id(3))!!)
+        settle(state)
+        assertNull(state.sendError)
+        assertEquals("Child", state.draft)
+        assertTrue(state.messages.isEmpty())
+        assertEquals(0, state.thread?.replyCount)
+        assertNull(state.threads.single().latestReply)
+        assertEquals("Other", state.preview(group))
+        state.clear()
+    }
+
+    @Test fun staleConfirmationsAndRevokedPermissionsCannotDeleteMessages() = runTest {
+        deletable = true
+        val state = open()
+        val stale = state.line(id(1))!!
+        rows[0] = line(1, self, "Changed elsewhere").put("revision", 2)
+        state.refresh()
+        settle(state)
+        state.delete(stale)
+        assertFalse(state.sending)
+        deletable = false
+        state.delete(state.line(id(1))!!)
+        settle(state)
+        assertNotNull(state.sendError)
+        assertTrue(writes.isEmpty())
+        state.clear()
+    }
+
+    @Test fun lostDeleteReceiptsOnlyTriggerARead() = runTest {
+        deletable = true
+        loseReceipt = true
+        val state = open()
+        state.draft = "Draft"
+        state.delete(state.line(id(1))!!)
+        settle(state)
+        assertNotNull(state.sendError)
+        assertEquals(1, writes.size)
+        assertEquals("Draft", state.draft)
+        assertEquals(listOf("Other"), state.messages.map { it.text })
+        state.clear()
+    }
+
+    @Test fun remoteDeletionOfOpenRootRestoresMainAndNeverRepostsTheDraft() = runTest {
+        val state = open()
+        state.draft = "Main"
+        state.openThread(state.line(id(2))!!)
+        settle(state)
+        state.draft = "Unsent"
+        rows[1].put("deleted", true)
+        state.refresh()
+        settle(state)
+        assertTrue(state.ready)
+        assertNull(state.thread)
+        assertEquals("Main", state.draft)
+        assertEquals("Mine", state.preview(group))
+        assertTrue(writes.isEmpty())
         state.clear()
     }
 
@@ -266,8 +531,12 @@ class GroupStateTest : LocalizedTest() {
         state.startTopic()
         state.draft = "Topic text"
         state.send()
-        assertEquals(tr(R.string.group_api_title), state.sendError)
-        assertEquals(1, writes.size)
+        settle(state)
+        assertNull(state.sendError)
+        assertEquals(2, writes.size)
+        assertFalse(writes.last().has("title"))
+        state.startTopic()
+        state.draft = "Another topic"
         state.topicTitle = "  First   topic  "
         state.send()
         settle(state)

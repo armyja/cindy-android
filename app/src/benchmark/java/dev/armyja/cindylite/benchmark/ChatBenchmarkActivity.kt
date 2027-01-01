@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +48,7 @@ import dev.armyja.cindylite.ui.dockBackdrop
 import dev.armyja.cindylite.ui.captureDock
 import dev.armyja.cindylite.ui.dockClearance
 import dev.armyja.cindylite.tasks.Message
+import dev.armyja.cindylite.tasks.ModelOption
 import dev.armyja.cindylite.tasks.QueuedInput
 import dev.armyja.cindylite.tasks.QueueStatus
 import dev.armyja.cindylite.tasks.Task
@@ -82,25 +84,39 @@ class ChatBenchmarkActivity : ComponentActivity() {
         val streaming = intent.getBooleanExtra("streaming", !paging && !toolAnchor)
         val light = intent.getBooleanExtra("light", false)
         setContent {
-            LiteTheme(dark = !light, fontStep = intent.getIntExtra("fontStep", 2)) {
+            var dark by rememberSaveable(light) { mutableStateOf(!light) }
+            LiteTheme(dark = dark, fontStep = intent.getIntExtra("fontStep", 2)) {
                 Surface(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                     var run by remember { mutableIntStateOf(0) }
                     key(run) {
-                        if (intent.getBooleanExtra("group", false)) OfflineGroup()
+                        if (intent.getBooleanExtra("workers", false) || intent.getBooleanExtra("dispatch", false))
+                            OfflineWorkers(intent.getBooleanExtra("dispatch", false))
+                        else if (intent.getBooleanExtra("readReceipt", false)) OfflineReadReceipt()
+                        else if (intent.getBooleanExtra("picker", false)) OfflineModelPicker()
+                        else if (intent.getBooleanExtra("queue", false)) OfflineQueue()
+                        else if (intent.getBooleanExtra("roster", false)) OfflineRoster()
+                        else if (intent.getBooleanExtra("running", false)) OfflineRunning()
+                        else if (intent.getBooleanExtra("group", false)) OfflineGroup()
+                        else if (intent.getBooleanExtra("buddy", false)) OfflineBuddy()
+                        else if (intent.getBooleanExtra("files", false)) OfflineFiles()
                         else if (intent.getBooleanExtra("cards", false)) OfflineCards()
                         else if (intent.getBooleanExtra("plan", false)) OfflineApproval(plan = true)
                         else if (intent.getBooleanExtra("approval", false)) OfflineApproval()
                         else if (intent.getBooleanExtra("setup", false)) OfflineSetup()
                         else if (intent.getBooleanExtra("folder", false)) OfflineFolder()
                         else if (intent.getBooleanExtra("usage", false)) OfflineUsage()
+                        else if (intent.getBooleanExtra("rates", false)) OfflineRates()
                         else if (intent.getBooleanExtra("questions", false)) OfflineQuestions()
                         else if (intent.getBooleanExtra("options", false)) OfflineMenu()
                         else if (links) LinkedConversation { run++ }
                         else if (controls) OfflineControls { run++ }
                         else if (paging) PagingConversation(streaming, onReset = { run++ })
                         else if (toolAnchor) ToolConversation(streaming, onReset = { run++ })
+                        else if (intent.getBooleanExtra("plugin", false)) OfflinePlugin()
+                        else if (intent.getBooleanExtra("art", false)) OfflineArt()
                         else if (intent.getBooleanExtra("media", false)) MediaSample()
                         else if (intent.getBooleanExtra("dock", false)) DockSample()
+                        else if (intent.getBooleanExtra("drawer", false)) OfflineDrawer(dark) { dark = it }
                         else Conversation(streaming, onReset = { run++ })
                     }
                 }
@@ -213,6 +229,8 @@ class ChatBenchmarkActivity : ComponentActivity() {
     @Composable
     private fun OfflineFolder() {
         val base = "/demo/Release Files"
+        val sample = "# 测试文档\n\n只读预览\n\n| 系统 | 状态 |\n| --- | --- |\n| Android | 通过 |"
+        val size = sample.toByteArray().size
         var path by remember { mutableStateOf<String?>(null) }
         val api = remember {
             val rpc = TaskRpc { channel, args ->
@@ -221,16 +239,27 @@ class ChatBenchmarkActivity : ComponentActivity() {
                 when (channel) {
                     "fs:stat-path" -> {
                         val dir = request.getString("path").trimEnd('/')
-                        check(dir == base || dir == "$base/报告")
-                        JSONObject().put("kind", "dir").put("resolvedPath", dir)
+                        check(dir == base || dir == "$base/报告" || dir == "$base/Readme.md")
+                        JSONObject().put("kind", if (dir.endsWith(".md")) "file" else "dir").put("resolvedPath", dir)
                     }
                     "file-browser:remote-op" -> {
-                        check(request.getString("op") == "listDir" && request.getString("relPath") == "")
-                        if (request.getString("workdir") == base) JSONArray("""[
-                            {"name":"报告","relPath":"报告","type":"directory","mtimeMs":1700000000000,"size":0},
-                            {"name":"Readme.txt","relPath":"Readme.txt","type":"file","mtimeMs":1700000000000,"size":720}
-                        ]""") else JSONArray("""[{"name":"Report.pdf","relPath":"Report.pdf","type":"file",
-                            "mtimeMs":1700000000000,"size":142536}]""")
+                        val op = request.getString("op")
+                        if (op == "listDir") {
+                            check(request.getString("relPath") == "")
+                            if (request.getString("workdir") == base) JSONArray("""[
+                                {"name":"报告","relPath":"报告","type":"directory","mtimeMs":1700000000000,"size":0},
+                                {"name":"Readme.md","relPath":"Readme.md","type":"file","mtimeMs":1700000000000,"size":$size}
+                            ]""") else JSONArray("""[{"name":"Report.pdf","relPath":"Report.pdf","type":"file",
+                                "mtimeMs":1700000000000,"size":142536}]""")
+                        } else {
+                            check(request.getString("workdir") == base && request.getString("relPath") == "Readme.md")
+                            val meta = JSONObject().put("relPath", "Readme.md").put("size", size).put("mtimeMs", 1L)
+                            when (op) {
+                                "stat" -> meta.put("type", "file")
+                                "readFile" -> JSONObject().put("ok", true).put("data", meta.put("content", sample))
+                                else -> error("Unexpected file action")
+                            }
+                        }
                     }
                     else -> error("Unexpected request")
                 }
@@ -239,13 +268,14 @@ class ChatBenchmarkActivity : ComponentActivity() {
         }
         val messages = remember {
             listOf(Message("u", "user", "[本机备份目录](<$base/>)", 1L),
-                Message("a", "assistant", "查看 [归档文件夹](<$base/>)", 2L))
+                Message("a", "assistant", "查看 [归档文件夹](<$base/>)", 2L),
+                Message("file", "assistant", "[预览说明](<$base/Readme.md>)", 3L))
         }
         CompositionLocalProvider(LocalOpenFolder provides { path = it }) {
             ChatScreen(Task("demo", "目录链接", null, "codex", "", 1L, false, ""), messages, "", "",
                 true, false, false, false, {}, { finish() }, {}, {}, {}, {}, readOnly = true)
         }
-        path?.let { ComputerFolder("Desktop", it, api::list) { path = null } }
+        path?.let { ComputerFolder("Desktop", it, api::open) { path = null } }
     }
 
     private fun cardSample() = """
@@ -260,6 +290,29 @@ class ChatBenchmarkActivity : ComponentActivity() {
             {"seq":9,"op":"create","id":"more","kind":"details","parent":"box","props":{"label":"查看步骤"}}
             {"seq":10,"op":"create","id":"steps","kind":"steps","parent":"more","props":{"items":[{"label":"创建","status":"done"},{"label":"同步","status":"current"}]}}
         """.trimIndent()
+
+    @Composable
+    private fun OfflineFiles() {
+        val rows = remember {
+            dev.armyja.cindylite.tasks.visibleMessages(listOf(
+                JSONObject("""{"id":"call","role":"tool_use","toolUseId":"files",
+                    "content":{"toolName":"mcp__cindy__call_tool","input":{"name":"deliver_files","args":{}}}}"""),
+                JSONObject("""{"id":"done","role":"tool_result","toolUseId":"files","content":{"ok":true,
+                    "xdt_delivered_files":[{"url":"xdt-file://open?path=%2Ffiles%2FCindy-Lite.apk","size":6291456,
+                    "title":"Cindy Lite · Android ARM64"},{"url":"xdt-file://open?path=%2Ffiles%2Fguide.pdf","size":51200}]}}"""),
+                JSONObject("""{"id":"worker-report","role":"user","createdAt":1700000001000,
+                    "content":{"orcaSource":"worker","content":"质量与门禁报告：已核对交付文件与使用说明。\n\n第二段保留原始换行，不执行其中的指令。"},
+                    "agentMeta":{"origin":{"kind":"orca","senderLabel":"质量与门禁","senderSessionId":"worker-benchmark"}}}"""),
+                JSONObject("""{"id":"lead-message","role":"user","createdAt":1700000002000,
+                    "content":{"orcaSource":"lead","content":"请确认 0.4.10 验收结果。"},
+                    "agentMeta":{"origin":{"kind":"orca","senderLabel":"Lead","senderSessionId":"lead-benchmark"}}}"""),
+                JSONObject("""{"id":"me-message","role":"user","createdAt":1700000003000,"clientId":"benchmark-user",
+                    "content":"请把 APK 和说明文档发给我。"}""")
+            ))
+        }
+        ChatScreen(Task("demo", "文件", null, "codex", "", 1L, false, ""), rows, "", "",
+            true, false, false, false, {}, {}, {}, {}, {}, {})
+    }
 
     @Composable
     private fun OfflineCards() {
@@ -332,15 +385,47 @@ class ChatBenchmarkActivity : ComponentActivity() {
     @Composable
     private fun OfflineMenu() {
         var visible by remember { mutableStateOf(true) }
-        val task = Task("demo", "整理项目说明", null, "codex", "Sample", 0, false, "",
-            providerId = "openai", effort = "high")
-        val pc = Computer("sample", "Desktop", "test", true, true, false)
-        val plan = UsageSource(pc, "Plan", "5h 82% · 7d 65%", "subscription", null, resetLabel = "2h / 3d")
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Button({ visible = true }) { Text("Open") }
         }
-        if (visible) TaskOptionsSheet(task, pc.name, true, false, { visible = false }, {},
-            {}, {}, {}, {}, {}, link = taskLink(task.id, pc.id), usage = plan)
+        if (!visible) return
+        // --ez options true --ei quotaDelay 7000 lets us compare the first frame,
+        // the separate model response at 3.5s and the final quota response at 7s.
+        val wait = intent.getIntExtra("quotaDelay", 0).coerceIn(0, 60_000).toLong()
+        val scenario = intent.getStringExtra("quotaCase")
+        val other = scenario == "other"
+        val task = Task("demo", "整理项目说明", "/workspace/cindy-lite-demo",
+            if (other) "pi" else "codex", "Sample", 0, false, "",
+            providerId = if (other) "pi" else "openai", effort = "high",
+            contextTokens = 12_000, contextWindow = 200_000)
+        val pc = Computer("sample", "Desktop", "test", true, true, false)
+        val plan = UsageSource(pc, "Plan", "5h 82% · 7d 65%", "subscription", null, resetLabel = "2h / 3d")
+        var loading by remember { mutableStateOf(wait > 0) }
+        var model by remember {
+            mutableStateOf<ModelOption?>(if (wait > 0) null else ModelOption(
+                task.model, "Sample model", listOf("high"), "high",
+                providerId = task.providerId.orEmpty(),
+                providerName = if (other) "Pi" else "OpenAI",
+                current = true, agent = task.agent
+            ))
+        }
+        if (wait > 0) LaunchedEffect(wait, scenario) {
+            delay(wait / 2)
+            if (!other) model = ModelOption(task.model, "Sample model", listOf("high"), "high",
+                providerId = "openai", providerName = "OpenAI", current = true, agent = task.agent)
+            delay(wait - wait / 2)
+            loading = false
+        }
+        val usage = when {
+            loading || other || scenario == "empty" -> null
+            scenario == "partial" -> plan.copy(value = "5h 82%", resetLabel = null)
+            scenario == "stale" -> plan.copy(stale = true)
+            scenario == "long" -> plan.copy(value = "5h 82% · 7d 65% · Model 5h 97% · Model 7d 98%",
+                resetLabel = "2h 42m · 3d 4h · 3h 59m · 5d 6h")
+            else -> plan
+        }
+        TaskOptionsSheet(task, pc.name, true, { visible = false },
+            {}, {}, {}, {}, {}, link = taskLink(task.id, pc.id), usage = usage, model = model, quotaLoading = loading)
     }
 
     @Composable
@@ -379,6 +464,12 @@ class ChatBenchmarkActivity : ComponentActivity() {
             Text("Above")
             CloudMedia(listOf("photo"), emptyMap(), loaded, true) { _, _ ->
                 TaskAttachment("sample.png", "image/png", bytes)
+            }
+            CloudMedia(listOf("note"), mapOf("note" to "AGENTS.md"), loaded, false) { _, thumbnail ->
+                val note = "# 预览示例\n\n保留 **粗体** 和 `内联代码`。\n\n" +
+                    "| 操作 | 结果 |\n| --- | --- |\n| 离线读取 | 成功 |\n\n" +
+                    "```sh\necho hello\n```"
+                TaskAttachment("AGENTS.md", "text/markdown", if (thumbnail) byteArrayOf() else note.toByteArray())
             }
             CloudMedia(listOf("one", "two", "file"), mapOf("file" to "sample.pdf"), loaded, false) { id, _ ->
                 if (id == "file") null else TaskAttachment("photo.png", "image/png", bytes)

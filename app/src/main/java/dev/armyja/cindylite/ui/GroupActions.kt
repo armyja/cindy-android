@@ -3,8 +3,6 @@ package dev.armyja.cindylite.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -38,22 +36,68 @@ internal fun RoomHeader(state: Conversations, back: () -> Unit, refresh: () -> U
         return
     }
     var browsing by remember(room.key) { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    val openModels = LocalBuddyModelOpen.current
+    val actor = room.actor
+    Row(Modifier.fillMaxWidth().padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr(R.string.wb_back)) }
-        Text(room.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (actor != null && openModels != null) {
+            Text(room.name, Modifier.weight(1f).clickable(
+                role = Role.Button, onClickLabel = tr(R.string.buddy_models_open)) { openModels(actor) },
+                style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            IconButton({ openModels(actor) }) {
+                Icon(Icons.Rounded.Memory, tr(R.string.buddy_models_open), Modifier.size(21.dp))
+            }
+        } else {
+            Text(room.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         if (room.group != null) IconButton({ browsing = true }, enabled = state.editing == null && !state.sending) {
             Icon(Icons.Rounded.Forum, tr(R.string.group_panel_topics), Modifier.size(21.dp))
-        }
-        IconButton(refresh, enabled = !state.loading && !state.sending) {
-            Icon(Icons.Rounded.Refresh, tr(R.string.chat_refresh), Modifier.size(21.dp))
+        } else {
+            IconButton(refresh, enabled = !state.loading && !state.sending) {
+                Icon(Icons.Rounded.Refresh, tr(R.string.chat_refresh), Modifier.size(21.dp))
+            }
         }
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f))
     if (browsing) GroupThreads(state, state::startTopic) { browsing = false }
 }
 
-internal fun groupMessageActions(state: Conversations, line: ChatLine): Map<Int, () -> Unit> = buildMap {
+@Composable
+internal fun groupActionsWithConfirmation(state: Conversations, line: ChatLine): Map<Int, () -> Unit> {
+    var deleting by remember(line.roomId, line.id) { mutableStateOf<ChatLine?>(null) }
+    deleting?.let { original ->
+        val valid = state.canDelete(original)
+        LiteAlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text(tr(R.string.group_delete)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(tr(if (valid) R.string.group_delete_confirm else R.string.group_api_delete_changed))
+                    GroupQuote(original.author, remember(original) {
+                        previewLine(original.text).ifBlank {
+                            original.mediaLabels.values.firstOrNull() ?: tr(R.string.lite_attachment)
+                        }
+                    })
+                }
+            },
+            dismissButton = {
+                TextButton({ deleting = null }) { Text(tr(R.string.wb_cancel)) }
+            },
+            confirmButton = {
+                TextButton(onClick = { deleting = null; state.delete(original) }, enabled = valid,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                    Text(tr(R.string.group_delete))
+                }
+            }
+        )
+    }
+    return groupMessageActions(state, line) { deleting = line }
+}
+
+internal fun groupMessageActions(
+    state: Conversations, line: ChatLine, requestDelete: (() -> Unit)? = null
+): Map<Int, () -> Unit> = buildMap {
     val threadRoot = state.thread == null && line.threadRootId == null
     val topic = state.target?.group?.topicMode == true
     val reply = state.canReply(line)
@@ -63,6 +107,7 @@ internal fun groupMessageActions(state: Conversations, line: ChatLine): Map<Int,
         put(label) { state.openThread(line) }
     }
     if (state.canEdit(line)) put(R.string.group_edit) { state.edit(line) }
+    if (requestDelete != null && state.canDelete(line)) put(R.string.group_delete, requestDelete)
 }
 
 @Composable
@@ -81,7 +126,9 @@ internal fun GroupActionMenu(line: ChatLine, actions: Map<Int, () -> Unit>) {
             Icon(Icons.Rounded.MoreHoriz, tr(R.string.group_actions), Modifier.size(18.dp), tint = colors.onSurfaceVariant)
         }
         if (expanded) LiteDropdownMenu(true, { expanded = false }) {
-            for ((label, action) in actions) DropdownMenuItem(text = { Text(tr(label)) },
+            for ((label, action) in actions) DropdownMenuItem(text = {
+                Text(tr(label), color = if (label == R.string.group_delete) colors.error else LocalContentColor.current)
+            },
                 onClick = { expanded = false; action() })
         }
     }
@@ -99,11 +146,6 @@ internal fun GroupQuote(author: String, excerpt: String, modifier: Modifier = Mo
             color = colors.onSurfaceVariant)
     }
 }
-
-// Only a single keystroke at a word boundary can open a sheet. Leave pasted text and email intact.
-internal fun opensMemberPicker(previous: String, next: String): Boolean =
-    next.length == previous.length + 1 && next.endsWith('@') &&
-        (previous.isEmpty() || previous.last().isWhitespace()) && next.startsWith(previous)
 
 @Composable
 internal fun GroupComposerContext(state: Conversations) {
@@ -140,14 +182,6 @@ internal fun GroupComposerContext(state: Conversations) {
             IconButton(state::cancelAction, enabled = !state.sending, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.Rounded.Close, tr(R.string.wb_cancel), Modifier.size(18.dp))
             }
-        }
-    }
-    if (state.mentions.isNotEmpty()) LazyRow(contentPadding = PaddingValues(horizontal = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        items(state.mentions, key = { it.id }) { member ->
-            InputChip(selected = true, onClick = { state.removeMention(member) }, enabled = !state.sending,
-                label = { Text("@${member.name}", Modifier.widthIn(max = 160.dp), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                trailingIcon = { Icon(Icons.Rounded.Close, tr(R.string.group_remove_mention), Modifier.size(14.dp)) })
         }
     }
 }
