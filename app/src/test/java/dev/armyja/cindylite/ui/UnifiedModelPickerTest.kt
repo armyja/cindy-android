@@ -1,5 +1,8 @@
 package dev.armyja.cindylite.ui
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.unit.Velocity
 import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.tasks.*
 import kotlinx.coroutines.runBlocking
@@ -15,6 +18,22 @@ class UnifiedModelPickerTest : LocalizedTest() {
     private val other = base.copy(providerId = "b", providerName = "B", current = false)
     private val options = listOf(base, alternate, other)
     private val preset = SavedModel("123", requireNotNull(other.favoriteConfig("high")))
+
+    @Test fun scrollBelongsToTheListAndOnlyUnusedVerticalMotionIsBlocked() = runBlocking {
+        val boundary = ModelPickerScrollBoundary
+        for (source in listOf(NestedScrollSource.UserInput, NestedScrollSource.SideEffect)) {
+            val drag = Offset(14f, 92f)
+            assertEquals(Offset.Zero, boundary.onPreScroll(drag, source))
+            assertEquals(Offset.Zero, boundary.onPostScroll(drag, Offset.Zero, source))
+            assertEquals(Offset(0f, 32f), boundary.onPostScroll(Offset(0f, 60f), Offset(14f, 32f), source))
+            assertEquals(Offset(0f, -92f), boundary.onPostScroll(Offset.Zero, -drag, source))
+            assertEquals(Offset.Zero, boundary.onPostScroll(Offset.Zero, Offset(14f, 0f), source))
+        }
+        val fling = Velocity(350f, 2700f)
+        assertEquals(Velocity.Zero, boundary.onPreFling(fling))
+        assertEquals(Velocity(0f, 2700f), boundary.onPostFling(Velocity.Zero, fling))
+        assertEquals(Velocity.Zero, boundary.onPostFling(fling, Velocity.Zero))
+    }
 
     @Test fun favoritesAreFirstAndKeepProviderHarnessAndEffort() {
         val rows = pickerLines(options, listOf(preset), base, "low", "low")

@@ -1,5 +1,7 @@
 package dev.armyja.cindylite.ui
 
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -21,10 +23,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tasks.FavoriteChange
@@ -48,6 +55,16 @@ private const val MODEL_PICKER_HANDLE_DP = 48f
 private const val MODEL_PICKER_PROVIDER_HEIGHT_DP = 48f
 private const val MODEL_PICKER_FOOTER_PADDING_DP = 12f
 internal const val MODEL_PICKER_MIN_SCROLL_DP = 72f
+
+/** Keep unused vertical drag and fling inside the picker. The sheet's own
+ * handle is a sibling, so it remains available for deliberate dismissal. */
+internal object ModelPickerScrollBoundary : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) =
+        Offset(0f, available.y)
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity) =
+        Velocity(0f, available.y)
+}
 
 internal data class ModelPickerViewport(val contentHeightDp: Float, val sheetHeightDp: Float)
 
@@ -335,7 +352,12 @@ internal fun UnifiedModelPicker(
         }
     }
 
-    Column(modifier.fillMaxWidth().height(viewport.contentHeightDp.dp).padding(horizontal = 16.dp)) {
+    // Let the list and the effort controls handle their own gestures first.
+    // A swipe starting on a margin, provider chip or button scrolls the same list.
+    Column(modifier.fillMaxWidth().height(viewport.contentHeightDp.dp)
+        .nestedScroll(ModelPickerScrollBoundary)
+        .scrollable(listState, Orientation.Vertical, reverseDirection = true)
+        .padding(horizontal = 16.dp)) {
         LazyRow(Modifier.fillMaxWidth().height(providerHeight), horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             if (providers.size > 1) item {
