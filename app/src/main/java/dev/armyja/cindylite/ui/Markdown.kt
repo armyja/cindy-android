@@ -441,12 +441,12 @@ internal fun ReplyPreview(source: String) {
         null -> AnnotatedString(source)
     }
     InlineLinkTargets(preview) {
-        Text(preview, color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp,
-            lineHeight = 22.sp, letterSpacing = 0.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Text(preview, color = MaterialTheme.colorScheme.onSurface, style = MarkdownBodyTextStyle,
+            maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }
 
-/** Shared paragraph metrics for every Markdown body and its Worker-card preview. */
+/** Keep streaming, preview and persisted paragraphs on the same metrics at fractional densities. */
 internal val MarkdownBodyTextStyle = TextStyle(
     fontSize = 15.sp,
     lineHeight = 22.sp,

@@ -84,8 +84,8 @@ internal fun OfflineRoster() {
     var groups by remember { mutableStateOf(true) }
     val motion = LocalContinuousMotion.current
     var refreshes by remember { mutableIntStateOf(0) }
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("离线伙伴未读样例", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = {
                 cloudRead = false
@@ -93,7 +93,7 @@ internal fun OfflineRoster() {
                 note = "已重置离线样例"
             }) { Text("重置样例") }
         }
-        Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(note, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
         BoardRefresh(onRefresh = {
             refreshes++

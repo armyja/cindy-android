@@ -731,7 +731,9 @@ internal fun Timeline(
             if (rowCount < TAIL_ROWS && !hasOlder) add("anchor/end")
         }
     }
-    val grow = LocalContinuousMotion.current && !LocalConversationCovered.current &&
+    val hasContent = rowCount > 0 || stream.isNotEmpty() || hasOlder || waiting
+    val reveal = rememberTimelineReveal(stateKey, hasContent, loading, failed)
+    val grow = reveal == null && LocalContinuousMotion.current && !LocalConversationCovered.current &&
         follow && atEnd && !scrolling && connected && !loading && !failed &&
         anchorId == null && context == null && pinned == null && selection == null && detailId == null
     val arrivals = rememberArrivals(state, tailKeys, grow)
@@ -739,8 +741,9 @@ internal fun Timeline(
         dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 2916f
     ) else snap(), label = "Activity bar space")
     Box(modifier) {
+        val fade = if (reveal == null) Modifier else Modifier.graphicsLayer { alpha = reveal.value }
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().then(fade),
             state = state,
             contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 4.dp + inset),
             reverseLayout = true,
@@ -816,20 +819,11 @@ internal fun Timeline(
             // Stable small neighbor for the oldest card, including paging/search/streaming indices.
             item(key = "anchor/end") { Spacer(Modifier.height(1.dp)) }
         }
-        // A short handshake is invisible. Never replace cached messages with a loading state.
-        if (history.isEmpty() && stream.isEmpty() && !hasOlder) {
-            if (loading && LocalMotion.current) {
-                var delayed by remember { mutableStateOf(false) }
-                LaunchedEffect(Unit) {
-                    kotlinx.coroutines.delay(260)
-                    delayed = true
-                }
-                if (delayed) CircularProgressIndicator(Modifier.align(Alignment.Center).size(22.dp),
-                    strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else if (!loading && !running && connected && controller?.issue == null) {
-                Text(tr(R.string.chat_no_messages), Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+        if (!hasContent && !loading && !running && connected && !failed && controller?.issue == null) {
+            Text(tr(R.string.chat_no_messages), Modifier.align(Alignment.Center).then(fade),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (reveal != null) TimelinePlaceholder(reveal, bottomInset, loading && !failed && !hasContent)
         if (!nearEnd || !follow && !atEnd) {
             SmallFloatingActionButton(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp + bottomInset),
@@ -1250,7 +1244,12 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                         Modifier.clickable { onReplyToggle?.invoke(part) }.padding(horizontal = 10.dp, vertical = 3.dp),
                         color = colors.primary, fontSize = 12.sp, lineHeight = 16.sp)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                // Leave room for fallback glyphs above the 16sp label line. A live
+                // CJK label can otherwise push the reply below its Latin author.
+                val authorLine = if (part.role == "assistant") {
+                    Modifier.heightIn(min = with(LocalDensity.current) { 18.sp.toDp() })
+                } else Modifier
+                Row(authorLine, verticalAlignment = Alignment.CenterVertically) {
                     if (user) FoldButton()
                     if (groupLine != null && room != null) {
                         BuddyAvatar(groupLine.author.ifBlank { label }, room.senderAvatar(groupLine), 21.dp)

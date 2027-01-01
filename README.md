@@ -301,6 +301,8 @@ adb shell dumpsys gfxinfo dev.armyja.cindylite.benchmark reset
 
 用 `--ez buddy true` 验证私聊里自己消息右侧的菜单、选择与连续引用，加 `--ez long true` 验证长消息的折叠、链接与菜单。用 `--ez ownMenu true` 对比任务首条、中间和最后一条消息的菜单。分叉、编辑仅显示回执，不会改动真实任务。
 
+用 `--ez opening true` 在离线包中检查首次加载、失败重试、列表位置、已有内容刷新和缓存直出。加 `--ez noMotion true` 检查关闭动效的路径。两种模式下都只在首次加载超过 150 毫秒时显示静态占位。测试结果写入 `CindyLiteQA` 日志。用 `--ez running true`、`--ez roster true` 和 `--ez panes true` 分别核对任务、伙伴和横屏双栏的整行高亮。
+
 用 `--ez interactions true` 可逐张检查混合权限队列、群头像预览成功与失败、链接确认和专用卡。示例使用虚构请求，在应用内记录打开链接的次数，不启动浏览器，也不会向电脑提交操作。
 
 离线样例还包括任务列表运行状态 `--ez running true`（置顶 Lead 空闲但有 Worker 运行、普通运行中、静止行与模拟停止按钮，复用生产行/分组/小圆弧动效，可配合 `--ez light true` 截图对比）、运行统计条 `--ez rates true`（复用生产时长/速度行，可在完整统计、仅时长、仅有速度缺其他指标之间切换，带顶部/底部定位标记、模拟输入框和外部空白，用于核对点按开关、长按临时查看、外点关闭与行高，不访问网络）、交付文件卡与协作消息 `--ez files true`（APK 和 PDF 示例以及 Worker/Lead/本人消息，不连接电脑也不执行保存）、Worker 会话与成员横条 `--ez workers true`（Lead 与成员、工具进度，进入「审查」可测试 Lead 长消息折叠，打开和返回保留草稿，不访问网络）；追加 `--ez dispatch true`（可单独触发）展示普通工具、派给「开发」的长 `send_to_worker`、给「审查」的短 `call_tool` 包装以及未知角色和失败回执的离线派发卡片，卡片不显示会话 ID。还包括插件交互 `--ez plugin true`（本地 HTML、脚本与样式、模拟动态请求、草稿、确认与拒绝、子页面返回、模拟任务）、启动图标和模拟生图结果 `--ez art true`、Markdown 附件 `--ez media true`、目录链接 `--ez folder true`、插件配置与代输入确认 `--ez setup true`、单次授权 `--ez approval true`、计划审阅 `--ez plan true`、交互卡片 `--ez cards true`、千条消息末尾的流式卡片 `--ez rich true` 和用量趋势 `--ez usage true`。可加 `--ei fontStep 4` 检查最大字号。样例只使用模拟请求和回执，不会向电脑发送审批。

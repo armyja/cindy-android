@@ -308,7 +308,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
             { project = it; resetPosition() }, { status = it; resetPosition() }, { period = it; resetPosition() })
         val content: @Composable () -> Unit = {
             LazyColumn(state = scroll, modifier = Modifier.fillMaxSize(), overscrollEffect = null,
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = dockClearance)) {
+                contentPadding = PaddingValues(bottom = dockClearance)) {
                 if (archiveIssue != null) item(key = "archive-issue") {
                     ListTransition(animateRows) { Issue(archiveIssue, refresh) }
                 }
@@ -318,7 +318,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                         search.incomplete -> R.string.board_search_partial
                         else -> R.string.board_search_count
                     }
-                    Text(tr(label, taskCount), Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+                    Text(tr(label, taskCount), Modifier.padding(horizontal = 20.dp, vertical = 3.dp),
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
                 if (groups.isEmpty() && archiveIssue == null && (term.isEmpty() || !search.pending)) item(key = "empty") {
@@ -326,11 +326,11 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                         if (busy) {
                             val progress = vm.boardProgress.takeIf { all && !archived }
                             Text(progress ?: tr(if (archived) R.string.menu_loading_archived else R.string.wb_syncing_tasks),
-                                Modifier.padding(vertical = 10.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                Modifier.padding(horizontal = 16.dp, vertical = 10.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         } else if (archived || vm.issue == null && vm.inboxError == null) {
                             val ready = if (archived) archiveReady else vm.boardReady && boards.isNotEmpty()
                             val emptyArchive = archived && entries.isEmpty() && term.isEmpty()
-                            Column(Modifier.fillMaxWidth().padding(top = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(when {
                                     !ready -> Icons.Rounded.Computer
                                     emptyArchive -> Icons.Rounded.Archive
@@ -377,7 +377,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                         }
                         val task = entry.task
                         val active = detail && selectedComputer == entry.computer.id && selectedId == entry.id
-                        val row = Modifier.listPlacement(this, animateRows).clip(RoundedCornerShape(16.dp))
+                        val row = Modifier.listPlacement(this, animateRows)
                         val rowKey = entry.rowKey(section)
                         TaskActionRow(task.takeUnless { detail || it.archived || !entry.listed }, exposed?.takeIf { it.first == rowKey }?.second,
                             if (dual) row.semantics { selected = active } else row,
@@ -599,16 +599,22 @@ private fun Group.tint(): Color = when (this) {
 
 @Composable
 internal fun GroupHeader(section: Group, count: Int, collapsed: Boolean, animate: Boolean, toggle: () -> Unit) {
-    ListSectionHeader(section.label, count, collapsed, animate, section.tint(), toggle)
+    ListSectionHeader(section.label, count, collapsed, animate, section.tint(), toggle = toggle)
 }
 
 @Composable
 internal fun ListSectionHeader(title: String, count: Int, collapsed: Boolean, animate: Boolean,
-                               tint: Color = MaterialTheme.colorScheme.onSurfaceVariant, toggle: () -> Unit) {
+                               tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+                               onCreate: (() -> Unit)? = null, toggle: () -> Unit) {
     val angle = animateFloatAsState(if (collapsed) -90f else 0f,
         if (animate) spring(dampingRatio = .92f, stiffness = 730f) else snap(), label = "Task section")
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = if (collapsed) tr(R.string.wb_expand) else tr(R.string.wb_collapse), onClick = toggle)
-        .padding(horizontal = 4.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+    // Keep the hit target as wide as its pane. Only the row content has a gutter.
+    Row(Modifier.fillMaxWidth()
+        .clickable(role = Role.Button,
+            onClickLabel = tr(if (collapsed) R.string.wb_expand else R.string.wb_collapse), onClick = toggle)
+        .padding(start = 20.dp, end = if (onCreate == null) 20.dp else 16.dp)
+        .then(if (onCreate == null) Modifier.padding(vertical = 7.dp) else Modifier),
+        verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.semantics { heading() }, fontWeight = FontWeight.SemiBold,
             style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(count.toString(), Modifier.padding(start = 7.dp)
@@ -617,6 +623,9 @@ internal fun ListSectionHeader(title: String, count: Int, collapsed: Boolean, an
         Spacer(Modifier.weight(1f))
         Icon(Icons.Rounded.KeyboardArrowDown, if (collapsed) tr(R.string.wb_expand) else tr(R.string.wb_collapse),
             Modifier.size(18.dp).graphicsLayer { rotationZ = angle.value }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (onCreate != null) IconButton(onClick = onCreate, modifier = Modifier.padding(start = 4.dp).size(48.dp)) {
+            Icon(Icons.Rounded.Add, tr(R.string.buddy_create_entry), Modifier.size(20.dp), tint = tint)
+        }
     }
 }
 
@@ -684,7 +693,7 @@ internal fun WorkbenchListRow(
 ) {
     val colors = MaterialTheme.colorScheme
     val size = if (compact) 28.dp else 34.dp
-    val horizontal = 3.dp
+    val horizontal = 19.dp
     Column(Modifier.fillMaxWidth()) {
         Row(modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = if (compact) 7.dp else 11.dp)
             .heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically) {

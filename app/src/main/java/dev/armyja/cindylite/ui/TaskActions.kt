@@ -20,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -95,7 +96,7 @@ internal fun TaskActionRow(
         reveal(null)
         change(action)
     }
-    Box(modifier.fillMaxWidth()) {
+    Box(modifier.fillMaxWidth().clipToBounds()) {
         if (direction != 0) {
             val leading = direction > 0
             val action = if (leading) pin else complete

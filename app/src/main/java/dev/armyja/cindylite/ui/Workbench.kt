@@ -494,7 +494,7 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>, dual: Boolean) {
         BoardRefresh(onRefresh = vm::refreshPeopleAndWait, scopeKey = vm.allDevices to vm.computer?.id) {
             LazyColumn(Modifier.fillMaxSize(), state = if (term.isEmpty()) normalScroll else resultScroll,
                 overscrollEffect = null,
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = dockClearance)) {
+                contentPadding = PaddingValues(bottom = dockClearance)) {
                 if (!loading && term.isNotEmpty() && count == 0 && groups.isEmpty())
                     item(key = "empty/search") { RosterEmpty(tr(R.string.roster_no_match)) }
                 if (term.isEmpty() || count > 0) item(key = "section/buddies", contentType = "section") {
@@ -589,7 +589,7 @@ internal fun RosterRow(index: Int, size: Int, title: String, detail: String, gro
     val preview = detail.ifBlank { tr(R.string.chat_no_messages) }
     WorkbenchListRow(name, remember(preview) { AnnotatedString(preview) },
         stamp.takeIf { detail.isNotBlank() }.orEmpty(), unread, compact, index == size - 1,
-        if (active == null) interaction else Modifier.clip(tile)
+        if (active == null) interaction else Modifier
             .background(if (active) c.primaryContainer else c.background)
             .semantics { selected = active }.then(interaction)) { diameter ->
         if (group) GroupAvatar(title, avatar, faces, diameter)
@@ -667,7 +667,7 @@ private fun HistoryCacheSetting(vm: LiteModel) {
 
 @Composable
 private fun RosterEmpty(text: String) {
-    Text(text, Modifier.padding(horizontal = 6.dp, vertical = 8.dp), color = c.onSurfaceVariant,
+    Text(text, Modifier.padding(horizontal = 22.dp, vertical = 8.dp), color = c.onSurfaceVariant,
         style = MaterialTheme.typography.bodySmall)
 }
 

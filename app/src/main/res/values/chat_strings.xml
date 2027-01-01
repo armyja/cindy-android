@@ -123,6 +123,7 @@
     <string name="chat_message_unloaded">已打开任务，引用的消息不在当前加载范围内</string>
     <string name="chat_running">正在执行…</string>
     <string name="chat_retry_older">重试读取更早消息</string>
+    <string name="chat_loading_conversation">正在加载对话</string>
     <string name="chat_no_messages">还没有消息</string>
     <string name="chat_jump_latest">回到最新消息</string>
     <string name="chat_working_time">正在工作 · %1$s</string>

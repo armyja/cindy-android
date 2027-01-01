@@ -185,11 +185,14 @@ internal fun OfflineGrowth(insertions: Boolean = false, done: () -> Unit) {
         live += "\n" + "一段持续增长的模拟回复。".repeat(70)
         delay(250)
         val split = position(prefix)
+        val priorSplit = position("上文 59")
         history = history + Message("persisted", "assistant", live, 2)
         live = ""
         delay(290)
         val persisted = position(prefix)
-        val stable = previous != null && previous == split && split == persisted
+        val priorPersisted = position("上文 59")
+        val stable = previous != null && previous == split && split == persisted &&
+            priorSplit != null && priorSplit == priorPersisted
         val continuous = positions.zipWithNext().all { (a, b) -> a > b }
         val together = before != null && prior != null && after != null && priorAfter != null &&
             before - after == prior - priorAfter && before > after
@@ -198,7 +201,67 @@ internal fun OfflineGrowth(insertions: Boolean = false, done: () -> Unit) {
         val passed = continuous && together && anchored && following && stable &&
             (if (motion) positions.size > 2 else positions.size <= 2)
         Log.i("CindyLiteQA", "growth=$passed motion=$motion together=$together anchor=$anchored follow=$following " +
-            "y=$positions ms=$times read=$reading/$held bottom=$back/$resumed handoff=$previous/$split/$persisted")
+            "y=$positions ms=$times read=$reading/$held bottom=$back/$resumed " +
+            "handoff=$previous/$split/$persisted neighbor=$priorSplit/$priorPersisted")
+        done()
+    }
+}
+
+/** Exercise the real timeline and verify the list identity and last text baseline during reveal. */
+@Composable
+internal fun OfflineOpening(done: () -> Unit) {
+    val root = LocalView.current as? RootForTest
+    val motion by rememberUpdatedState(LocalContinuousMotion.current)
+    val label = dev.armyja.cindylite.tr(dev.armyja.cindylite.R.string.chat_loading_conversation)
+    val rows = remember { List(50) { Message("row$it", "user", "Sample $it", it + 1L) } }
+    var messages by remember { mutableStateOf(emptyList<Message>()) }
+    var loading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+    var visit by remember { mutableIntStateOf(0) }
+    key(visit) {
+        Timeline(messages, "", running = false, loading = loading, hasOlder = false, connected = true,
+            onOlder = {}, modifier = Modifier.fillMaxSize(), entrance = null, controller = null,
+            cursor = null, historyBusy = loading, failed = failed, room = null, liveCard = null,
+            liveMessageId = null, stateKey = "test-$visit")
+    }
+    LaunchedEffect(root) {
+        fun tree() = root?.semanticsOwner?.unmergedRootSemanticsNode
+        fun placeholder() = tree()?.findNode {
+            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true
+        } != null
+        fun listId() = tree()?.findNode { it.config.getOrNull(SemanticsActions.ScrollBy) != null }?.id
+        fun baseline() = tree()?.findNode {
+            it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == "Sample 49" } == true
+        }?.positionInRoot?.y?.roundToInt()
+        delay(450)
+        val initialId = listId()
+        val cold = placeholder()
+        failed = true
+        loading = false
+        delay(360)
+        val cleared = !placeholder()
+        failed = false
+        loading = true
+        delay(380)
+        val retry = placeholder()
+        val positions = mutableSetOf<Int>()
+        val start = withFrameNanos { it }
+        messages = rows
+        loading = false
+        do {
+            val elapsed = withFrameNanos { it } - start
+            baseline()?.let { positions.add(it) }
+        } while (elapsed < 390_000_000L)
+        val stable = positions.size == 1 && initialId != null && listId() == initialId && !placeholder()
+        loading = true
+        delay(300)
+        val refresh = !placeholder() && baseline() in positions
+        visit++
+        delay(320)
+        val cached = !placeholder() && baseline() in positions
+        val passed = cold && cleared && retry && stable && refresh && cached
+        Log.i("CindyLiteQA", "opening=$passed motion=$motion cold=$cold cleared=$cleared retry=$retry " +
+            "stable=$stable positions=$positions refresh=$refresh cached=$cached")
         done()
     }
 }

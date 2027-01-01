@@ -1,7 +1,6 @@
 package dev.armyja.cindylite.benchmark
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,7 +9,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -20,11 +18,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.BoardSnapshot
@@ -33,6 +30,8 @@ import dev.armyja.cindylite.tasks.OrcaWorkerActivityEvent
 import dev.armyja.cindylite.tasks.OrcaWorkerActivityStore
 import dev.armyja.cindylite.tasks.Task
 import dev.armyja.cindylite.tasks.indexOrcaWorkers
+import dev.armyja.cindylite.ui.TaskActionRow
+import dev.armyja.cindylite.ui.TaskPanel
 import dev.armyja.cindylite.ui.BoardDates
 import dev.armyja.cindylite.ui.BoardRow
 import dev.armyja.cindylite.ui.Group
@@ -102,6 +101,8 @@ internal fun OfflineRunning(checked: ((String) -> Unit)? = null) {
     val entries = remember(board) { boardEntries(listOf(board)) }
     val sections = remember(entries, today) { boardSections(entries, today) }
     var folded by remember { mutableStateOf(0) }
+    var exposed by remember { mutableStateOf<Pair<String, TaskPanel>?>(null) }
+    var selected by remember { mutableStateOf<String?>(null) }
     val motion = LocalContinuousMotion.current
     val angle = rememberRunningAngle(scroll, sections.groups, folded)
     if (checked != null) {
@@ -131,7 +132,7 @@ internal fun OfflineRunning(checked: ((String) -> Unit)? = null) {
             }
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f), state = scroll, contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = 14.dp, end = 14.dp, bottom = 16.dp)) {
+            bottom = 16.dp)) {
             for (section in Group.entries) {
                 val rows = sections.groups[section] ?: continue
                 val mask = 1 shl section.ordinal
@@ -143,10 +144,13 @@ internal fun OfflineRunning(checked: ((String) -> Unit)? = null) {
                 }
                 if (collapsed) continue
                 itemsIndexed(rows, key = { _, entry -> entry.rowKey(section) }) { index, entry ->
-                    Box(
-                        Modifier.listPlacement(this, motion).fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                            .background(colors.background)
-                    ) {
+                    val key = entry.rowKey(section)
+                    TaskActionRow(entry.task, exposed?.takeIf { it.first == key }?.second,
+                        Modifier.listPlacement(this, motion),
+                        if (selected == entry.key) colors.primaryContainer else colors.background,
+                        reveal = { panel -> exposed = panel?.let { key to it } },
+                        open = { if (exposed != null) exposed = null else selected = entry.key },
+                        change = { exposed = null }) {
                         BoardRow(
                             entry = entry,
                             section = section,

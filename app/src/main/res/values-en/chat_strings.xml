@@ -123,6 +123,7 @@
     <string name="chat_message_unloaded">Task opened. The linked message is outside the loaded history.</string>
     <string name="chat_running">Running…</string>
     <string name="chat_retry_older">Retry loading earlier messages</string>
+    <string name="chat_loading_conversation">Loading conversation</string>
     <string name="chat_no_messages">No messages yet</string>
     <string name="chat_jump_latest">Jump to latest message</string>
     <string name="chat_working_time">Working · %1$s</string>

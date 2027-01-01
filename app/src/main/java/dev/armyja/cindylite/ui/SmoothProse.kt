@@ -11,7 +11,6 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collect
 
 internal enum class ProseMotion { FIRST_BATCH, APPEND, HOLD }
@@ -123,7 +122,7 @@ internal fun SmoothProse(value: AnnotatedString, motion: ProseMotion) {
         Text(text, Modifier.drawWithContent {
             drawContent()
             state.fade(this, backdrop)
-        }, color = colors.onSurface, fontSize = 15.sp, lineHeight = 22.sp, letterSpacing = 0.sp,
+        }, color = colors.onSurface, style = MarkdownBodyTextStyle,
             onTextLayout = state::measured)
     }
 }

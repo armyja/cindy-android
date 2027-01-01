@@ -1,9 +1,5 @@
 package dev.armyja.cindylite.ui
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,11 +11,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -38,20 +32,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -127,58 +117,8 @@ internal fun BuddySectionHeader(
     onCreate: () -> Unit,
     toggle: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
-    val angle = animateFloatAsState(
-        if (collapsed) -90f else 0f,
-        if (animate) spring(dampingRatio = .92f, stiffness = 730f) else snap(),
-        label = "Buddy section"
-    )
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(
-            Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                .clickable(
-                    role = Role.Button,
-                    onClickLabel = if (collapsed) tr(R.string.wb_expand) else tr(R.string.wb_collapse),
-                    onClick = toggle
-                )
-                .padding(horizontal = 4.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                title,
-                Modifier.semantics { heading() },
-                fontWeight = FontWeight.SemiBold,
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.onSurfaceVariant
-            )
-            Text(
-                count.toString(),
-                Modifier.padding(start = 7.dp)
-                    .background(colors.primary.copy(alpha = .14f), CircleShape)
-                    .padding(horizontal = 7.dp, vertical = 1.dp),
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.primary
-            )
-            Spacer(Modifier.weight(1f))
-            Icon(
-                Icons.Rounded.KeyboardArrowDown,
-                if (collapsed) tr(R.string.wb_expand) else tr(R.string.wb_collapse),
-                Modifier.size(18.dp).graphicsLayer { rotationZ = angle.value },
-                tint = colors.onSurfaceVariant
-            )
-        }
-        IconButton(onClick = onCreate, modifier = Modifier.size(48.dp)) {
-            Icon(
-                Icons.Rounded.Add,
-                tr(R.string.buddy_create_entry),
-                Modifier.size(20.dp),
-                tint = colors.primary
-            )
-        }
-    }
+    ListSectionHeader(title, count, collapsed, animate, MaterialTheme.colorScheme.primary,
+        onCreate = onCreate, toggle = toggle)
 }
 
 @Composable
