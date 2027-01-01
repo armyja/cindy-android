@@ -28,7 +28,7 @@ import java.util.UUID
 /** --ez buddy true. A cloud companion private conversation with the official + Context sheet
  * and a non-image file message rendered by its authenticated name. */
 @Composable
-internal fun OfflineBuddy(long: Boolean = false) {
+internal fun OfflineBuddy(long: Boolean = false, onClose: (() -> Unit)? = null) {
     val scope = rememberCoroutineScope()
     val demo = remember(long) { BuddySample(long) }
     val state = remember {
@@ -42,7 +42,7 @@ internal fun OfflineBuddy(long: Boolean = false) {
     }
     DisposableEffect(state) { onDispose { state.clear() } }
     val activity = LocalActivity.current
-    BackHandler(onBack = { activity?.finish() })
+    BackHandler { if (onClose != null) onClose() else activity?.finish() }
     var destination by remember { mutableStateOf("离线伙伴私聊") }
     val handler = remember { object : UriHandler {
         override fun openUri(uri: String) { destination = uri }
@@ -53,7 +53,7 @@ internal fun OfflineBuddy(long: Boolean = false) {
             key(state.target?.key) {
                 ChatScreen(task, state.messages, "", state.draft, state.ready, state.sending,
                     state.loading, state.hasOlder, { state.draft = it },
-                    { activity?.finish() }, { state.refresh() },
+                    { if (onClose != null) onClose() else activity?.finish() }, { state.refresh() },
                     { state.refresh(older = true) }, state::send, {}, group = state,
                     historyCursor = state.cursor, historyBusy = state.historyBusy, readOnly = state.readOnly)
             }

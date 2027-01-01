@@ -111,6 +111,7 @@ class ChatBenchmarkActivity : ComponentActivity() {
                         else if (intent.getBooleanExtra("cache", false)) OfflineCache(intent.getBooleanExtra("seed", false))
                         else if (intent.getBooleanExtra("pictures", false)) OfflinePictures()
                         else if (intent.getBooleanExtra("queue", false)) OfflineQueue()
+                        else if (intent.getBooleanExtra("panes", false)) OfflinePanes { finish() }
                         else if (intent.getBooleanExtra("roster", false)) OfflineRoster()
                         else if (intent.getBooleanExtra("running", false)) OfflineRunning()
                         else if (intent.getBooleanExtra("group", false)) OfflineGroup()

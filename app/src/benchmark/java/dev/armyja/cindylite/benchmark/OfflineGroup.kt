@@ -27,7 +27,7 @@ import java.util.UUID
 
 /** --ez group true. Exercise real parsing, selection, navigation and writes in memory. */
 @Composable
-internal fun OfflineGroup() {
+internal fun OfflineGroup(onClose: (() -> Unit)? = null) {
     val scope = rememberCoroutineScope()
     val demo = remember { GroupSample() }
     val state = remember {
@@ -52,7 +52,11 @@ internal fun OfflineGroup() {
             key(state.thread?.id) {
                 ChatScreen(task, state.messages, "", state.draft, state.ready, state.sending,
                     state.loading, state.hasOlder, { state.draft = it },
-                    { if (!state.closeThread()) activity?.finish() }, { state.refresh() },
+                    {
+                        if (!state.closeThread()) {
+                            if (onClose != null) onClose() else activity?.finish()
+                        }
+                    }, { state.refresh() },
                     { state.refresh(older = true) }, state::send, {}, group = state,
                     historyCursor = state.cursor, historyBusy = state.historyBusy, readOnly = state.readOnly)
             }

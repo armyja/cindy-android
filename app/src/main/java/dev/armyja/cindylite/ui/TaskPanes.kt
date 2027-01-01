@@ -51,58 +51,71 @@ internal fun TaskPanes(
     list: @Composable (dual: Boolean) -> Unit,
     detail: @Composable (back: () -> Unit) -> Unit
 ) {
+    val chatting = vm.page == Page.CHAT
+    var confirmLeave by remember(vm.visit) { mutableStateOf(false) }
+    ConversationPanes(vm.tab, vm.page, vm.inTaskLink, vm.readingBuddy, onBack = { dual ->
+        if (dual && chatting && !vm.sending && vm.attachments.isNotEmpty()) confirmLeave = true
+        else vm.back()
+    }, list = { dual ->
+        if (vm.page == Page.TASKS && vm.tab == Tab.TASKS && vm.computer != null) {
+            vm.issue?.let { Issue(it, vm::refresh) }
+        }
+        list(dual)
+    }) { back ->
+        if (vm.computer != null && vm.page != Page.ROOM) {
+            vm.issue?.let { Issue(it, vm::refresh) }
+        }
+        detail(back)
+    }
+    if (confirmLeave && chatting && vm.attachments.isNotEmpty()) {
+        LiteAlertDialog(
+            onDismissRequest = { confirmLeave = false },
+            title = { Text(tr(R.string.panes_discard_title)) },
+            text = { Text(tr(R.string.panes_discard_note)) },
+            dismissButton = {
+                TextButton(onClick = { confirmLeave = false }) { Text(tr(R.string.wb_cancel)) }
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmLeave = false; vm.back() }) {
+                    Text(tr(R.string.panes_discard), color = MaterialTheme.colorScheme.error)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+internal fun ConversationPanes(
+    tab: Tab,
+    page: Page,
+    linked: Boolean,
+    localBuddy: Boolean,
+    onBack: (dual: Boolean) -> Unit,
+    list: @Composable (dual: Boolean) -> Unit,
+    detail: @Composable (back: () -> Unit) -> Unit
+) {
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         // Use the available window width, and exclude short landscape phone windows.
         val configuration = LocalConfiguration.current
         val wide = maxWidth >= 840.dp && configuration.smallestScreenWidthDp >= 600
-        val chatting = vm.page == Page.CHAT
-        val listing = vm.page == Page.TASKS
-        val dual = splitConversation(wide, vm.tab, vm.page, vm.inTaskLink, vm.readingBuddy)
+        val listing = page == Page.TASKS
+        val dual = splitConversation(wide, tab, page, linked, localBuddy)
         val listWidth = (maxWidth * .36f).coerceIn(340.dp, 432.dp)
-        var confirmLeave by remember(vm.visit) { mutableStateOf(false) }
-        val back: () -> Unit = {
-            if (dual && chatting && !vm.sending && vm.attachments.isNotEmpty()) confirmLeave = true
-            else vm.back()
-        }
-        BackHandler(chatting || vm.page == Page.CREATE || vm.page == Page.ROOM ||
-            (listing && vm.tab != Tab.TASKS), onBack = back)
-
+        val back = { onBack(dual) }
+        BackHandler(page == Page.CHAT || page == Page.CREATE || page == Page.ROOM ||
+            (listing && tab != Tab.TASKS), onBack = back)
         Row(Modifier.widthIn(max = if (dual) 1440.dp else 760.dp).fillMaxSize()) {
             // Keep the list at one composition site so opening a task preserves all filters.
             if (listing || dual) {
-                val width = if (dual) Modifier.width(listWidth)
-                    else Modifier.fillMaxWidth()
-                Column(width.fillMaxHeight().clipToBounds()) {
-                    if (listing && vm.tab == Tab.TASKS && vm.computer != null) {
-                        vm.issue?.let { Issue(it, vm::refresh) }
-                    }
-                    list(dual)
-                }
+                val width = if (dual) Modifier.width(listWidth) else Modifier.fillMaxWidth()
+                Column(width.fillMaxHeight().clipToBounds()) { list(dual) }
             }
             if (dual) VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             if (dual || !listing) {
                 Column(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
-                    if (!listing && vm.computer != null && vm.page != Page.ROOM) {
-                        vm.issue?.let { Issue(it, vm::refresh) }
-                    }
-                    if (listing) EmptyDetail(vm.tab == Tab.PEOPLE) else detail(back)
+                    if (listing) EmptyDetail(tab == Tab.PEOPLE) else detail(back)
                 }
             }
-        }
-        if (confirmLeave && chatting && vm.attachments.isNotEmpty()) {
-            LiteAlertDialog(
-                onDismissRequest = { confirmLeave = false },
-                title = { Text(tr(R.string.panes_discard_title)) },
-                text = { Text(tr(R.string.panes_discard_note)) },
-                dismissButton = {
-                    TextButton(onClick = { confirmLeave = false }) { Text(tr(R.string.wb_cancel)) }
-                },
-                confirmButton = {
-                    TextButton(onClick = { confirmLeave = false; vm.back() }) {
-                        Text(tr(R.string.panes_discard), color = MaterialTheme.colorScheme.error)
-                    }
-                }
-            )
         }
     }
 }
