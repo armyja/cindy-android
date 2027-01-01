@@ -145,7 +145,10 @@
     <string name="chat_title_conflict">Another device changed the title to “%1$s”</string>
     <string name="chat_title_load">Use new title</string>
     <string name="chat_title_keep">Keep draft</string>
-    <string name="chat_title_invalid">Enter a single line of up to %1$d characters</string>
+    <plurals name="chat_title_invalid">
+        <item quantity="one">Enter a single line of up to %1$d character</item>
+        <item quantity="other">Enter a single line of up to %1$d characters</item>
+    </plurals>
     <string name="chat_title_hint">The computer suggests a title based on this chat. Save to apply it.</string>
     <string name="chat_title_saving">Saving…</string>
     <string name="chat_title_save">Save</string>

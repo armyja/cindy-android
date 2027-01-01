@@ -17,9 +17,18 @@
     <string name="question_note">Note (optional)</string>
     <string name="question_answer">Your answer</string>
     <string name="question_other">Or enter your own answer</string>
-    <string name="question_length">Use %1$d to %2$d characters.</string>
-    <string name="question_min">Use at least %1$d characters.</string>
-    <string name="question_max">Use at most %1$d characters.</string>
+    <plurals name="question_length">
+        <item quantity="one">Use %2$d to %1$d character.</item>
+        <item quantity="other">Use %2$d to %1$d characters.</item>
+    </plurals>
+    <plurals name="question_min">
+        <item quantity="one">Use at least %1$d character.</item>
+        <item quantity="other">Use at least %1$d characters.</item>
+    </plurals>
+    <plurals name="question_max">
+        <item quantity="one">Use at most %1$d character.</item>
+        <item quantity="other">Use at most %1$d characters.</item>
+    </plurals>
     <string name="question_invalid">Check the text and length of your answer.</string>
     <string name="question_privacy">Never enter passwords, keys or verification codes.</string>
 </resources>

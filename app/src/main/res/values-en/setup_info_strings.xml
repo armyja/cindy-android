@@ -19,7 +19,10 @@
     <string name="setup_info_named">Set up %1$s</string>
     <string name="setup_info_plugin">Plugin setup</string>
     <string name="setup_info_input">Input needed on your computer</string>
-    <string name="setup_info_progress">%1$d / %2$d steps</string>
+    <plurals name="setup_info_progress">
+        <item quantity="one">%2$d / %1$d step</item>
+        <item quantity="other">%2$d / %1$d steps</item>
+    </plurals>
     <string name="setup_info_number">Step %1$d</string>
     <string name="setup_info_order">%1$d. %2$s</string>
     <string name="setup_info_continue">Continue on your computer.</string>

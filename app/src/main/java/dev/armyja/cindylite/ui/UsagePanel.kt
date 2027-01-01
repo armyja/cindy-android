@@ -19,6 +19,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
+import dev.armyja.cindylite.trCount
 import dev.armyja.cindylite.uiLanguageTag
 import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.tasks.UsageApi
@@ -93,8 +94,7 @@ internal fun UsagePanel(vm: LiteModel) {
                     style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 val count = when (report.snapshotCount) {
                     0 -> null
-                    1 -> tr(R.string.wb_usage_computer, 1)
-                    else -> tr(R.string.wb_usage_computers, report.snapshotCount)
+                    else -> trCount(R.plurals.wb_usage_computers, report.snapshotCount)
                 }
                 Text(listOfNotNull(count, status.takeUnless { history && top.isEmpty() }).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
@@ -147,7 +147,7 @@ private fun UsageLine(source: UsageSource, format: DateTimeFormatter, details: B
     val windows = if (source.shortFill != null && source.weekFill != null)
         tr(R.string.wb_usage_windows, (source.shortFill * 100).roundToInt(), (source.weekFill * 100).roundToInt()) else null
     val subtitle = listOfNotNull(
-        source.computer.name, if (source.accountCount > 1) tr(R.string.wb_usage_accounts, source.accountCount) else null,
+        source.computer.name, if (source.accountCount > 1) trCount(R.plurals.wb_usage_accounts, source.accountCount) else null,
         if (source.reserve) tr(R.string.wb_usage_reserve) else null, reset
     ).joinToString(" · ")
     Row(Modifier.fillMaxWidth().padding(horizontal = if (details) 18.dp else 14.dp,

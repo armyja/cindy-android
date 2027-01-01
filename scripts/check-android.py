@@ -1,5 +1,5 @@
 """Check the actual release build, offline fixtures and deterministic performance tests."""
-from collections import Counter
+import argparse
 import os
 from pathlib import Path
 import re
@@ -7,6 +7,8 @@ import subprocess
 import sys
 from xml.etree import ElementTree
 from zipfile import ZipFile
+
+from android_lint import verify_lint
 
 os.chdir(Path(__file__).resolve().parents[1])
 build = Path("app/build")
@@ -21,6 +23,14 @@ def require(ok, reason):
 # from source below, so ordinary test classes do not need to be listed twice.
 required = {
     "dev.armyja.cindylite.ForegroundSyncTest",
+    "dev.armyja.cindylite.QuestionStateTest",
+    "dev.armyja.cindylite.tasks.TaskPermissionsTest",
+    "dev.armyja.cindylite.tasks.TaskQuestionsTest",
+    "dev.armyja.cindylite.tasks.PlanReviewTest",
+    "dev.armyja.cindylite.tasks.SetupInteractionsTest",
+    "dev.armyja.cindylite.tasks.PluginPageTest",
+    "dev.armyja.cindylite.ui.PluginPageBridgeTest",
+    "dev.armyja.cindylite.ui.PluginWebDocumentTest",
     "dev.armyja.cindylite.LocalizationTest",
     "dev.armyja.cindylite.agentnet.AgentTunnelNativeTest",
     "dev.armyja.cindylite.agentnet.AgentRelayPoolTest",
@@ -190,27 +200,33 @@ private class Helper {
     print("gate self-test passed: missing, skipped, failed, duplicate short names, helper and convention cases")
 
 
-if "--self-test" in sys.argv:
+variants = ("release", "preview", "benchmark")
+parser = argparse.ArgumentParser(description=__doc__)
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--self-test", action="store_true")
+mode.add_argument("--only", choices=("lint", "tests", *variants),
+                  help="Validate a single CI job. Without this option every gate is required.")
+options = parser.parse_args()
+if options.self_test:
     self_test()
     sys.exit(0)
 
-
-# Ratchet existing lint debt by issue category. SDK repository metadata for newer
-# dependencies varies by date and runner, so version suggestions remain advisory.
-limits = dict(PluralsCandidate=20, VectorPath=17, UseKtx=3, UnusedAttribute=1,
-              AppBundleLocaleChanges=1, DiscouragedApi=1, ChromeOsAbiSupport=1,
-              ObsoleteSdkInt=1, IconLocation=1)
-issues = ElementTree.parse(build / "reports/lint-results-release.xml").getroot()
-counts = Counter()
-for issue in issues.findall("issue"):
-    code = issue.get("id")
-    require(issue.get("severity") not in ("Error", "Fatal"), f"Lint error: {code}")
-    if issue.get("severity") == "Warning" and code != "GradleDependency":
-        counts[code] += 1
-for code, count in counts.items():
-    require(count <= limits.get(code, 0), f"New lint warnings for {code}: {count} > {limits.get(code, 0)}")
-
-total, suites = verify_test_suites(build / "test-results/testDebugUnitTest", test_source_root, required)
+if options.only in (None, "lint"):
+    try:
+        reviewed = verify_lint(build / "reports/lint-results-release.xml")
+    except ValueError as error:
+        sys.exit(str(error))
+    detector = "dev.armyja.lint.LiteDetectorTest"
+    suite = ElementTree.parse(f"lint-rules/build/test-results/test/TEST-{detector}.xml").getroot()
+    require(suite.get("name") == detector and int(suite.get("tests", "0")) >= 4 and
+            all(suite.get(k) == "0" for k in ("skipped", "failures", "errors")),
+            "Lint detector tests are missing, skipped or failed")
+    print(f"Lint passed with {reviewed} reviewed warnings and {suite.get('tests')} detector tests")
+if options.only in (None, "tests"):
+    total, suites = verify_test_suites(build / "test-results/testDebugUnitTest", test_source_root, required)
+    print(f"{total} tests, {len(suites)} suites passed")
+if options.only in ("lint", "tests"):
+    sys.exit(0)
 
 expected_main_permissions = {
     "android.permission.INTERNET",
@@ -238,7 +254,23 @@ require(len(update_providers) == 1 and update_providers[0].get(android + "name")
 update_paths = ElementTree.parse("app/src/release/res/xml/update_paths.xml").getroot()
 require([(p.tag, p.get("path")) for p in update_paths] == [("cache-path", "lite-updates/")],
         "Only expose the update cache to the installer")
-providers = ElementTree.fromstring(main_manifest).findall("application/provider")
+application = ElementTree.fromstring(main_manifest).find("application")
+require(application is not None and application.get(android + "allowBackup") == "false"
+        and application.get(android + "fullBackupContent") == "false"
+        and application.get(android + "usesCleartextTraffic") == "false"
+        and application.get(android + "networkSecurityConfig") is None,
+        "Check backup and cleartext traffic policy")
+providers = application.findall("provider")
+require(len(providers) == 2 and all(p.get(android + "exported") == "false" for p in providers),
+        "Unexpected or exported file provider")
+camera = [p for p in providers if p.get(android + "name") == ".ui.TaskCameraProvider"]
+require(len(camera) == 1 and camera[0].get(android + "grantUriPermissions") == "true"
+        and camera[0].get(android + "authorities") == "${applicationId}.task.camera"
+        and [node.get(android + "resource") for node in camera[0].findall("meta-data")]
+        == ["@xml/camera_paths"], "Camera requires a private, dedicated FileProvider")
+camera_paths = ElementTree.parse("app/src/main/res/xml/camera_paths.xml").getroot()
+require([(p.tag, p.get("path")) for p in camera_paths] == [("cache-path", "task-camera/")],
+        "Only expose the camera cache")
 sharing = [p for p in providers if p.get(android + "name") == ".ui.OutgoingProvider"]
 require(len(sharing) == 1 and sharing[0].get(android + "exported") == "false"
         and sharing[0].get(android + "grantUriPermissions") == "true"
@@ -260,7 +292,7 @@ require(re.search(r'<service[^>]*android:name="dev\.armyja\.cindylite\.notify\.N
         "Benchmark manifest must remove NoticeService")
 
 aapt = Path(os.environ["ANDROID_HOME"]) / "build-tools/35.0.0/aapt"
-for variant in ("release", "preview", "benchmark"):
+for variant in variants if options.only is None else (options.only,):
     apk, = (build / f"outputs/apk/{variant}").glob("*.apk")
     package = "dev.armyja.cindylite" + ("" if variant == "release" else "." + variant)
     permissions = subprocess.check_output([aapt, "dump", "permissions", apk], text=True)
@@ -271,12 +303,15 @@ for variant in ("release", "preview", "benchmark"):
     if variant == "release":
         expected = expected | {install_permission}
     require(declared == expected, f"Check {variant} permissions: {sorted(declared ^ expected)}")
-    # ARM64 only. Current compressed APKs are about 6 MiB, including the native tunnel.
+    # ARM64 only, including the native tunnel.
     require(apk.stat().st_size <= 8 * 1024 * 1024, f"{variant} exceeds 8 MiB")
     with ZipFile(apk) as archive:
         for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
             require(archive.read(f"assets/{name}") == Path(name).read_bytes(), f"{variant}: {name}")
-        if variant != "benchmark":
-            require("lib/arm64-v8a/liblite_agentnet.so" in archive.namelist(), "Missing native library")
+        native = "arm64-v8a/liblite_agentnet.so"
+        expected_bytes = (build / "generated/agentnet/jniLibs" / native).read_bytes()
+        require(expected_bytes and archive.read("lib/" + native) == expected_bytes,
+                f"{variant}: wrong AgentNet binary")
     print(f"{variant}: {apk.stat().st_size} bytes")
-print(f"{total} tests, {len(suites)} suites, lint and package checks passed")
+if options.only is None:
+    print(f"{total} tests, {len(suites)} suites, lint and package checks passed")

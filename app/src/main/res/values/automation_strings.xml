@@ -31,7 +31,9 @@
     <string name="automation_history_error">无法读取运行记录，请刷新重试。</string>
     <string name="automation_no_runs">暂无运行记录</string>
     <string name="automation_more">查看更多记录</string>
-    <string name="automation_limit">仅显示最近 %1$d 条记录</string>
+    <plurals name="automation_limit">
+        <item quantity="other">仅显示最近 %1$d 条记录</item>
+    </plurals>
     <string name="automation_running">运行中</string>
     <string name="automation_success">成功</string>
     <string name="automation_failed">失败</string>

@@ -117,14 +117,17 @@
     <string name="wb_usage_refresh">刷新套餐余量</string>
     <string name="wb_usage_view">查看全部额度</string>
     <string name="wb_usage">套餐余量</string>
-    <string name="wb_usage_computer">%1$d 台电脑</string>
-    <string name="wb_usage_computers">%1$d 台电脑</string>
+    <plurals name="wb_usage_computers">
+        <item quantity="other">%1$d 台电脑</item>
+    </plurals>
     <string name="wb_usage_plans">订阅套餐</string>
     <string name="wb_usage_balances">账户余额</string>
     <string name="wb_usage_stale">数据可能已过期</string>
     <string name="wb_usage_reset">%1$s 重置</string>
     <string name="wb_usage_windows">5 小时剩 %1$d%% · 7 天剩 %2$d%%</string>
-    <string name="wb_usage_accounts">%1$d 个账号</string>
+    <plurals name="wb_usage_accounts">
+        <item quantity="other">%1$d 个账号</item>
+    </plurals>
     <string name="wb_usage_reserve">使用备用点数</string>
 
     <string name="wb_retry">重试</string>
@@ -157,8 +160,9 @@
     <string name="wb_camera_busy">请先完成当前拍摄</string>
     <string name="wb_camera_permission_failed">无法申请相机权限</string>
     <string name="wb_attachment_limit">已达到附件大小上限，请先移除其他附件</string>
-    <string name="wb_bytes">%1$d 字节</string>
-    <string name="wb_byte">%1$d 字节</string>
+    <plurals name="wb_bytes">
+        <item quantity="other">%1$d 字节</item>
+    </plurals>
     <string name="wb_file_too_large">文件太大，本次最多还可添加 %1$s</string>
     <string name="wb_attachment">附件</string>
     <string name="wb_use_file_picker">请使用系统文件选择器选择文件</string>

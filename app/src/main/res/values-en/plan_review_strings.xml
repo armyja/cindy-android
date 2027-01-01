@@ -10,7 +10,10 @@
     <string name="plan_review_disabled">Check the task connection before submitting.</string>
     <string name="plan_review_permissions">Confirming exits plan mode and uses the current permissions on your computer.</string>
     <string name="plan_review_feedback">What should change?</string>
-    <string name="plan_review_limit">Keep feedback within %1$d characters.</string>
+    <plurals name="plan_review_limit">
+        <item quantity="one">Keep feedback within %1$d character.</item>
+        <item quantity="other">Keep feedback within %1$d characters.</item>
+    </plurals>
     <string name="plan_review_back">Back to review</string>
     <string name="plan_review_discard">Discard</string>
     <string name="plan_review_request_changes">Send feedback</string>

@@ -21,6 +21,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
+import dev.armyja.cindylite.trCount
 import dev.armyja.cindylite.tasks.TaskAttachment
 import dev.armyja.cindylite.tasks.readPictureBounds
 import kotlinx.coroutines.CancellationException
@@ -251,8 +252,7 @@ private fun oversizeMessage(limit: Int): String {
     val size = when {
         limit % 1048576 == 0 -> (limit / 1048576).toString() + " MiB"
         limit >= 1024 -> (limit / 1024).toString() + " KiB"
-        limit == 1 -> tr(R.string.wb_byte, limit)
-        else -> tr(R.string.wb_bytes, limit)
+        else -> trCount(R.plurals.wb_bytes, limit)
     }
     return tr(R.string.wb_file_too_large, size)
 }

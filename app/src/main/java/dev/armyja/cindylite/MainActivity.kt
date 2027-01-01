@@ -1,7 +1,6 @@
 package dev.armyja.cindylite
 
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -16,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.core.net.toUri
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import dev.armyja.cindylite.auth.awaitEmailCaptcha
@@ -76,7 +76,7 @@ class MainActivity : ComponentActivity() {
                                                 vm.busy, vm.loginError, vm.sentTo,
                                                 onGoogle = {
                                                     vm.google { url ->
-                                                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                                        startActivity(Intent(Intent.ACTION_VIEW, url.toUri())
                                                             .addCategory(Intent.CATEGORY_BROWSABLE))
                                                     }
                                                 },

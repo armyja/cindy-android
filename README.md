@@ -238,15 +238,22 @@ python3 -B scripts/release.py prepare \
 构建环境设置好主机版 JNI 库后，运行以下命令复现 CI 检查。
 
 ```sh
-./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease :app:assemblePreview :app:assembleBenchmark
-python3 scripts/check-android.py
+python3 -B scripts/check-public.py --all
+python3 -B scripts/check-android.py --self-test
+python3 -B -m unittest discover -s scripts -p 'test_*.py'
+./gradlew :lint-rules:test :app:testDebugUnitTest :app:lintRelease :app:assembleRelease :app:assemblePreview :app:assembleBenchmark
+python3 -B scripts/check-android.py
 ```
 
-提交检查会拦截部分阻塞调用、全局协程和显式唤醒锁。CI 校验每类已有 Lint 警告的上限（依赖版本建议除外）、权限清单、每个 ARM64 包 8 MiB 的体积上限、许可文件和关键测试套件；`check-android.py` 还会扫描测试源码，按每份含 `@Test` 的 `*Test.kt` 对应同名测试类的约定，从包名和文件名推导全限定名并与 JUnit XML 比较，允许同文件私有 helper，新增套件不能静默漏跑或同名异包互相遮蔽。可运行 `python3 scripts/check-android.py --self-test` 离线验证缺失、跳过、失败、同名异包、helper 和约定违规场景。测试覆盖后台停止刷新、推送降级、空闲隧道、流式排版复用、搜索取消与并发上限、群聊权限、已读同步、交付文件发现与保存、团队校验、头像刷新和自动化防重复提交。实际耗电和掉帧仍需真机验证。
+提交钩子先筛查暂存区。Android Lint 在解析调用目标后检查阻塞、无生命周期约束的任务、显式唤醒锁、WebView 越权和绕过会话处理器直接提交决定等问题。新增共性问题时，在 `lint-rules` 中添加规则和包含正反例的测试。运行 `./gradlew :lint-rules:test :app:lintRelease` 可以单独验证这些规则。
+
+除依赖更新建议外，CI 拒绝全部新增警告。少量已核实的兼容性和图标警告记录在 `scripts/lint-reviewed.txt`，按规则、文件和具体代码匹配，行号变化不影响结果。修复旧问题后同步移除相应记录。错误和未审核的类别不能加入例外列表。
+
+CI 先做快速检查，随后并行运行 Lint 和 AgentNet 编译。同一次构建的原生库供单元测试、Release、Preview 和 Benchmark 使用。各项独立检查后汇总为主干要求的 `build`，任何一项缺失、跳过或失败都会阻止合入。完整检查还验证权限、共享目录、每个 ARM64 包 8 MiB 上限、许可和测试报告。每个含 `@Test` 的 `*Test.kt` 应声明同名测试类，CI 按完整包名核对，不允许漏跑或跳过。
 
 ## 界面翻译
 
-界面文字放在 `app/src/main/res/values/` 和 `values-en/`。添加语言时在对应 Android 资源目录补齐相同的键与格式参数，再在 `res/xml/locales_config.xml` 注册语言标签，并扩展 `LocalizationTest` 的资源检查。应用名称、协议字段和用户消息保留原文。
+界面文字放在 `app/src/main/res/values/` 和 `values-en/`。数量相关的文案使用 Android 复数资源和 `trCount`，第一个格式参数即为数量。添加语言时在对应 Android 资源目录补齐相同的键与格式参数，再在 `res/xml/locales_config.xml` 注册语言标签，并扩展 `LocalizationTest` 的资源检查。应用名称、协议字段和用户消息保留原文。
 
 ## 本地性能测试
 

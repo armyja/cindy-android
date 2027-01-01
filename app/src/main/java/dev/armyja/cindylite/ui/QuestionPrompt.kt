@@ -31,6 +31,7 @@ import dev.armyja.cindylite.tasks.QuestionAnswer
 import dev.armyja.cindylite.tasks.QuestionBatch
 import dev.armyja.cindylite.tasks.TaskQuestion
 import dev.armyja.cindylite.tr
+import dev.armyja.cindylite.trCount
 
 /** Display only a vetted batch of ordinary questions. Collapsing never resolves the request. */
 @Composable
@@ -170,9 +171,9 @@ private fun QuestionBody(
             isError = invalid, shape = RoundedCornerShape(12.dp))
     }
     val hint = when {
-        item.minLength != null && item.maxLength != null -> tr(R.string.question_length, item.minLength, item.maxLength)
-        item.minLength != null -> tr(R.string.question_min, item.minLength)
-        item.maxLength != null -> tr(R.string.question_max, item.maxLength)
+        item.minLength != null && item.maxLength != null -> trCount(R.plurals.question_length, item.maxLength, item.minLength)
+        item.minLength != null -> trCount(R.plurals.question_min, item.minLength)
+        item.maxLength != null -> trCount(R.plurals.question_max, item.maxLength)
         invalid -> tr(R.string.question_invalid)
         else -> null
     }

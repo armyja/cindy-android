@@ -31,7 +31,10 @@
     <string name="automation_history_error">Couldn’t load run history. Refresh to try again.</string>
     <string name="automation_no_runs">No runs yet</string>
     <string name="automation_more">Show more runs</string>
-    <string name="automation_limit">Showing the latest %1$d runs</string>
+    <plurals name="automation_limit">
+        <item quantity="one">Showing the latest %1$d run</item>
+        <item quantity="other">Showing the latest %1$d runs</item>
+    </plurals>
     <string name="automation_running">Running</string>
     <string name="automation_success">Succeeded</string>
     <string name="automation_failed">Failed</string>

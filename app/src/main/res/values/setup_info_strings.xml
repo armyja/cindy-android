@@ -19,7 +19,9 @@
     <string name="setup_info_named">配置插件 · %1$s</string>
     <string name="setup_info_plugin">配置插件</string>
     <string name="setup_info_input">需要你在电脑上输入</string>
-    <string name="setup_info_progress">%1$d / %2$d 步</string>
+    <plurals name="setup_info_progress">
+        <item quantity="other">%2$d / %1$d 步</item>
+    </plurals>
     <string name="setup_info_number">第 %1$d 步</string>
     <string name="setup_info_order">%1$d. %2$s</string>
     <string name="setup_info_continue">请在电脑端继续。</string>

@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tasks.PlanReview
 import dev.armyja.cindylite.tr
+import dev.armyja.cindylite.trCount
 import kotlinx.coroutines.delay
 
 private const val FeedbackMax = 4000
@@ -160,7 +161,7 @@ internal fun PlanReviewPrompt(
                                 enabled = !busy, minLines = 1, maxLines = 3, isError = length > FeedbackMax,
                                 label = { Text(tr(R.string.plan_review_feedback)) },
                                 supportingText = if (length > FeedbackMax) {
-                                    { Text(tr(R.string.plan_review_limit, FeedbackMax)) }
+                                    { Text(trCount(R.plurals.plan_review_limit, FeedbackMax)) }
                                 } else null)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                 TextButton({
