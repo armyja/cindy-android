@@ -1318,6 +1318,14 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
 
     fun dismissSendError() { sendError = null }
 
+    // close() retains plain drafts for both the active thread and its parent.
+    // Do not silently discard richer input when another row is tapped beside it.
+    internal val hasTransientDraft: Boolean
+        get() = editing != null || snapshotDraft().requiresAttention || main?.input?.requiresAttention == true
+
+    private val RoomDraft.requiresAttention: Boolean
+        get() = image != null || mentions.isNotEmpty() || quote != null || topic || title.isNotBlank()
+
     fun close() {
         stopCompanion()
         readFailures = 0

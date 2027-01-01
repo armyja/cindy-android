@@ -97,7 +97,7 @@ fun Workbench(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                 when {
                     focus == Tab.PROFILE -> Profile(vm, { profilePage = ProfilePage.AUTOMATIONS },
                         { profilePage = ProfilePage.PLUGINS }) { profilePage = ProfilePage.SETTINGS }
-                    focus == Tab.PEOPLE -> People(vm, buddyRows)
+                    focus == Tab.PEOPLE -> People(vm, buddyRows, dual)
                     else -> {
                         if (vm.page == Page.TASKS) {
                             if (vm.allDevices) vm.collectionIssue?.let { Issue(it, vm::retryBoardReads) }
@@ -110,7 +110,9 @@ fun Workbench(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
         }
         Dock(focus, pending, vm.animate, Modifier.align(Alignment.BottomCenter), backdrop,
             peopleUnread = buddyRows.any { it.unread } || groupUnread) { page ->
-            vm.fromTaskList { vm.navigate(page) }
+            if (focus == Tab.PEOPLE) {
+                if (page != focus) vm.fromRoster { vm.navigate(page) }
+            } else vm.fromTaskList { vm.navigate(page) }
         }
     }
 }
@@ -431,8 +433,10 @@ private fun GroupedRow(index: Int, count: Int, click: (() -> Unit)?, onLongClick
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
+private fun People(vm: LiteModel, roster: List<RosterBuddy>, dual: Boolean) {
     val cloud = vm.conversations
+    val room = cloud.target.takeIf { dual && vm.page == Page.ROOM }
+    val sessionId = vm.selected?.id.takeIf { dual && vm.page == Page.CHAT && vm.readingBuddy }
     var query by rememberSaveable { mutableStateOf<String?>(null) }
     val term = query.orEmpty().trim()
     val normalScroll = rememberLazyListState()
@@ -461,7 +465,7 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
     val searchFolds = remember(term) { mutableIntStateOf(0) }
     var folded by if (term.isEmpty()) normalFolds else searchFolds
     var models by remember { mutableStateOf<BuddyModelTarget?>(null) }
-    val refresh = { cloud.refreshRoster(); vm.refreshPeople() }
+    val refresh = { cloud.refreshRoster(); if (vm.page == Page.TASKS) vm.refreshPeople() }
     val loading = vm.buddyLoading || cloud.rosterLoading || (vm.allDevices && vm.loading)
     fun targetOf(row: RosterBuddy): BuddyModelTarget? {
         val actor = row.actor
@@ -484,22 +488,25 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
                 }
                 if (folded and 1 == 0) {
                     itemsIndexed(rows, key = { _, row -> row.key }) { i, row ->
+                        val active = if (row.actor != null) room?.actor?.id == row.actor.id
+                            else sessionId != null && row.computer?.id == vm.computer?.id && row.buddy?.sessionId == sessionId
                         val open: (() -> Unit)? = when {
                             row.actor != null -> {
                                 val actor = row.actor
-                                { vm.openRoom(ConversationTarget(actor = actor)) }
+                                { if (!active) vm.fromRoster { vm.openRoom(ConversationTarget(actor = actor)) } }
                             }
                             row.computer != null && !row.buddy?.sessionId.isNullOrBlank() -> {
                                 val pc = requireNotNull(row.computer)
                                 val session = row.buddy.sessionId
-                                { vm.openBoardTask(pc, null, session) }
+                                { if (!active) vm.fromRoster { vm.openBoardTask(pc, null, session) } }
                             }
                             else -> null
                         }
                         val target = targetOf(row)
                         RosterRow(i, count, row.title, row.detail, false, row.unread, row.avatar,
                             stamp = stamp(row.messageAt), compact = vm.compact, term = term,
-                            onLongClick = target?.let { selected -> { models = selected } }, open = open)
+                            active = active.takeIf { dual },
+                            onLongClick = target?.let { selected -> { vm.fromRoster { models = selected } } }, open = open)
                     }
                     if (!loading && term.isEmpty() && count == 0 && cloud.rosterError == null && vm.buddyError == null) item {
                         RosterEmpty(if (vm.computer == null && !vm.allDevices) tr(R.string.wb_no_cloud_buddies) else tr(R.string.wb_no_buddies))
@@ -511,8 +518,9 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
                         val latest = cloud.snippet(group)
                         RosterRow(i, groups.size, group.name, latest?.text.orEmpty(), true, cloud.unread(group),
                             avatar = group.avatar, faces = latest?.faces.orEmpty(),
-                            stamp = stamp(latest?.createdAt), compact = vm.compact, term = term) {
-                            vm.openRoom(ConversationTarget(group = group))
+                            stamp = stamp(latest?.createdAt), compact = vm.compact, term = term,
+                            active = (room?.group?.id == group.id).takeIf { dual }) {
+                            if (room?.group?.id != group.id) vm.fromRoster { vm.openRoom(ConversationTarget(group = group)) }
                         }
                     }
                     if (!loading && term.isEmpty() && groups.isEmpty() && cloud.rosterError == null) item { RosterEmpty(tr(R.string.wb_no_groups)) }
@@ -536,7 +544,7 @@ internal fun RosterSearch(query: String?, change: (String?) -> Unit) {
 internal fun RosterRow(index: Int, size: Int, title: String, detail: String, group: Boolean,
                       unread: Boolean, avatar: String? = null, stamp: String = "", compact: Boolean = true,
                       term: String = "", onLongClick: (() -> Unit)? = null, faces: List<GroupFace> = emptyList(),
-                      open: (() -> Unit)?) {
+                      active: Boolean? = null, open: (() -> Unit)?) {
     val label = tr(if (group) R.string.wb_open_group else R.string.wb_open_buddy)
     val interaction = when {
         open != null && onLongClick != null -> Modifier.combinedClickable(
@@ -550,7 +558,10 @@ internal fun RosterRow(index: Int, size: Int, title: String, detail: String, gro
     val name = remember(title, term, accent) { boardHighlight(title, term, accent) }
     val preview = detail.ifBlank { tr(R.string.chat_no_messages) }
     WorkbenchListRow(name, remember(preview) { AnnotatedString(preview) },
-        stamp.takeIf { detail.isNotBlank() }.orEmpty(), unread, compact, index == size - 1, interaction) { diameter ->
+        stamp.takeIf { detail.isNotBlank() }.orEmpty(), unread, compact, index == size - 1,
+        if (active == null) interaction else Modifier.clip(tile)
+            .background(if (active) c.primaryContainer else c.background)
+            .semantics { selected = active }.then(interaction)) { diameter ->
         if (group) GroupAvatar(title, avatar, faces, diameter)
         else BuddyAvatar(title, avatar, diameter)
     }

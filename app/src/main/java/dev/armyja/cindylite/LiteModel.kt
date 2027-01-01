@@ -1514,6 +1514,31 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The roster stays mounted on wide windows. Switching rows is one navigation,
+     * even inside a topic. Never unwind a task link or discard an in-flight edit. */
+    internal fun fromRoster(action: () -> Unit) {
+        if (tab != Tab.PEOPLE || inTaskLink || workerPreview != null || signingOut) return
+        if (sending || conversations.sending || verifyingLink || editJob?.isActive == true) {
+            notices.trySend(tr(R.string.lite_confirm_wait))
+            return
+        }
+        when (page) {
+            Page.ROOM -> {
+                if (conversations.hasTransientDraft) {
+                    notices.trySend(tr(R.string.panes_finish_draft))
+                    return
+                }
+                conversations.close()
+                page = Page.TASKS
+            }
+            Page.CHAT -> if (readingBuddy && attachments.isEmpty()) back() else return
+            Page.TASKS -> Unit
+            else -> return
+        }
+        lookup?.cancel()
+        if (page == Page.TASKS) action()
+    }
+
     fun openRoom(room: ConversationTarget) {
         if (tab != Tab.PEOPLE || page != Page.TASKS) return
         visit = ChatVisit()

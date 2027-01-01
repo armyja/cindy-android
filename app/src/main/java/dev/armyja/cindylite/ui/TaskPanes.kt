@@ -19,6 +19,14 @@ import dev.armyja.cindylite.Tab
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tr
 
+internal fun splitConversation(
+    wide: Boolean, tab: Tab, page: Page, linked: Boolean, localBuddy: Boolean
+): Boolean = wide && !linked && when (tab) {
+    Tab.PEOPLE -> page == Page.TASKS || page == Page.ROOM || page == Page.CHAT && localBuddy
+    Tab.TASKS -> page == Page.TASKS || page == Page.CHAT && !localBuddy
+    Tab.PROFILE -> false
+}
+
 /** Never send task-list commands to a live chat or a linked conversation. */
 internal fun LiteModel.allowPaneSwitch(): Boolean {
     if (page != Page.CHAT) return page == Page.TASKS
@@ -49,7 +57,7 @@ internal fun TaskPanes(
         val wide = maxWidth >= 840.dp && configuration.smallestScreenWidthDp >= 600
         val chatting = vm.page == Page.CHAT
         val listing = vm.page == Page.TASKS
-        val dual = wide && vm.tab == Tab.TASKS && (listing || chatting && !vm.inTaskLink && !vm.readingBuddy)
+        val dual = splitConversation(wide, vm.tab, vm.page, vm.inTaskLink, vm.readingBuddy)
         val listWidth = (maxWidth * .36f).coerceIn(340.dp, 432.dp)
         var confirmLeave by remember(vm.visit) { mutableStateOf(false) }
         val back: () -> Unit = {
@@ -77,7 +85,7 @@ internal fun TaskPanes(
                     if (!listing && vm.computer != null && vm.page != Page.ROOM) {
                         vm.issue?.let { Issue(it, vm::refresh) }
                     }
-                    if (listing) EmptyDetail() else detail(back)
+                    if (listing) EmptyDetail(vm.tab == Tab.PEOPLE) else detail(back)
                 }
             }
         }
@@ -100,12 +108,12 @@ internal fun TaskPanes(
 }
 
 @Composable
-private fun EmptyDetail() {
+private fun EmptyDetail(people: Boolean) {
     Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
             val colors = MaterialTheme.colorScheme
             Icon(Icons.Rounded.Forum, null, Modifier.size(40.dp), tint = colors.outline)
-            Text(tr(R.string.panes_select), style = MaterialTheme.typography.titleMedium,
+            Text(tr(if (people) R.string.panes_people else R.string.panes_select), style = MaterialTheme.typography.titleMedium,
                 color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
         }
     }
