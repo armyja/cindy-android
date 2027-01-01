@@ -136,6 +136,7 @@ internal class OutgoingChat(
             }
             return original.chatLine(author, room, root, supportsDelete)
         }
+        if (!row.has("mentions") && recipients.isNotEmpty()) row.put("mentions", JSONArray(recipients))
         val complete = row.has("authorId") && row.has("author") && row.has("content") && row.has("createdAt")
         if (complete) return row.chatLine(author, room, root, supportsDelete)
         if (!row.isNull("actingFor") || !row.isNull("maskAttribution") ||

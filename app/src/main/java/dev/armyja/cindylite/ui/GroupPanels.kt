@@ -326,7 +326,8 @@ internal fun GroupThreadHeader(root: ChatLine, onBack: (() -> Unit)? = null, sta
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 18.dp)) {
             if (root.text.isNotBlank()) item {
-                SelectionContainer { MarkdownBody(root.text, startsInCode = false, error = false) }
+                val body = @Composable { SelectionContainer { MarkdownBody(root.text, startsInCode = false, error = false) } }
+                if (state == null) body() else GroupMessageBody(state, root, root.text, body)
             }
             if (root.imageIds.isNotEmpty()) item {
                 if (state != null) CloudMedia(root.imageIds, root.mediaLabels, state.ready, root.mine,

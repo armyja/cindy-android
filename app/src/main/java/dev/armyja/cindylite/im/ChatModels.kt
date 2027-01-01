@@ -47,7 +47,9 @@ data class ChatLine(
     internal val mentionsSelf: Boolean = false,
     internal val pictureSizes: Map<String, PictureSize> = emptyMap(),
     val reactions: List<ChatReaction> = emptyList(),
-    internal val authorAvatar: String? = null
+    internal val authorAvatar: String? = null,
+    internal val mentionIds: Set<String>? = null,
+    internal val mentionAudience: String? = null
 )
 
 /** Messages are oldest first. The opaque decimal cursor may exceed Long.MAX_VALUE. */
@@ -211,14 +213,20 @@ internal fun JSONObject.chatLine(self: String, roomId: String, threadRootId: Str
     val id = field("id") ?: invalidResponse()
     val canDelete = supportsDelete && own && chatUuid.matches(id) && (!has("canDelete") || opt("canDelete") == true) &&
         (!has("deleted") || opt("deleted") == false) && isNull("deletedAt") && opt("conversationKind") != "direct"
+    val mentionIds = if (!has("mentions")) null else buildSet<String> {
+        val ids = optJSONArray("mentions") ?: return@buildSet
+        for (index in 0 until ids.length()) {
+            val entry = ids.opt(index) as? String ?: continue
+            if (entry.isNotBlank() && entry.length <= 128) add(entry)
+        }
+    }
     return ChatLine(
         id, sequence(), authorId,
         author.field("name") ?: if (kind == "bot") tr(R.string.lite_buddy) else tr(R.string.lite_member),
         kind, parts.joinToString("\n"), chatTime("createdAt") ?: invalidResponse(), authorId == self,
         media.keys.toList(), media, threadRootId, optInt("replyCount", 0).coerceAtLeast(0), title,
         opt("locked") == true, revision, editable, if (editable) words.joinToString("\n") else "", quote, roomId, canDelete,
-        opt("origin") == "import", optJSONArray("mentions")?.let { ids ->
-            (0 until ids.length()).any { ids.opt(it) == self }
-        } == true, sizes.orEmpty(), chatReactions(), author.memberPicture()
+        opt("origin") == "import", self in mentionIds.orEmpty(), sizes.orEmpty(), chatReactions(),
+        author.memberPicture(), mentionIds, field("mentionAudience")
     )
 }

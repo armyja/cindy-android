@@ -127,7 +127,7 @@ internal fun userBody(value: String, startsInCode: Boolean = false): AnnotatedSt
         if (body.hasLinkAnnotations(0, body.length) || "](cindy://bot/" in value ||
             body.spanStyles.any { it.item.fontFamily == FontFamily.Monospace }) return body
     }
-    return remember(value) { AnnotatedString(value) }
+    return groupMentionText(remember(value) { AnnotatedString(value) })
 }
 
 /** Keep a short unfinished span in the mutable tail of a streamed message.
@@ -321,7 +321,7 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
     val jump = rememberUpdatedState(LocalTaskJump.current)
     val openFolder = rememberUpdatedState(LocalOpenFolder.current)
     val folders = openFolder.value != null
-    return remember(value, insideCell, colors, uri, ctx, startsInCode, folders, LocalConfiguration.current.locales) {
+    val styled = remember(value, insideCell, colors, uri, ctx, startsInCode, folders, LocalConfiguration.current.locales) {
         buildAnnotatedString {
             val link = TextLinkStyles(SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline))
             val code = inlineCodeStyle(colors.onSurfaceVariant)
@@ -400,6 +400,7 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
             }
         }
     }
+    return groupMentionText(styled)
 }
 
 // Compose expands a link to the minimum button height by default. In a paragraph that

@@ -87,7 +87,10 @@ private class GroupSample : Interceptor {
         message(5, peer, "按钮颜色已核对").put("threadRootId", id(4)),
         message(6, me, "普通消息不会出现在话题列表").put("reactions",
             JSONArray().put(JSONObject().put("emoji", "👍").put("count", 1).put("me", false))),
-        message(7, mika, "Mika checked the layout").put("threadRootId", id(4))
+        message(7, mika, "Mika checked the layout").put("threadRootId", id(4)),
+        message(8, peer, "请 @Mika 看一下 [文档](https://example.org)，`@Mika` 是代码。")
+            .put("mentions", JSONArray().put(mika)),
+        message(9, me, "收到，@小林").put("mentions", JSONArray().put(peer))
     )
 
     private fun blockText(row: JSONObject): String {

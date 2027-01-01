@@ -1333,7 +1333,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                     MarkdownBody(part.text, part.startsInCode, error, prose)
                 }
             }
-            if (groupLine != null) content()
+            if (groupLine != null && room != null) GroupMessageBody(room, groupLine, part.text, content)
             else SelectableMessage(controller, ::snapshot, showSelection, content = content)
         }
     }

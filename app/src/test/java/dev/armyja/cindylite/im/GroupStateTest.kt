@@ -131,6 +131,16 @@ class GroupStateTest : LocalizedTest() {
         return state
     }
 
+    @Test fun mentionsKeepExplicitRecipientsAndReadStateIndependentlyFromSuggestions() {
+        val row = line(1, peer, "@Me").put("mentions", JSONArray().put(self).put(self).put(peer).put(1))
+        val parsed = requireNotNull(row.chatLine(self, room))
+        assertEquals(setOf(self, peer), parsed.mentionIds)
+        assertTrue(parsed.mentionsSelf)
+        assertEquals(emptySet<String>(), row.put("mentions", JSONArray()).chatLine(self, room)?.mentionIds)
+        row.remove("mentions")
+        assertNull(row.chatLine(self, room)?.mentionIds)
+    }
+
     @Test fun displayDirectoryResolvesTheAuthorWithoutAddingSelfToTheComposer() = runTest {
         val avatar = "https://oss.cindy.app/cindy/public/avatar/demo/face.png"
         rows[1].getJSONObject("author").put("avatar", avatar)
