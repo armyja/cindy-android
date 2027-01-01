@@ -570,10 +570,11 @@ internal fun Timeline(
         val entry = history.firstOrNull { it.key == detailId }
         val call = entry?.tool
         if (call != null) {
-            val work = entry.work
+            // Resolve the current range at the tap. Unchanged rows survive live work revisions.
+            val work = entry.workGroup?.let { group -> history.firstOrNull { it.key == group }?.work }
             val read: (suspend (ToolCall) -> ToolCall)? = when {
                 work != null && workReader != null -> { current -> workReader.details(work, current) }
-                controller != null && work == null -> controller::toolDetails
+                controller != null && entry.workGroup == null -> controller::toolDetails
                 else -> null
             }
             ToolDetailSheet(call, read, connected) { detailId = null }
@@ -817,7 +818,7 @@ internal fun Timeline(
                                 controller.taskPicture(row.pictureOwner, url, thumbnail)
                             }
                         }
-                    } else if (row.loadWork != null) {
+                    } else if (row.role == "more" && row.loadWork != null) {
                         WorkPageSlot(row.loadWork, workReader, connected)
                     } else if (marks != null || row.work != null && row.tool == null) {
                         val open = row.key in expanded
@@ -846,6 +847,7 @@ internal fun Timeline(
                         prose = if (streaming && index == 0) prose else null) { id, expanded ->
                             toggleCardExpanded(row.key, id, expanded)
                         }
+                    if (row.role != "more" && row.loadWork != null) WorkPageSlot(row.loadWork, workReader, connected)
                 }
             }
             if (hasOlder) item(key = "older") {
@@ -903,7 +905,7 @@ internal data class Part(
     val pictureSizes: Map<String, dev.armyja.cindylite.tasks.PictureSize> = emptyMap(),
     val ownTaskInput: Boolean = false,
     val sessionOrigin: dev.armyja.cindylite.tasks.SessionOrigin? = null,
-    val work: HistoryWork? = null, val loadWork: WorkPages? = null,
+    val work: HistoryWork? = null, val loadWork: WorkPages? = null, val workGroup: String? = null,
     val attachments: List<dev.armyja.cindylite.tasks.MessageAttachment> = emptyList()
 )
 

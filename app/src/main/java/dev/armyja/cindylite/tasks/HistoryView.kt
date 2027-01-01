@@ -12,9 +12,10 @@ data class HistoryWork(
     val session: String, val key: String, val firstId: String, val lastId: String,
     val start: Long, val end: Long, val streaming: Boolean, val count: Int, val revision: String,
     val firstStored: String?, val lastStored: String?, val liveIds: List<String>, val parent: String?,
-    val images: List<String> = emptyList()
+    val images: List<String> = emptyList(), val messageCount: Int? = null,
+    val contentRevision: String? = null
 ) {
-    internal val retainedChars get() = key.length + firstId.length + lastId.length + revision.length +
+    internal val retainedChars get() = key.length + firstId.length + lastId.length + revision.length + contentRevision.orEmpty().length +
         firstStored.orEmpty().length + lastStored.orEmpty().length + parent.orEmpty().length + liveIds.sumOf { it.length }
 
     internal fun reference(): JSONObject = JSONObject().put("key", key)
@@ -50,7 +51,9 @@ private fun JSONObject.summary(session: String): HistoryWork {
         opt("isStreaming") == true || opt("hasRunningTools") == true,
         contextNumber("toolCount")?.takeIf { it <= 100_000 }?.toInt() ?: 0,
         string("revision").orEmpty(),
-        optionalId("firstStoredMessageId"), optionalId("lastStoredMessageId"), liveIds, optionalId("parentToolUseId"), images)
+        optionalId("firstStoredMessageId"), optionalId("lastStoredMessageId"), liveIds, optionalId("parentToolUseId"), images,
+        contextNumber("messageCount")?.takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt(),
+        optionalId("contentRevision"))
 }
 
 class WorkPatch internal constructor(val base: String, val work: HistoryWork)
@@ -151,12 +154,16 @@ internal suspend fun TaskRpc.viewPage(
     return TaskApi.HistoryPage(rows, next)
 }
 
-/** Lives only while the group is open. Keep bounded tool previews, not raw JSON
- * or complete results. The full per-call sheet still uses the checked around RPC. */
+/** The last raw record can be an invisible result. Keep its real database ID even
+ * when hasMore=false, plus one checkpoint before replaceable live rows. */
 internal class WorkWindow(
     val rows: List<Message> = emptyList(),
     val after: String? = null,
-    val cursors: Set<String> = emptySet()
+    val cursors: Set<String> = emptySet(),
+    val lastRaw: String? = after,
+    val received: Int = 0,
+    val beforeLive: WorkWindow? = null,
+    val incremental: Boolean = false
 )
 
 internal fun interface WorkReader {
@@ -183,11 +190,32 @@ internal suspend fun TaskRpc.workPage(work: HistoryWork, window: WorkWindow): Wo
             raw.add(row)
         }
         if (next != null && (raw.isEmpty() || next != raw.last().string("id"))) badHistory()
-        val rows = joinWorkRows(window.rows, raw)
-        WorkWindow(rows, next, if (next == null) emptySet() else window.cursors + next)
+        val last = raw.lastOrNull()?.string("id")
+        val received = window.received + raw.size
+        if (window.incremental && next == null && work.parent == null && work.liveIds.isEmpty() &&
+            (last != work.lastId || work.messageCount != null && received != work.messageCount)) {
+            throw WorkRangeChanged()
+        }
+        // A live result can complete a stored call. Start the next revision before
+        // that result so its final stored version can replace the provisional value.
+        val liveStart = if (work.liveIds.isEmpty() || window.beforeLive != null) -1 else {
+            val live = work.liveIds.toHashSet()
+            raw.indexOfFirst { it.string("id") in live }
+        }
+        val beforeLive = if (liveStart == -1) window.beforeLive else {
+            val stored = raw.take(liveStart)
+            WorkWindow(joinWorkRows(window, stored), lastRaw = stored.lastOrNull()?.string("id") ?: window.lastRaw,
+                received = window.received + stored.size)
+        }
+        val rows = if (liveStart < 0) joinWorkRows(window, raw)
+            else joinWorkRows(requireNotNull(beforeLive), raw.drop(liveStart))
+        WorkWindow(rows, next, if (next == null) emptySet() else window.cursors + next,
+            last ?: window.lastRaw, received, beforeLive, window.incremental)
     }
 
-private fun joinWorkRows(existing: List<Message>, raw: List<JSONObject>): List<Message> {
+private fun joinWorkRows(window: WorkWindow, raw: List<JSONObject>): List<Message> {
+    val existing = window.rows
+    if (raw.isEmpty()) return existing
     val fresh = visibleMessages(raw).filter { it.tool != null || it.role == "assistant" || it.role == "error" }
     if (existing.isEmpty()) return fresh
     val seen = existing.mapTo(hashSetOf()) { it.id }
@@ -197,6 +225,15 @@ private fun joinWorkRows(existing: List<Message>, raw: List<JSONObject>): List<M
         owners[id] = if (id in owners) -1 else index
     }
     val merged = existing.toMutableList()
+    // Same adjacency rule as visibleMessages, including across a page boundary.
+    // A hidden row in between must break a legacy pair with no toolUseId.
+    val previous = existing.last()
+    val priorCall = previous.tool
+    val head = raw.first()
+    if (previous.id == window.lastRaw && priorCall != null && priorCall.useId == null && priorCall.result == null &&
+        head.string("toolUseId") == null && head.optJSONObject("content")?.string("toolUseId") == null) {
+        head.toolResult()?.let { merged[existing.lastIndex] = previous.copy(tool = priorCall.copy(result = it)) }
+    }
     for (item in raw) {
         if (item.optJSONObject("agentMeta")?.string("parentUuid") != null) continue
         val id = item.string("toolUseId") ?: item.optJSONObject("content")?.string("toolUseId") ?: continue

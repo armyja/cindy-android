@@ -28,7 +28,7 @@ class HistoryViewTest : LocalizedTest() {
     private fun messages(vararg rows: JSONObject) = JSONObject().put("type", "messages")
         .put("messages", JSONArray(rows.toList()))
     private fun group() = JSONObject("""{"type":"work","key":"group","summary":{
-        "key":"group","firstMessageId":"first","lastMessageId":"last","toolCount":560,
+        "key":"group","firstMessageId":"first","lastMessageId":"last","toolCount":560,"messageCount":1120,
         "startedAtMs":10,"endedAtMs":9320,"isStreaming":false,"revision":"base"}}""")
     private fun page(vararg items: JSONObject, more: String? = null) = JSONObject().put("version", 1)
         .put("items", JSONArray(items.toList())).put("hasMore", more != null)
@@ -55,6 +55,7 @@ class HistoryViewTest : LocalizedTest() {
         val first = api.history("s")
         assertEquals(listOf("question", "first", "answer"), first.messages.map { it.id })
         assertEquals(560, first.messages[1].work?.count)
+        assertEquals(1120, first.messages[1].work?.messageCount)
         val parts = TimelineHistory(false).project(first.messages, emptySet())
         assertEquals(listOf("answer/0", "work/first", "question/0"), parts.map { it.key })
         assertEquals(9320L, parts[1].workEnd)

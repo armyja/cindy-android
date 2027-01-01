@@ -3080,11 +3080,12 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         private val lead = sessionRpc
         private val source = if (workerToken == null) lead else workerTargetRpc
 
-        private fun current(work: HistoryWork): Boolean {
+        private fun current(work: HistoryWork, list: Boolean, completed: Boolean = false): Boolean {
             if (visit !== opened || owner == null || auth.accountId != owner || sessionRpc !== lead ||
                 !foreground || !connected || verifyingLink || signingOut || page != Page.CHAT) return false
+            fun matches(row: Message) = row.work?.acceptsRead(work, list, completed) == true
             if (workerToken == null) return selected?.id == work.session && workerPreview == null &&
-                messages.any { it.work == work }
+                messages.any(::matches)
             val preview = workerPreview ?: return false
             val id = when (val target = preview.target) {
                 is WorkerTarget.Local -> target.sessionId
@@ -3093,25 +3094,25 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             }
             return source === workerTargetRpc && workerPreviewCurrent(workerToken, preview) &&
                 preview.connected && !preview.suspended && preview.issue == null && id == work.session &&
-                preview.messages.any { it.work == work }
+                preview.messages.any(::matches)
         }
 
-        private suspend fun <T> read(work: HistoryWork, block: suspend (TaskRpc) -> T): T {
+        private suspend fun <T> read(work: HistoryWork, list: Boolean = false, block: suspend (TaskRpc) -> T): T {
             val rpc = source ?: throw IOException(tr(R.string.lite_not_connected))
-            if (!current(work)) badHistory()
+            if (!current(work, list)) badHistory()
             if (workerToken != null) {
                 val preview = workerPreview ?: badHistory()
                 WorkerApi(lead ?: badHistory()).verify(preview.leadSessionId, workerSource ?: badHistory(), preview.worker, rpc)
-                if (!current(work)) badHistory()
+                if (!current(work, list)) badHistory()
             }
             val result = block(rpc)
             currentCoroutineContext().ensureActive()
-            if (!current(work)) badHistory()
+            if (!current(work, list, completed = true)) badHistory()
             return result
         }
 
         override suspend fun page(work: HistoryWork, window: WorkWindow) =
-            read(work) { it.workPage(work, window) }
+            read(work, list = true) { it.workPage(work, window) }
 
         override suspend fun details(work: HistoryWork, call: ToolCall) =
             read(work) { it.readToolDetails(work.session, call) }

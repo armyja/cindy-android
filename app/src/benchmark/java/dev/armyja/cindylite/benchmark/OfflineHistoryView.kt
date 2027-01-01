@@ -26,6 +26,7 @@ import kotlin.math.roundToInt
 private class HistoryFixture(private val legacy: Boolean) : TaskRpc {
     val pages = AtomicInteger()
     val details = AtomicInteger()
+    val tails = AtomicInteger()
     @Volatile var slow = false
     override fun offersHistoryView() = !legacy
 
@@ -54,7 +55,7 @@ private class HistoryFixture(private val legacy: Boolean) : TaskRpc {
                 val items = if (first) JSONArray().put(item(row("Question")))
                     .put(JSONObject("""{"type":"work","key":"sample","summary":{"key":"sample","toolCount":1,
                         "firstMessageId":"call","lastMessageId":"result","startedAtMs":100,"endedAtMs":1800,
-                        "isStreaming":false,"revision":"sample"}}"""))
+                        "isStreaming":false,"messageCount":2,"revision":"sample"}}"""))
                     // Leave enough space below the pinned header for the detail continuation slot.
                     .put(item(row("Answer", "assistant", "Answer\nA second line\nA third line\nA fourth line")))
                 else JSONArray(List(20) { item(row("Earlier $it")) })
@@ -63,7 +64,15 @@ private class HistoryFixture(private val legacy: Boolean) : TaskRpc {
             }
             "local-db:messages:work-details" -> {
                 details.incrementAndGet()
-                val first = !args.getJSONObject(2).has("after")
+                val cursor = args.getJSONObject(2).optString("after", "")
+                val first = cursor.isEmpty()
+                if (cursor == "result" || cursor == "second") {
+                    tails.incrementAndGet()
+                    delay(360)
+                    val row = if (cursor == "result") tool("second")
+                        else row("second-result", "tool_result", "Done").put("toolUseId", "second")
+                    return JSONObject().put("version", 1).put("messages", JSONArray().put(row)).put("hasMore", false)
+                }
                 if (first && slow) delay(550)
                 val value = if (first) tool("call") else row("result", "tool_result", "Sample result")
                     .put("toolUseId", "call")
@@ -144,6 +153,33 @@ internal fun OfflineHistoryView(legacy: Boolean, done: () -> Unit) {
         val anchored = before != null && before == during && during == after
         var reuse = true
         var delayedHint = false
+        var retained = false
+        var stableFrames = 0
+        fun toolCount(node: SemanticsNode): Int {
+            if (node.config.getOrNull(SemanticsActions.OnClick)?.label == tr(R.string.chat_tool_view)) return 1
+            return node.children.sumOf(::toolCount)
+        }
+        suspend fun checkGrowth(second: Boolean): Boolean {
+            val expected = if (second) 2 else 1
+            val anchor = y(true) ?: return false
+            rows = rows.map { row ->
+                val work = row.work ?: return@map row
+                row.copy(work = work.copy(count = 2, revision = if (second) "r3" else "r2",
+                    lastId = if (second) "second-result" else "second", streaming = !second,
+                    messageCount = if (second) 4 else 3))
+            }
+            val start = withFrameNanos { it }
+            var ok = true
+            var calls: Int
+            do {
+                val time = withFrameNanos { it }
+                val tree = root?.semanticsOwner?.unmergedRootSemanticsNode ?: return false
+                calls = toolCount(tree)
+                if (loading(tree) || calls < expected || y(true) != anchor) ok = false
+                else stableFrames++
+            } while (time - start < 650_000_000L)
+            return ok && calls == 2
+        }
         val firstReads = fixture.details.get()
         if (opened) {
             repeat(3) {
@@ -162,13 +198,18 @@ internal fun OfflineHistoryView(legacy: Boolean, done: () -> Unit) {
                 val early = hintDuring(135)
                 delayedHint = !early && hintDuring(335)
                 delay(430)
+                val added = checkGrowth(false)
+                val settled = checkGrowth(true)
+                retained = added && settled && fixture.tails.get() == 2
             }
         }
         val ok = finished && deferred && anchored && closed && fixture.pages.get() == (if (legacy) 11 else 2) &&
-            (legacy || opened && !fastHint && firstReads == 2 && reuse && delayedHint && fixture.details.get() == 4)
+            (legacy || opened && !fastHint && firstReads == 2 && reuse && delayedHint &&
+                retained && fixture.details.get() == 6)
         Log.i("CindyLiteQA", "historyView=$ok legacy=$legacy pages=" + fixture.pages.get() +
             " deferred=$deferred details=$firstReads reuse=$reuse fastHint=$fastHint slowHint=$delayedHint" +
-            " total=" + fixture.details.get() + " anchor=$before/$during/$after")
+            " total=" + fixture.details.get() + " anchor=$before/$during/$after" +
+            " retained=$retained frames=$stableFrames tails=" + fixture.tails.get())
         done()
     }
 }

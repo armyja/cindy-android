@@ -67,6 +67,7 @@ required = {
     "dev.armyja.cindylite.ui.ShareFilesTest",
     "dev.armyja.cindylite.tasks.SearchContextTest",
     "dev.armyja.cindylite.tasks.HistoryViewTest",
+    "dev.armyja.cindylite.tasks.WorkContinuationTest",
     "dev.armyja.cindylite.tasks.OpeningHistoryTest",
     "dev.armyja.cindylite.ui.TimelineOpeningTest",
     "dev.armyja.cindylite.ui.WorkPageCacheTest",
