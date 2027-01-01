@@ -77,6 +77,14 @@ class TaskApi(private val rpc: TaskRpc) {
 
     suspend fun get(sessionId: String) = session(sessionId).task()
 
+    /** A hit beyond the board page must still be a visible task when opened. */
+    internal suspend fun searchTask(id: String, archived: Boolean): Task {
+        val row = session(id)
+        val status = if (archived) "archived" else "active"
+        if (!row.isSearchTask(status)) throw IOException(tr(R.string.task_not_found))
+        return row.task()
+    }
+
     /** Unlike taskPage, a direct lookup can return private conversations and auxiliary sessions. */
     internal suspend fun visibleTask(sessionId: String): Task? {
         val row = session(sessionId)

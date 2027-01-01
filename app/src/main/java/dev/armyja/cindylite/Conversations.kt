@@ -14,8 +14,17 @@ data class ConversationTarget(val actor: CompanionActor? = null, val group: Chat
     init { require((actor == null) != (group == null)) }
     val name get() = actor?.name ?: requireNotNull(group).name
     val key get() = actor?.let { "buddy/" + it.id } ?: "group/" + requireNotNull(group).id
-    val readOnly get() = group?.let { it.archived || it.topicMode } == true
+    val readOnly get() = group?.let { it.archived || it.topicMode && !it.canPostTopic } == true
 }
+
+private class RoomDraft(
+    val text: String = "", val image: TaskAttachment? = null, val mentions: List<ChatMember> = emptyList(),
+    val quote: ChatLine? = null, val topic: Boolean = false, val title: String = ""
+)
+
+private class MainTimeline(
+    val messages: List<Message>, val lines: Map<String, ChatLine>, val cursor: String?, val input: RoomDraft
+)
 
 /** Cloud rooms have a separate lifecycle. A group ID can never be sent to a desktop task RPC. */
 class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
@@ -83,6 +92,157 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
     private var sampleSize = 0
     private var rosterActive = true
     private var rosterInterrupted = false
+    private var visitOwner: String? = null
+    private val panels = GroupPages(scope, api) {
+        target?.group?.id?.takeIf { roomVisible && api.belongsTo(visitOwner) }
+    }
+    internal val members get() = panels.members
+    internal val membersLoading get() = panels.membersLoading
+    internal val membersError get() = panels.membersError
+    internal val threads get() = panels.threads
+    internal val threadsLoading get() = panels.threadsLoading
+    internal val threadsError get() = panels.threadsError
+    internal val hasOlderThreads get() = panels.hasOlderThreads
+    internal fun loadMembers() = panels.loadMembers()
+    internal fun loadThreads(older: Boolean = false) = panels.loadThreads(older)
+
+    private var lines by mutableStateOf(emptyMap<String, ChatLine>())
+    private var main: MainTimeline? = null
+    private var beforeEdit: RoomDraft? = null
+    internal var thread by mutableStateOf<ChatLine?>(null)
+        private set
+    internal var replyingTo by mutableStateOf<ChatLine?>(null)
+        private set
+    internal var editing by mutableStateOf<ChatLine?>(null)
+        private set
+    internal var mentions by mutableStateOf(emptyList<ChatMember>())
+        private set
+    internal var composingTopic by mutableStateOf(false)
+        private set
+    internal var topicTitle by mutableStateOf("")
+    internal val canPostTopic get() = target?.group?.let {
+        !it.archived && (it.canPostTopic || panels.manager)
+    } == true
+    internal val readOnly get() = target?.group?.let {
+        it.archived || thread?.locked == true || thread == null && it.topicMode && !canPostTopic
+    } == true
+    private val activeGroup get() = roomVisible && target?.group != null && api.belongsTo(visitOwner) && !sending
+    internal val canMention get() = activeGroup && ready && !readOnly && editing == null
+
+    internal fun line(id: String): ChatLine? = lines[id] ?: thread?.takeIf { it.id == id }
+
+    internal fun canReply(row: ChatLine): Boolean {
+        val group = target?.group ?: return false
+        return activeGroup && ready && !group.archived && editing == null && !row.locked && thread?.locked != true &&
+            row.roomId == group.id && line(row.id) == row
+    }
+
+    internal fun canEdit(row: ChatLine) = canReply(row) && !readOnly && row.mine && row.editable && row.id != thread?.id
+
+    internal fun mention(member: ChatMember) {
+        if (canMention && member in members && !member.mine && mentions.none { it.id == member.id })
+            mentions = mentions + member
+    }
+
+    internal fun removeMention(member: ChatMember) {
+        if (!sending) mentions = mentions.filterNot { it.id == member.id }
+    }
+
+    private fun snapshotDraft() = RoomDraft(draft, image, mentions, replyingTo, composingTopic, topicTitle)
+
+    private fun restore(input: RoomDraft) {
+        draft = input.text
+        image = input.image
+        mentions = input.mentions
+        replyingTo = input.quote
+        composingTopic = input.topic
+        topicTitle = input.title
+        editing = null
+        beforeEdit = null
+    }
+
+    internal fun reply(line: ChatLine) {
+        if (!canReply(line)) return
+        if (target?.group?.topicMode == true && thread == null) openThread(line)
+        else replyingTo = line
+    }
+
+    internal fun edit(line: ChatLine) {
+        if (!canEdit(line)) return
+        val saved = snapshotDraft()
+        restore(RoomDraft(text = line.editText))
+        beforeEdit = saved
+        editing = line
+    }
+
+    internal fun startTopic() {
+        if (!activeGroup || !canPostTopic || thread != null || editing != null) return
+        replyingTo = null
+        composingTopic = true
+    }
+
+    internal fun cancelAction() {
+        if (sending) return
+        beforeEdit?.let { restore(it); return }
+        replyingTo = null
+        composingTopic = false
+        topicTitle = ""
+    }
+
+    private fun stopReading() {
+        updates?.cancel()
+        reader?.cancel()
+        idleChecks = 0
+        newestSequence = null
+        sampleSize = 0
+        historyBusy = false
+        loading = false
+        error = null
+        sendError = null
+    }
+
+    private fun draftKey(item: ConversationTarget, root: ChatLine?) =
+        if (root == null) item.key else item.key + "/thread/" + root.id
+
+    internal fun openThread(root: ChatLine) {
+        val item = target ?: return
+        if (!activeGroup || editing != null || thread != null || root.threadRootId != null ||
+            root.roomId != item.group?.id || !chatUuid.matches(root.id) ||
+            lines[root.id] != root && threads.none { it.root == root }) return
+        stopReading()
+        main = MainTimeline(messages, lines, cursor, snapshotDraft())
+        thread = root
+        restore(RoomDraft(text = drafts[draftKey(item, root)].orEmpty()))
+        messages = emptyList()
+        lines = emptyMap()
+        cursor = null
+        ready = false
+        refresh()
+    }
+
+    private fun restoreMain(parent: MainTimeline) {
+        main = null
+        thread = null
+        restore(parent.input)
+        messages = parent.messages
+        lines = parent.lines
+        cursor = parent.cursor
+    }
+
+    private fun saveText(key: String, value: String) {
+        if (value.isBlank()) drafts.remove(key) else drafts[key] = value
+    }
+
+    internal fun closeThread(): Boolean {
+        val parent = main ?: return false
+        if (sending) return true
+        stopReading()
+        target?.let { saveText(draftKey(it, thread), beforeEdit?.text ?: draft) }
+        restoreMain(parent)
+        ready = false
+        refresh(quiet = true)
+        return true
+    }
 
     fun rosterForeground(active: Boolean, visible: Boolean) {
         rosterActive = active
@@ -212,6 +372,10 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
 
     fun open(item: ConversationTarget) {
         close()
+        val owner = runCatching { api.owner() }.getOrNull() ?: return
+        if (rosterOwner != null && rosterOwner != owner) { clear(); return }
+        rosterOwner = owner
+        visitOwner = owner
         target = item
         recent.get(key(item))?.let {
             messages = it.rows
@@ -219,6 +383,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
         }
         draft = drafts[item.key].orEmpty()
         foreground(true)
+        if (item.group?.topicMode == true && !item.group.canPostTopic) loadMembers()
     }
 
     fun foreground(active: Boolean) {
@@ -226,6 +391,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
         roomVisible = active
         updates?.cancel()
         if (!active) {
+            panels.stop()
             // A send or an explicit page request may still finish. Stop all automatic reads.
             if (quietRead) {
                 reader?.cancel()
@@ -249,7 +415,9 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
 
     private fun read(older: Boolean, quiet: Boolean, poll: Boolean) {
         val current = target ?: return
-        if (!roomVisible || sending || reader?.isActive == true || older && cursor == null) return
+        val owner = visitOwner ?: return
+        if (!roomVisible || sending || reader?.isActive == true || older && cursor == null || !api.belongsTo(owner)) return
+        val root = thread?.id
         updates?.cancel()
         quietRead = quiet
         historyBusy = true
@@ -276,17 +444,24 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
                 // A sample can only prove the tip unchanged. Never merge a partial page or
                 // advance a history cursor from it. Periodically re-read older edits too.
                 if (poll && idleChecks % 5 != 0) {
-                    val sample = api.probeHistory(room)
-                    ensureActive()
+                    val sample = api.probeHistory(room, root)
+                    api.checkOwner(owner)
                     val tip = sample.messages.filter { boundary == 0L || it.createdAt > boundary }.map { it.message() }
                     if (sample.newestSequence == newestSequence && sample.sampleSize == sampleSize &&
-                        tip == messages.takeLast(tip.size)) {
+                        tip == messages.takeLast(tip.size) &&
+                        (current.group == null || sample.messages.all { lines[it.id] == it })) {
                         idleChecks++
                         return@launch
                     }
                 }
-                val page = api.history(room, if (older) cursor else null)
-                ensureActive()
+                if (root != null && !older) {
+                    val checked = api.threadRoot(room, root)
+                    api.checkOwner(owner)
+                    if (checked.id != root || checked.roomId != room) throw ChatError(0, "THREAD_UNAVAILABLE")
+                    thread = checked
+                }
+                val page = api.history(room, if (older) cursor else null, root)
+                api.checkOwner(owner)
                 val visible = page.messages.filter { boundary == 0L || it.createdAt > boundary }
                 val rows = visible.map { it.message() }
                 val oldCursor = cursor
@@ -306,22 +481,43 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
                     }
                 }
                 val unchanged = messages == merged && oldCursor == cursor
+                if (current.group != null) {
+                    val byId = visible.associateBy { it.id }
+                    lines = buildMap {
+                        for (message in merged) {
+                            val row = byId[message.id] ?: lines[message.id] ?: continue
+                            put(message.id, row)
+                        }
+                    }
+                }
                 if (!older) {
                     idleChecks = if (poll && unchanged && newestSequence == page.newestSequence) idleChecks + 1 else 0
                     newestSequence = page.newestSequence
                     sampleSize = page.sampleSize
-                    if (!poll || !unchanged) snippets[room] = ChatSnippet(current.actor?.id, visible.lastOrNull(), clearedAt = boundary)
+                    if (root == null && (!poll || !unchanged))
+                        snippets[room] = ChatSnippet(current.actor?.id, visible.lastOrNull(), clearedAt = boundary)
                 }
                 if (!poll || !unchanged) {
                     messages = merged
-                    recent.put(key(current), messages, cursor)
+                    if (root == null) recent.put(key(current), messages, cursor)
                 }
                 ready = true
                 error = null
             } catch (e: Exception) {
                 ensureActive()
-                if (e is ChatError && e.status in setOf(401, 403, 404, 410)) {
+                if (e is ChatError && root != null && (e.code == "THREAD_UNAVAILABLE" || e.status in setOf(404, 410))) {
+                    main?.let(::restoreMain)
+                    panels.remove(root)
+                    lines = lines - root
+                    messages = messages.filterNot { it.id == root }
+                    evict(current.key)
+                    ready = false
+                } else if (e is ChatError && e.status in setOf(401, 403, 404, 410)) {
+                    main?.let(::restoreMain)
+                    lines = emptyMap()
+                    panels.clear()
                     messages = emptyList()
+                    cursor = null
                     ready = false
                     dropRoom(current.key)
                 }
@@ -342,7 +538,9 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
 
     internal suspend fun preview(mediaId: String, thumbnail: Boolean): TaskAttachment? {
         val current = target ?: return null
-        fun visible() = target === current && messages.any { mediaId in it.imageIds }
+        val root = thread?.id
+        fun visible() = target === current && api.belongsTo(visitOwner) && thread?.id == root &&
+            (messages.any { mediaId in it.imageIds } || thread?.imageIds?.contains(mediaId) == true)
         if (!visible()) return null
         val scopeKey = key(current)
         val cacheId = if (thumbnail) "thumb/$mediaId" else mediaId
@@ -372,9 +570,36 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
     fun send() {
         val room = roomId ?: return
         val current = target ?: return
+        val owner = visitOwner ?: return
         val value = draft.trim()
         val picture = image
-        if (sending || !ready || current.readOnly || value.isBlank() && picture == null) return
+        val edit = editing
+        val reply = replyingTo
+        val root = thread?.id
+        val tagged = mentions
+        if (sending || !ready || readOnly || !api.belongsTo(owner) || value.isBlank() && picture == null) return
+        if (edit != null) {
+            val live = lines[edit.id]
+            if (live == null || !live.editable || !live.mine || live.revision != edit.revision ||
+                live.editText != edit.editText || live.locked || picture != null) {
+                sendError = tr(R.string.group_api_edit_conflict)
+                return
+            }
+        }
+        if (reply != null && line(reply.id)?.revision != reply.revision) {
+            sendError = tr(R.string.group_api_quote_missing)
+            return
+        }
+        if (tagged.any { selected -> members.none { it.id == selected.id } }) {
+            sendError = tr(R.string.lite_chat_input_invalid)
+            return
+        }
+        val title = topicTitle.trim().takeIf { composingTopic && root == null && edit == null }
+        if (root == null && edit == null && (current.group?.topicMode == true || composingTopic) && title.isNullOrBlank()) {
+            startTopic()
+            sendError = tr(R.string.group_api_title)
+            return
+        }
         if (value.codePointCount(0, value.length) > 8_000) {
             sendError = tr(R.string.lite_message_length)
             return
@@ -388,19 +613,38 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
         sender = scope.launch {
             var confirmed = false
             try {
-                val receipt = if (picture == null) api.send(room, value) else api.sendImage(room, picture, value)
-                ensureActive()
+                val ids = tagged.map { it.id }
+                val receipt = when {
+                    edit != null -> api.edit(room, edit, value)
+                    picture != null -> api.sendImage(room, picture, value, ids, reply?.id, root, title)
+                    else -> api.send(room, value, mentions = ids, replyToId = reply?.id, threadRootId = root, title = title)
+                }
+                api.checkOwner(owner)
+                if (receipt.roomId != room || receipt.threadRootId != root || !receipt.mine ||
+                    edit != null && receipt.id != edit.id) throw ChatError(0, "MESSAGE_UNCONFIRMED")
                 if (picture != null) receipt.imageIds.singleOrNull()?.let { pictures.put(key(current), it, listOf(picture)) }
-                messages = (messages + receipt.message()).distinctBy { it.id }
-                snippets[room] = ChatSnippet(current.actor?.id, receipt, clearedAt = boundary)
-                recent.put(key(current), messages, cursor)
-                if (draft.trim() == value) draft = ""
-                image = null
-                drafts.remove(current.key)
+                if (current.group != null) lines = lines + (receipt.id to receipt)
+                messages = if (edit != null) messages.map { if (it.id == edit.id) receipt.message() else it }
+                    else (messages + receipt.message()).distinctBy { it.id }
+                if (root == null) {
+                    if (messages.lastOrNull()?.id == receipt.id)
+                        snippets[room] = ChatSnippet(current.actor?.id, receipt, clearedAt = boundary)
+                    recent.put(key(current), messages, cursor)
+                }
+                if (edit != null) restore(beforeEdit ?: RoomDraft())
+                else {
+                    if (draft.trim() == value) draft = ""
+                    if (image === picture) image = null
+                    replyingTo = null
+                    mentions = emptyList()
+                    composingTopic = false
+                    topicTitle = ""
+                }
+                saveText(draftKey(current, thread), draft)
                 confirmed = true
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 ensureActive()
-                sendError = tr(R.string.lite_send_unknown)
+                sendError = (e as? ChatError)?.message ?: tr(R.string.lite_send_unknown)
             } finally {
                 if (isActive) {
                     sending = false
@@ -413,7 +657,16 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
     fun dismissSendError() { sendError = null }
 
     fun close() {
-        target?.let { if (draft.isNotBlank()) drafts[it.key] = draft else drafts.remove(it.key) }
+        target?.let { current ->
+            saveText(draftKey(current, thread), beforeEdit?.text ?: draft)
+            main?.let { saveText(current.key, it.input.text) }
+        }
+        restore(RoomDraft())
+        panels.clear()
+        lines = emptyMap()
+        thread = null
+        main = null
+        visitOwner = null
         updates?.cancel()
         roomVisible = false
         quietRead = false
@@ -427,12 +680,10 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
         sending = false
         loading = false
         roomId = null
-        image = null
         target = null
         cursor = null
         error = null
         sendError = null
-        draft = ""
         boundary = 0L
         messages = emptyList()
     }

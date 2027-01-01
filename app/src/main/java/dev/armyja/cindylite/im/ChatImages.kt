@@ -16,7 +16,6 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.Response
 import okio.BufferedSink
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.InetAddress
@@ -48,20 +47,21 @@ internal val imageUploads by lazy {
         .build()
 }
 
-suspend fun ChatApi.sendImage(roomId: String, image: TaskAttachment, text: String): ChatLine =
-    sendImageVia(roomId, image, text, imageUploads)
+suspend fun ChatApi.sendImage(
+    roomId: String, image: TaskAttachment, text: String, mentions: List<String> = emptyList(),
+    replyToId: String? = null, threadRootId: String? = null, title: String? = null
+): ChatLine = sendImageVia(roomId, image, text, imageUploads, mentions, replyToId, threadRootId, title)
 
 internal suspend fun ChatApi.sendImageVia(
-    roomId: String, image: TaskAttachment, text: String, uploadClient: OkHttpClient
+    roomId: String, image: TaskAttachment, text: String, uploadClient: OkHttpClient,
+    mentions: List<String> = emptyList(), replyToId: String? = null, threadRootId: String? = null, title: String? = null
 ): ChatLine {
     val owner = owner()
-    if (!chatUuid.matches(roomId)) throw ChatError(0, "INVALID_CHAT_REQUEST")
-    if (text.codePointCount(0, text.length) > 8_000) throw ChatError(0, "TOO_LONG")
     val name = image.name.trim()
     val type = image.checkedImageType()
-    val self = me()
     val base = "/conversations/$roomId"
     val operation = UUID.randomUUID().toString()
+    val pending = prepareMessage(owner, roomId, operation, text, mentions, replyToId, threadRootId, title)
     val prepare = JSONObject().put("operationId", "media:$operation")
         .put("name", name).put("type", type).put("size", image.bytes.size)
     val signed = request(owner, "$base/media", prepare) as? JSONObject ?: invalidResponse()
@@ -74,14 +74,7 @@ internal suspend fun ChatApi.sendImageVia(
     if (seal !== JSONObject.NULL && (seal !is JSONObject || seal.opt("ok") == false ||
             seal.has("id") && seal.opt("id") != media)) invalidResponse()
 
-    val content = JSONArray()
-    if (text.isNotBlank()) content.put(JSONObject().put("type", "text").put("text", text))
-    content.put(JSONObject().put("type", "media").put("mediaId", media).put("caption", name))
-    val message = JSONObject().put("operationId", operation).put("content", content).put("mentions", JSONArray())
-    val receipt = request(owner, "$base/messages", message) as? JSONObject
-        ?: throw ChatError(0, "MESSAGE_UNCONFIRMED")
-    return receipt.chatLine(self, roomId)?.takeIf { it.mine && media in it.imageIds }
-        ?: throw ChatError(0, "MESSAGE_UNCONFIRMED")
+    return pending.deliver(this, media, name)
 }
 
 internal class ImageReadIssue(message: String) : IOException(message)

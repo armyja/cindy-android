@@ -13,6 +13,9 @@ import dev.armyja.cindylite.agentnet.AgentIdentity
 import dev.armyja.cindylite.agentnet.AgentAccount
 import dev.armyja.cindylite.agentnet.enrollmentRevoked
 import dev.armyja.cindylite.ui.preloadBuddyAvatars
+import dev.armyja.cindylite.ui.BoardSearchHit
+import dev.armyja.cindylite.ui.SearchScope
+import dev.armyja.cindylite.ui.SearchStore
 import dev.armyja.cindylite.net.*
 import dev.armyja.cindylite.tasks.*
 import kotlinx.coroutines.*
@@ -135,9 +138,11 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     val scopeId get() = if (allDevices) "all" else if (origins.isNotEmpty()) origins.first().pc?.id else computer?.id
     var verifyingLink by mutableStateOf(false)
         private set
-    var targetMessage by mutableStateOf<String?>(null)
-        private set
-    fun consumeTarget() { targetMessage = null }
+    private data class MessageTarget(val id: String, val search: Boolean)
+    private var messageTarget by mutableStateOf<MessageTarget?>(null)
+    val targetMessage get() = messageTarget?.id
+    internal val searchAnchor get() = messageTarget?.search == true
+    fun consumeTarget() { messageTarget = null }
     private var resolveJob: Job? = null
     private var enrichment: Job? = null
     var tasks by mutableStateOf(emptyList<Task>())
@@ -445,6 +450,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
 
     // This index outlives individual relay connections. A scope change must not discard it.
     private fun forgetBoards() {
+        searchStore.clear()
         cancelArchives()
         archives = emptyList()
         stopUsage()
@@ -509,7 +515,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             disconnect(resetScope = false)
             origins.clear()
             verifyingLink = false
-            targetMessage = null
+            consumeTarget()
             page = Page.TASKS
             allDevices = true
             collectionIssue = tr(R.string.lite_device_changed)
@@ -779,6 +785,74 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             link.close()
             agent?.close()
         }
+    }
+
+    internal val searchStore = SearchStore()
+    internal val searchScope: SearchScope?
+        get() {
+            val owner = auth.accountId ?: return null
+            if (signingOut || tab != Tab.TASKS || inTaskLink || readingBuddy ||
+                page != Page.TASKS && page != Page.CHAT) return null
+            val device = if (allDevices) null else computer?.id ?: return null
+            val targets = computers.availableDesktops().filter { device == null || it.id == device }
+            return SearchScope(owner, encrypted, device, targets)
+        }
+
+    internal suspend fun searchComputer(
+        expected: SearchScope, pc: Computer, keyword: String, archived: Boolean
+    ): List<BoardSearchHit> {
+        fun checkAccess() {
+            if (!foreground || searchScope != expected || pc !in expected.desktops) throw LoginRequired()
+        }
+        checkAccess()
+        suspend fun read(rpc: TaskRpc): List<TaskContentHit> {
+            checkAccess()
+            return withContext(Dispatchers.Default) {
+                rpc.searchTaskContent(keyword, pc.id, expected.owner, archived)
+            }
+        }
+        val active = sessionRpc?.takeIf { connected && computer?.id == pc.id }
+        val rows = if (active != null) read(active) else withBoardLink(pc) { read(it) }
+        currentCoroutineContext().ensureActive()
+        checkAccess()
+        val reserved = buddyLists.entries.firstOrNull { it.key.id == pc.id }?.value.orEmpty()
+            .mapNotNullTo(hashSetOf()) { it.sessionId }
+        return rows.filterNot { it.task.id in reserved }
+            .map { BoardSearchHit(pc, it.task, it.snippet, it.clientId, expected) }
+    }
+
+    internal fun openSearchHit(hit: BoardSearchHit) {
+        val scope = searchScope ?: return
+        if (hit.scope != scope || !foreground || sending || page != Page.TASKS && !canSwitchTask) return
+        val target = scope.desktops.singleOrNull { it.id == hit.computer.id } ?: return
+        val id = hit.task.id
+        if (buddyLists.any { (pc, list) -> pc.id == target.id && list.any { it.sessionId == id } }) return
+        if (page == Page.CHAT && selected?.id == id && computer?.id == target.id) {
+            messageTarget = hit.clientId?.let { MessageTarget(it, true) }
+            return
+        }
+        val listed = (if (hit.task.archived) archivedBoards else boards).singleOrNull { it.computer.id == target.id }
+            ?.tasks?.singleOrNull { it.id == id }
+        selected?.let { publishTask(previews.resolve(keyFor(it.id), it, messages, live)) }
+        if (allDevices) {
+            collectionInterrupted = collectionJob?.isActive == true
+            devicesJob?.cancel()
+        }
+        depart(target)
+        messageTarget = hit.clientId?.let { MessageTarget(it, true) }
+        loading = true
+        verifyingLink = listed == null
+        enterTask(listed ?: hit.task, false, ChatVisit())
+        if (!connected) startLink()
+    }
+
+    internal suspend fun runAutomation(pc: Computer, schedule: Automation): TriggerResult {
+        val owner = auth.accountId ?: return TriggerResult.STALE
+        val protocol = encrypted
+        fun visible() = foreground && owner == auth.accountId && protocol == encrypted &&
+            tab == Tab.PROFILE && page == Page.TASKS && computers.any { it.id == pc.id && it.enabled && it.online }
+        if (!visible()) return TriggerResult.STALE
+        return readProfileDevice(pc) { rpc -> AutomationApi(rpc).runNow(schedule, ::visible) }
     }
 
     internal suspend fun <T> readAutomations(pc: Computer, read: suspend (TaskRpc) -> T): T =
@@ -1459,7 +1533,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             resolveJob?.cancel()
             resolveJob = viewModelScope.launch {
                 try {
-                    val found = remote.get(id)
+                    val found = if (inTaskLink) remote.get(id)
+                    else remote.searchTask(id, archived = selected?.archived == true)
                     ensureActive()
                     if (api !== remote || selected?.id != id) return@launch
                     selected = found
@@ -2080,7 +2155,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (pc.id == computer?.id && selected?.id == ref.sessionId) {
-            targetMessage = ref.messageId
+            messageTarget = ref.messageId?.let { MessageTarget(it, false) }
             return
         }
         if (origins.size >= 12) { notices.trySend(tr(R.string.lite_link_depth)); return }
@@ -2089,7 +2164,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         if (from.task == null) conversations.foreground(false)
         depart(pc)
         verifyingLink = true
-        targetMessage = ref.messageId
+        messageTarget = ref.messageId?.let { MessageTarget(it, false) }
         loading = true
         enterTask(Task(ref.sessionId, tr(R.string.lite_linked_task), null, "", "", 0L, false, ""), false, ChatVisit())
         if (!connected) startLink()
@@ -2112,7 +2187,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         issue = null
         loading = false
         verifyingLink = false
-        targetMessage = null
+        consumeTarget()
         if (destination?.id != computer?.id) {
             disconnect(resetScope = false)
             computer = destination
@@ -2137,10 +2212,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     fun back() {
         if (sending) { notices.trySend(tr(R.string.lite_confirm_wait)); return }
         if (page == Page.CHAT && origins.isNotEmpty()) { returnFromLink(); return }
-        targetMessage = null
+        consumeTarget()
         when (page) {
             Page.ROOM -> {
-                if (conversations.sending) return
+                if (conversations.sending || conversations.closeThread()) return
                 conversations.close()
                 page = Page.TASKS
             }
@@ -2213,7 +2288,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             origins.clear()
             visit = ChatVisit()
             verifyingLink = false
-            targetMessage = null
+            consumeTarget()
             allDevices = false
             collectionIssue = null
         }

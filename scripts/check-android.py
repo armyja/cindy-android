@@ -42,7 +42,9 @@ for report in (build / "test-results/testDebugUnitTest").glob("TEST-*.xml"):
         suites.add(name)
         total += int(suite.attrib["tests"])
 required = {"AgentTunnelNativeTest", "AgentTunnelTest", "ForegroundSyncTest", "VisibleTimersTest",
-            "ChatPollingTest", "BoardRefreshTest", "CardSegmentsTest", "MessageSlicesTest", "LocalizationTest"}
+            "ChatPollingTest", "BoardRefreshTest", "CardSegmentsTest", "MessageSlicesTest", "LocalizationTest",
+            "BoardSearchSessionTest", "TaskContentSearchTest", "BoardSearchRowsTest", "SearchContextTest",
+            "GroupStateTest", "AutomationTriggerTest", "WebLinksTest"}
 require(not required - suites, f"Missing suites: {sorted(required - suites)}")
 
 aapt = Path(os.environ["ANDROID_HOME"]) / "build-tools/35.0.0/aapt"

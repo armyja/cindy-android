@@ -86,7 +86,8 @@ class ChatBenchmarkActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                     var run by remember { mutableIntStateOf(0) }
                     key(run) {
-                        if (intent.getBooleanExtra("cards", false)) OfflineCards()
+                        if (intent.getBooleanExtra("group", false)) OfflineGroup()
+                        else if (intent.getBooleanExtra("cards", false)) OfflineCards()
                         else if (intent.getBooleanExtra("plan", false)) OfflineApproval(plan = true)
                         else if (intent.getBooleanExtra("approval", false)) OfflineApproval()
                         else if (intent.getBooleanExtra("setup", false)) OfflineSetup()

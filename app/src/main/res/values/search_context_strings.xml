@@ -1,0 +1,8 @@
+<resources>
+    <string name="search_context_title">消息上下文</string>
+    <string name="search_context_focus">回到匹配的消息</string>
+    <string name="search_context_match">匹配的消息</string>
+    <string name="search_context_partial">仅显示部分内容</string>
+    <string name="search_context_loading">正在读取原文…</string>
+    <string name="search_context_failed">暂时无法读取原文，消息可能已被清除或撤回。</string>
+</resources>

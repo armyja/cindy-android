@@ -1,6 +1,14 @@
 <resources>
     <string name="automation_title">Automations</string>
-    <string name="automation_hint">Tap an automation to see its run history</string>
+    <string name="automation_hint">Review history or run an automation</string>
+    <string name="automation_run_now">Run now</string>
+    <string name="automation_run_confirm">Run this automation now?</string>
+    <string name="automation_run_explain">%1$s will run “%2$s”. This may use credits or perform external actions.</string>
+    <string name="automation_dispatching">Sending…</string>
+    <string name="automation_submitted">Submitted. Refresh the history for the result.</string>
+    <string name="automation_rejected">The computer declined this run.</string>
+    <string name="automation_stale">The automation or computer changed. Recheck the list.</string>
+    <string name="automation_uncertain">Run status unknown. Refresh the history before trying again.</string>
     <string name="automation_all">All online computers</string>
     <string name="automation_missing">Computer unavailable</string>
     <string name="automation_offline">No computers available</string>

@@ -1,0 +1,153 @@
+package dev.armyja.cindylite.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.armyja.cindylite.Conversations
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.im.ChatLine
+import dev.armyja.cindylite.tasks.previewLine
+import dev.armyja.cindylite.tr
+
+@Composable
+internal fun RoomHeader(state: Conversations, back: () -> Unit, refresh: () -> Unit) {
+    val room = state.target ?: return
+    state.thread?.let {
+        GroupThreadHeader(it, back, state)
+        return
+    }
+    var browsing by remember(room.key) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr(R.string.wb_back)) }
+        Text(room.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (room.group != null) IconButton({ browsing = true }, enabled = state.editing == null && !state.sending) {
+            Icon(Icons.Rounded.Forum, tr(R.string.group_panel_topics), Modifier.size(21.dp))
+        }
+        IconButton(refresh, enabled = !state.loading && !state.sending) {
+            Icon(Icons.Rounded.Refresh, tr(R.string.chat_refresh), Modifier.size(21.dp))
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .55f))
+    if (browsing) GroupThreads(state, state::startTopic) { browsing = false }
+}
+
+internal fun groupMessageActions(state: Conversations, line: ChatLine): Map<Int, () -> Unit> = buildMap {
+    val threadRoot = state.thread == null && line.threadRootId == null
+    val topic = state.target?.group?.topicMode == true
+    val reply = state.canReply(line)
+    if (reply && !(threadRoot && topic)) put(R.string.group_reply) { state.reply(line) }
+    if (threadRoot && state.editing == null && !state.sending && (reply || line.replyCount > 0 || topic)) {
+        val label = if (line.replyCount > 0 || topic) R.string.group_thread else R.string.group_start
+        put(label) { state.openThread(line) }
+    }
+    if (state.canEdit(line)) put(R.string.group_edit) { state.edit(line) }
+}
+
+@Composable
+internal fun GroupActionMenu(line: ChatLine, actions: Map<Int, () -> Unit>) {
+    if (actions.isEmpty()) return
+    val colors = MaterialTheme.colorScheme
+    val thread = actions[R.string.group_thread]
+    if (thread != null && line.replyCount > 0) {
+        Text(replyCount(line.replyCount), Modifier.clickable(role = Role.Button, onClick = thread)
+            .padding(horizontal = 5.dp), style = MaterialTheme.typography.labelSmall, color = colors.primary)
+    }
+    Box {
+        var expanded by remember(line.id) { mutableStateOf(false) }
+        Box(Modifier.size(36.dp, 22.dp).clickable(role = Role.Button) { expanded = true },
+            contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.MoreHoriz, tr(R.string.group_actions), Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+        }
+        if (expanded) LiteDropdownMenu(true, { expanded = false }) {
+            for ((label, action) in actions) DropdownMenuItem(text = { Text(tr(label)) },
+                onClick = { expanded = false; action() })
+        }
+    }
+}
+
+@Composable
+internal fun GroupQuote(author: String, excerpt: String, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Row(modifier.padding(vertical = 2.dp).height(IntrinsicSize.Min)
+        .background(colors.surfaceContainer, RoundedCornerShape(6.dp)),
+        verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.width(3.dp).fillMaxHeight().background(colors.primary))
+        Text(tr(R.string.group_panel_line, author, excerpt), Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            color = colors.onSurfaceVariant)
+    }
+}
+
+// Only a single keystroke at a word boundary can open a sheet. Leave pasted text and email intact.
+internal fun opensMemberPicker(previous: String, next: String): Boolean =
+    next.length == previous.length + 1 && next.endsWith('@') &&
+        (previous.isEmpty() || previous.last().isWhitespace()) && next.startsWith(previous)
+
+@Composable
+internal fun GroupComposerContext(state: Conversations) {
+    if (state.target?.group == null) return
+    val original = state.replyingTo
+    if (original != null || state.editing != null || state.composingTopic) {
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            when {
+                state.editing != null -> Text(tr(R.string.group_edit), Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                original != null -> GroupQuote(original.author, remember(original) {
+                    previewLine(original.text).ifBlank { original.mediaLabels.values.firstOrNull() ?: tr(R.string.lite_attachment) }
+                }, Modifier.weight(1f))
+                else -> {
+                    val focus = remember { FocusRequester() }
+                    val manager = LocalFocusManager.current
+                    val title = state.topicTitle
+                    BasicTextField(title, { if (it.codePointCount(0, it.length) <= 80) state.topicTitle = it },
+                        Modifier.weight(1f).focusRequester(focus), singleLine = true, readOnly = state.sending,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { manager.moveFocus(FocusDirection.Next) }),
+                        textStyle = MaterialTheme.typography.titleSmall.copy(color = MaterialTheme.colorScheme.onSurface),
+                        decorationBox = { input ->
+                            Box {
+                                if (title.isEmpty()) Text(tr(R.string.group_title),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                                input()
+                            }
+                        })
+                    Text("${title.codePointCount(0, title.length)}/80", style = MaterialTheme.typography.labelSmall)
+                    LaunchedEffect(Unit) { focus.requestFocus() }
+                }
+            }
+            IconButton(state::cancelAction, enabled = !state.sending, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Rounded.Close, tr(R.string.wb_cancel), Modifier.size(18.dp))
+            }
+        }
+    }
+    if (state.mentions.isNotEmpty()) LazyRow(contentPadding = PaddingValues(horizontal = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(state.mentions, key = { it.id }) { member ->
+            InputChip(selected = true, onClick = { state.removeMention(member) }, enabled = !state.sending,
+                label = { Text("@${member.name}", Modifier.widthIn(max = 160.dp), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                trailingIcon = { Icon(Icons.Rounded.Close, tr(R.string.group_remove_mention), Modifier.size(14.dp)) })
+        }
+    }
+}

@@ -79,10 +79,16 @@ private class BoardDates(language: String) {
 private fun String.projectName() = trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
     .ifBlank { if (isBlank()) tr(R.string.wb_standalone) else this }
 
-internal data class BoardEntry(val computer: Computer, val task: Task, val alert: Attention?) {
+internal data class BoardEntry(
+    val computer: Computer,
+    val task: Task,
+    val alert: Attention?,
+    val hit: BoardSearchHit? = null,
+    val listed: Boolean = true
+) {
     val id = task.id
     // Device IDs may themselves contain slashes. Prefix the length to keep keys unambiguous.
-    val key = "task/${computer.id.length}/${computer.id}/$id"
+    val key = boardTaskKey(computer.id, id)
     val group = when {
         task.archived -> Group.ARCHIVED
         task.requiresAttention(alert) -> Group.ACTION
@@ -109,11 +115,14 @@ internal data class BoardEntry(val computer: Computer, val task: Task, val alert
                 Period.WEEK -> if (day !in today.minusDays(6)..today) return false
             }
         }
-        return query.isEmpty() || computer.name.contains(query, true) ||
-            title.contains(query, true) || path.contains(query, true) ||
-            preview.contains(query, true) || task.agent.contains(query, true) ||
-            task.model.contains(query, true)
+        return matchesText(query)
     }
+
+    fun matchesText(query: String) = query.isEmpty() || computer.name.contains(query, true) ||
+        title.contains(query, true) || path.contains(query, true) ||
+        preview.contains(query, true) || task.agent.contains(query, true) ||
+        task.model.contains(query, true) || task.buddyName?.contains(query, true) == true ||
+        task.providerId?.contains(query, true) == true
 }
 
 internal fun boardEntries(boards: List<BoardSnapshot>, archived: Boolean = false): List<BoardEntry> =
@@ -163,16 +172,27 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
         val visible = if (archived) boards.filter { it.computer.id in archiveTargets } else boards
         boardEntries(visible, archived)
     }
-    val projects = remember(entries) { entries.map { it.path }.distinct().sorted() }
     var searching by rememberSaveable(scope) { mutableStateOf(false) }
     var searchFocused by remember(scope) { mutableStateOf(false) }
     var query by rememberSaveable(scope) { mutableStateOf("") }
     var project by rememberSaveable(scope) { mutableStateOf<String?>(null) }
     var period by rememberSaveable(scope) { mutableStateOf<Period?>(null) }
     var folded by rememberSaveable(scope) { mutableIntStateOf(0) }
-    val filtered = query.isNotBlank() || status != null || period != null || project != null
-    val groups = remember(entries, query, project, status, period, today) {
-        entries.filter { it.matches(query.trim(), project, status, period, today) }
+    val term = if (searching) query.trim() else ""
+    val search = rememberBoardSearch(vm, term, archived)
+    val devices = if (all) vm.computers else listOfNotNull(vm.computer)
+    val rows = if (term.isEmpty()) entries else {
+        val buddies = if (search.hits.isEmpty()) emptyMap() else vm.buddyLists
+        remember(entries, term, search.hits, devices, archived, buddies) {
+            boardSearchRows(entries, term, search.hits, devices, archived, buddies)
+        }
+    }
+    val projects = remember(entries, rows) {
+        (entries.asSequence() + rows.asSequence().filterNot { it.listed }).map { it.path }.distinct().sorted().toList()
+    }
+    val filtered = term.isNotEmpty() || status != null || period != null || project != null
+    val groups = remember(rows, project, status, period, today) {
+        rows.filter { it.matches("", project, status, period, today) }
             .groupBy { it.section }
     }
     var exposed by remember(scope, groups, folded, detail) {
@@ -203,7 +223,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                     modifier = Modifier.weight(1f).focusRequester(focus).onFocusChanged { searchFocused = it.isFocused },
                     singleLine = true,
                     shape = RoundedCornerShape(20.dp), placeholder = {
-                        Text(tr(R.string.wb_search_hint), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(tr(R.string.board_search_hint), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     },
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -223,7 +243,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                         }
                     }
                 }
-                if (entries.isNotEmpty()) IconButton(onClick = { searching = true }) {
+                if (entries.isNotEmpty() || devices.any { it.enabled && it.online }) IconButton(onClick = { searching = true }) {
                     Icon(Icons.Rounded.Search, tr(R.string.wb_search_tasks), Modifier.size(22.dp))
                 }
                 if (canCreate) Box {
@@ -256,13 +276,22 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
             LazyColumn(state = scroll, modifier = Modifier.fillMaxSize(), overscrollEffect = null,
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = dockClearance)) {
                 if (archiveIssue != null) item(key = "archive-issue") { Issue(archiveIssue, refresh) }
-                if (groups.isEmpty() && archiveIssue == null) item(key = "empty") {
+                if (term.isNotEmpty()) item(key = "search-summary", contentType = "summary") {
+                    val label = when {
+                        search.pending -> R.string.board_search_pending
+                        search.incomplete -> R.string.board_search_partial
+                        else -> R.string.board_search_count
+                    }
+                    Text(tr(label, groups.values.sumOf { it.size }), Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                if (groups.isEmpty() && archiveIssue == null && (term.isEmpty() || !search.pending)) item(key = "empty") {
                     if (busy) {
                         Text(tr(if (archived) R.string.menu_loading_archived else R.string.wb_syncing_tasks),
                             Modifier.padding(vertical = 10.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     } else if (archived || vm.issue == null && vm.inboxError == null) {
                         val ready = if (archived) archiveReady else vm.boardReady && boards.isNotEmpty()
-                        val emptyArchive = archived && entries.isEmpty()
+                        val emptyArchive = archived && entries.isEmpty() && term.isEmpty()
                         Column(Modifier.fillMaxWidth().padding(top = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(when {
                                 !ready -> Icons.Rounded.Computer
@@ -300,7 +329,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                     }
                     if (!collapsed) itemsIndexed(rows, key = { _, entry -> entry.key },
                         contentType = { _, _ -> "task" }) { i, entry ->
-                        val motion = if (vm.animate) Modifier.animateItem(
+                        val motion = if (vm.animate && term.isEmpty()) Modifier.animateItem(
                             fadeInSpec = tween(120), placementSpec = spring(dampingRatio = 1f, stiffness = 580f),
                             fadeOutSpec = tween(80)
                         ) else Modifier
@@ -312,13 +341,17 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                         val task = entry.task
                         val active = detail && selectedComputer == entry.computer.id && selectedId == entry.id
                         val row = motion.clip(RoundedCornerShape(16.dp))
-                        TaskActionRow(task.takeUnless { detail || it.archived }, exposed?.takeIf { it.first == entry.key }?.second,
+                        TaskActionRow(task.takeUnless { detail || it.archived || !entry.listed }, exposed?.takeIf { it.first == entry.key }?.second,
                             if (dual) row.semantics { selected = active } else row,
                             if (active) colors.primaryContainer else colors.background,
                             reveal = { next -> exposed = next?.let { entry.key to it } },
                             open = {
                                 when {
                                     exposed != null -> exposed = null
+                                    entry.hit != null -> if (!detail || active || vm.allowPaneSwitch()) {
+                                        manager.clearFocus()
+                                        vm.openSearchHit(entry.hit)
+                                    }
                                     active -> manager.clearFocus()
                                     detail -> if (vm.allowPaneSwitch()) {
                                         manager.clearFocus()
@@ -334,7 +367,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                         ) {
                             BoardRow(entry, today, dates, vm.compact, i == rows.lastIndex,
                                 task.buddyName ?: local?.name ?: cloud?.name,
-                                task.avatar ?: local?.avatar ?: cloud?.avatar, dual && all)
+                                task.avatar ?: local?.avatar ?: cloud?.avatar, dual && all, term)
                         }
                     }
                 }
@@ -525,7 +558,7 @@ private fun GroupHeader(section: Group, count: Int, collapsed: Boolean, animate:
 @Composable
 private fun BoardRow(
     entry: BoardEntry, today: LocalDate, dates: BoardDates, compact: Boolean,
-    last: Boolean, buddy: String?, avatar: String?, showComputer: Boolean
+    last: Boolean, buddy: String?, avatar: String?, showComputer: Boolean, term: String
 ) {
     val colors = MaterialTheme.colorScheme
     val task = entry.task
@@ -565,7 +598,10 @@ private fun BoardRow(
                         Icon(Icons.Rounded.CheckCircle, tr(R.string.wb_marked_done), Modifier.size(14.dp), tint = colors.secondary)
                         Spacer(Modifier.width(4.dp))
                     }
-                    Text(entry.title, Modifier.weight(1f), fontSize = if (compact) 15.sp else 16.sp,
+                    val title = remember(entry.title, term, colors.primary) {
+                        boardHighlight(entry.title, term, colors.primary)
+                    }
+                    Text(title, Modifier.weight(1f), fontSize = if (compact) 15.sp else 16.sp,
                         lineHeight = 21.sp, fontWeight = FontWeight.Medium, color = colors.onSurface,
                         maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.width(8.dp))
@@ -581,11 +617,16 @@ private fun BoardRow(
                         Text(stamp, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     }
                 }
-                val summary = entry.preview.takeIf { it.isNotBlank() && it != entry.title }
-                val preview = if (showComputer) listOfNotNull(entry.computer.name, summary).joinToString(" · ") else summary
+                val snippet = entry.hit?.snippet?.takeIf { it.isNotBlank() }
+                val preview = remember(entry, term, showComputer, colors.primary) {
+                    val text = snippet ?: entry.preview.takeIf { it.isNotBlank() && it != entry.title }
+                    val summary = if (term.isNotEmpty() && text != null) boardExcerpt(text, term) else text
+                    val value = if (showComputer) listOfNotNull(entry.computer.name, summary).joinToString(" · ") else summary
+                    value?.let { boardHighlight(it, term, colors.primary) }
+                }
                 if (preview != null) {
                     Text(preview, color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 19.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        maxLines = if (snippet != null) 2 else 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

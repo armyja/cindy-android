@@ -59,7 +59,6 @@
     <string name="wb_year_pattern">yyyy/M/d</string>
     <string name="wb_usage_pattern">M月d日 HH:mm</string>
     <string name="wb_standalone">独立对话</string>
-    <string name="wb_search_hint">任务、设备、项目或模型</string>
     <string name="wb_search_tasks">搜索任务</string>
     <string name="wb_new_task">新建任务</string>
     <string name="wb_all_projects">全部项目</string>
@@ -141,7 +140,6 @@
     <string name="wb_reopen">撤销完成</string>
     <string name="wb_task_actions">任务操作</string>
     <string name="wb_got_it">知道了</string>
-    <string name="wb_topic_chat_hint">话题群 · 请在官方客户端发起或回复话题</string>
 
     <string name="wb_pick_image">选择图片</string>
     <string name="wb_file_read_failed">无法读取所选文件，请重新选择</string>

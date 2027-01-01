@@ -1,0 +1,8 @@
+<resources>
+    <string name="search_context_title">Message context</string>
+    <string name="search_context_focus">Return to the matching message</string>
+    <string name="search_context_match">Matching message</string>
+    <string name="search_context_partial">Showing part of this message</string>
+    <string name="search_context_loading">Loading the original message…</string>
+    <string name="search_context_failed">Cannot load this message. It may have been cleared or withdrawn.</string>
+</resources>

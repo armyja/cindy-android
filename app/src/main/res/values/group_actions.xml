@@ -1,0 +1,12 @@
+<resources>
+    <string name="group_actions">消息操作</string>
+    <string name="group_reply">回复</string>
+    <string name="group_start">开启话题</string>
+    <string name="group_thread">查看话题</string>
+    <string name="group_edit">编辑消息</string>
+    <string name="group_save">保存修改</string>
+    <string name="group_edited">已编辑</string>
+    <string name="group_mention">提醒群成员</string>
+    <string name="group_remove_mention">移除提醒</string>
+    <string name="group_title">话题标题</string>
+</resources>

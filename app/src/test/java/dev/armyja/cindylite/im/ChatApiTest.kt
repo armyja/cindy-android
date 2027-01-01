@@ -42,6 +42,175 @@ class ChatApiTest : LocalizedTest() {
         .put("createdAt", "2026-04-14T06:00:00Z")
         .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", "消息$n")))
 
+    private fun Request.json() = JSONObject(Buffer().apply { body!!.writeTo(this) }.readUtf8())
+
+    private fun members() = JSONArray()
+        .put(JSONObject().put("id", self).put("name", "我的账号").put("state", "joined")
+            .put("role", "admin").put("kind", "human"))
+        .put(JSONObject().put("id", id(9)).put("name", "伙伴").put("state", "joined").put("kind", "bot"))
+        .put(JSONObject().put("id", id(10)).put("name", "已退出").put("state", "left").put("kind", "human"))
+
+    private fun reply(n: Int, source: Int) = row(n).put("content", JSONArray()
+        .put(JSONObject().put("type", "card").put("namespace", "cindy.quote").put("schemaRevision", 1)
+            .put("data", JSONObject().put("messageId", id(source)).put("authorName", "伙伴")
+                .put("authorKind", "bot").put("excerpt", "消息$source").put("attachmentCount", 0)
+                .put("attachmentName", JSONObject.NULL).put("seq", JSONObject.NULL)))
+        .put(JSONObject().put("type", "text").put("text", "消息$n")))
+
+    @Test fun joinedMemberPickerKeepsIdentityAndOnlyJoinedRoles() = runBlocking {
+        replies.add(200 to actor)
+        replies.add(200 to members())
+        val joined = api.members(room)
+        assertEquals(listOf(self, id(9)), joined.map { it.id })
+        assertTrue(joined.first().mine)
+        assertEquals("admin", joined.first().role)
+        assertEquals("/v1/conversations/$room/members", requests.last().url.encodedPath)
+        val topic = JSONObject().put("chat_mode", "topic").put("topic_post_permission", "managers")
+        assertFalse(topic.group(room).canPostTopic)
+        assertTrue(topic.put("role", "owner").group(room).canPostTopic)
+        assertFalse(topic.put("archived", true).group(room).canPostTopic)
+    }
+
+    @Test fun threadIndexAndMemberHistoryNeverMixMainAndOtherTopics() = runBlocking {
+        val cursor = "9223372036854775909"
+        val root = row(20).put("title", "进展").put("locked", true)
+        val other = row(25).put("threadRootId", id(21))
+        val matching = row(23).put("threadRootId", id(20))
+        val threads = JSONArray().put(JSONObject().put("root", root).put("latestReply", matching).put("replyCount", 7))
+            .put(JSONObject().put("root", row(18).put("deleted", true)))
+            .put(JSONObject().put("root", row(17)).put("latestReply", other))
+        replies.add(200 to actor.put("capabilities", JSONObject().put("groupThreadIndex", 1)))
+        replies.add(200 to JSONObject().put("threads", threads).put("hasMore", true).put("nextBefore", cursor))
+        val page = api.threads(room)
+        assertEquals("/v1/conversations/$room/threads", requests.last().url.encodedPath)
+        assertEquals("all", requests.last().url.queryParameter("scope"))
+        assertEquals(cursor, page.before)
+        assertEquals(listOf(id(20), id(17)), page.threads.map { it.root.id })
+        assertEquals(listOf(id(23), null), page.threads.map { it.latestReply?.id })
+        assertEquals(7, page.threads.first().root.replyCount)
+        assertTrue(page.threads.first().root.locked)
+        assertEquals("进展", page.threads.first().root.title)
+        replies.add(200 to JSONObject().put("threads", JSONArray()).put("hasMore", true).put("nextBefore", cursor))
+        assertTrue(runCatching { api.threads(room, cursor) }.isFailure)
+        assertEquals(cursor, requests.last().url.queryParameter("before"))
+        replies.add(200 to root)
+        assertEquals(id(20), api.threadRoot(room, id(20)).id)
+        replies.add(200 to JSONArray().put(other).put(matching).put(root))
+        val history = api.history(room, threadRootId = id(20))
+        assertEquals(listOf(id(23)), history.messages.map { it.id })
+        assertEquals(id(20), requests.last().url.queryParameter("threadRootId"))
+        replies.add(200 to JSONArray().put(other).put(matching).put(root))
+        val probe = api.probeHistory(room, id(20))
+        assertEquals(history.messages, probe.messages)
+        assertEquals(1, probe.sampleSize)
+        assertEquals(other.getString("seq"), probe.newestSequence)
+        assertEquals(id(20), requests.last().url.queryParameter("threadRootId"))
+    }
+
+    @Test fun mainReplyUsesVerifiedQuoteAndInferredBotUnlessRecipientsAreExplicit() = runBlocking {
+        val original = row(20, id(9)).put("author", JSONObject().put("kind", "bot").put("name", "旧名"))
+        replies.add(200 to actor.put("capabilities", JSONObject().put("independentReplies", 1)))
+        replies.add(200 to original)
+        replies.add(200 to members())
+        replies.add(200 to reply(21, 20))
+        val line = api.send(room, "消息21", replyToId = id(20))
+        assertEquals("消息21", line.text)
+        assertEquals(ChatQuote(id(20), "伙伴", "消息20"), line.quote)
+        val main = requests.last().json()
+        assertFalse(main.has("replyToId"))
+        assertFalse(main.has("threadRootId"))
+        assertTrue(main.getBoolean("independentReplies"))
+        assertEquals(id(9), main.getJSONArray("mentions").getString(0))
+        val card = main.getJSONArray("content").getJSONObject(0)
+        assertEquals("cindy.quote", card.getString("namespace"))
+        assertEquals("伙伴", card.getJSONObject("data").getString("authorName"))
+        assertTrue(card.getJSONObject("data").isNull("seq"))
+
+        replies.add(200 to original)
+        replies.add(200 to members())
+        replies.add(200 to reply(22, 20).put("threadRootId", id(20)))
+        api.send(room, "消息22", mentions = listOf(id(8), id(8)), replyToId = id(20), threadRootId = id(20))
+        val nested = requests.last().json()
+        assertEquals(id(20), nested.getString("threadRootId"))
+        assertEquals(id(20), nested.getString("replyToId"))
+        assertEquals(1, nested.getJSONArray("mentions").length())
+        assertEquals(id(8), nested.getJSONArray("mentions").getString(0))
+    }
+
+    @Test fun deletedPrivateAndOtherThreadQuotesCannotTriggerAPost() = runBlocking {
+        replies.add(200 to actor)
+        val privateNotice = JSONObject().put("type", "card").put("namespace", "cindy.group-assistant")
+            .put("data", JSONObject().put("requesterId", id(11)))
+        for (original in listOf(row(20).put("deleted", true), row(20).put("origin", "system"),
+            row(20).put("conversationId", id(66)), row(20).put("threadRootId", id(99)),
+            row(20).put("content", JSONArray().put(privateNotice)), row(21))) {
+            replies.add(200 to original)
+            assertTrue(runCatching { api.send(room, "x", replyToId = id(20)) }.isFailure)
+        }
+        assertTrue(requests.all { it.method == "GET" })
+        assertEquals(7, requests.size)
+    }
+
+    @Test fun topicTitlesNormalizeAndWrongThreadReceiptsAreUnconfirmed() = runBlocking {
+        assertTrue(runCatching { api.send(room, "x", title = "😃".repeat(81)) }.isFailure)
+        assertTrue(runCatching { api.send(room, "x", title = "T", threadRootId = id(1)) }.isFailure)
+        assertTrue(runCatching { api.send(room, "x", replyToId = "../other") }.isFailure)
+        assertTrue(runCatching { api.history(room, threadRootId = "x&limit=999") }.isFailure)
+        assertTrue(requests.isEmpty())
+        replies.add(200 to actor)
+        replies.add(200 to row(90).put("title", "项目 进展"))
+        api.send(room, "消息90", title = " 项目 \n 进展 ")
+        assertEquals("项目 进展", requests.last().json().getString("title"))
+        replies.add(200 to row(91).put("threadRootId", id(92)))
+        val error = runCatching { api.send(room, "消息91", threadRootId = id(90)) }.exceptionOrNull() as ChatError
+        assertEquals("MESSAGE_UNCONFIRMED", error.code)
+        assertEquals(2, requests.count { it.method == "POST" })
+    }
+
+    @Test fun editRechecksOwnershipAndRevisionThenPreservesMediaQuoteAndTopic() = runBlocking {
+        val original = reply(24, 20).put("threadRootId", id(20)).put("revision", 7)
+        original.getJSONArray("content").put(JSONObject().put("type", "media").put("mediaId", id(3))
+            .put("caption", "image.png"))
+        val line = checkNotNull(original.chatLine(self, room, id(20)))
+        assertTrue(line.editable)
+        assertEquals("消息24", line.editText)
+        replies.add(200 to actor)
+        replies.add(200 to original)
+        replies.add(401 to """{"error":{"code":"TOKEN_EXPIRED"}}""")
+        replies.add(200 to JSONObject().put("id", line.id).put("revision", 8))
+        val edited = api.edit(room, line, "更新", "test-edit-24")
+        assertEquals(8L, edited.revision)
+        assertEquals("更新", edited.text)
+        assertEquals(line.quote, edited.quote)
+        assertEquals(line.imageIds, edited.imageIds)
+        assertEquals(id(20), edited.threadRootId)
+        val writes = requests.filter { it.method == "PATCH" }
+        assertEquals(2, writes.size)
+        assertTrue(writes.all { it.body!!.isOneShot() })
+        assertEquals(writes.first().json().toString(), writes.last().json().toString())
+        val body = writes.first().json()
+        assertEquals("test-edit-24", body.getString("operationId"))
+        assertEquals(7, body.getInt("expectedRevision"))
+        assertEquals("cindy.quote", body.getJSONArray("content").getJSONObject(0).getString("namespace"))
+        assertEquals(id(3), body.getJSONArray("content").getJSONObject(2).getString("mediaId"))
+        assertFalse(requests.any { it.method == "POST" })
+    }
+
+    @Test fun foreignStaleAndMaskedMessagesNeverPatch() = runBlocking {
+        val line = checkNotNull(row(5).chatLine(self, room))
+        assertFalse(checkNotNull(row(5, id(4)).chatLine(self, room)).editable)
+        assertFalse(checkNotNull(row(5).put("maskAttribution", JSONObject()).chatLine(self, room)).editable)
+        assertTrue(runCatching { api.edit(id(123), line, "changed") }.isFailure)
+        assertTrue(requests.isEmpty())
+        replies.add(200 to actor)
+        replies.add(200 to row(5).put("revision", 2))
+        val stale = runCatching { api.edit(room, line, "changed") }.exceptionOrNull() as ChatError
+        assertEquals("REVISION_CONFLICT", stale.code)
+        replies.add(200 to row(5, id(8)))
+        assertTrue(runCatching { api.edit(room, line, "changed") }.isFailure)
+        assertTrue(requests.all { it.method == "GET" })
+    }
+
     @Test fun groupListExcludesHiddenInvitedAndDirectRoomsAcrossPages() = runBlocking {
         replies.add(200 to actor.put("capabilities", JSONObject().put("conversationListStateVersion", 1)))
         replies.add(200 to JSONArray().put(JSONObject().put("conversationId", id(1)).put("hidden", true)))

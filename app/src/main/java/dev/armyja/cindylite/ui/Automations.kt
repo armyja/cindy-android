@@ -29,6 +29,9 @@ import dev.armyja.cindylite.tasks.AutomationApi
 import dev.armyja.cindylite.tasks.AutomationRun
 import dev.armyja.cindylite.tasks.AutomationStatus
 import dev.armyja.cindylite.tasks.RunStatus
+import dev.armyja.cindylite.tasks.TriggerResult
+import dev.armyja.cindylite.tasks.canTriggerAutomation
+import kotlinx.coroutines.launch
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.uiLanguageTag
 import java.time.Instant
@@ -162,7 +165,12 @@ private fun AutomationList(vm: LiteModel, targets: List<Computer>, time: DateTim
         }
     }
     history?.let { (pc, schedule) ->
-        key(pc.id, schedule.id) { RunHistory(vm, pc, schedule, time) { history = null } }
+        key(pc.id, schedule.id) {
+            RunHistory(vm, pc, schedule, time) { changed ->
+                history = null
+                if (changed) refresh()
+            }
+        }
     }
 }
 
@@ -213,30 +221,78 @@ private fun AutomationRow(entry: Automation, time: DateTimeFormatter, open: () -
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RunHistory(vm: LiteModel, pc: Computer, schedule: Automation, time: DateTimeFormatter, close: () -> Unit) {
+private fun RunHistory(vm: LiteModel, pc: Computer, schedule: Automation, time: DateTimeFormatter, close: (Boolean) -> Unit) {
     var limit by remember { mutableIntStateOf(AutomationApi.INITIAL) }
     var retry by remember { mutableIntStateOf(0) }
     var rows by remember { mutableStateOf(emptyList<AutomationRun>()) }
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
+    var confirming by remember { mutableStateOf(false) }
+    var dispatching by remember { mutableStateOf(false) }
+    var outcome by remember { mutableStateOf<TriggerResult?>(null) }
+    val actions = rememberCoroutineScope()
+    fun canSubmit() = !dispatching && outcome == null && !loading && !failed &&
+        canTriggerAutomation(schedule.status, rows)
+    // Keep this one-shot action out of LaunchedEffect. A rotation or remote error must
+    // never repeat a run. Require the user to check history before triggering again.
+    if (confirming) LiteAlertDialog(
+        onDismissRequest = { confirming = false },
+        title = { Text(tr(R.string.automation_run_confirm)) },
+        text = { Text(tr(R.string.automation_run_explain, pc.name,
+            schedule.name ?: tr(R.string.automation_untitled))) },
+        dismissButton = { TextButton(onClick = { confirming = false }) { Text(tr(R.string.chat_cancel)) } },
+        confirmButton = { Button(enabled = canSubmit(), onClick = {
+            if (!confirming || !canSubmit()) return@Button
+            confirming = false
+            dispatching = true
+            actions.launch {
+                outcome = try {
+                    withTimeoutOrNull(30_000) { vm.runAutomation(pc, schedule) } ?: TriggerResult.UNCONFIRMED
+                } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    TriggerResult.UNCONFIRMED
+                }
+                dispatching = false
+                retry++
+            }
+        }) { Text(tr(R.string.automation_run_now)) } })
     LaunchedEffect(limit, retry) {
         loading = true
         failed = false
         val value = vm.readOn(pc) { it.runs(schedule.id, limit) }
-        if (value != null) rows = value
+        rows = value.orEmpty()
         failed = value == null
         loading = false
     }
-    LiteModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Header(tr(R.string.automation_history), pc.name, close) {
-            IconButton(onClick = { retry++ }, enabled = !loading) {
+    val dismiss = { if (!dispatching) close(outcome != null) }
+    LiteModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true, confirmValueChange = { !dispatching || it != SheetValue.Hidden })) {
+        Header(tr(R.string.automation_history), pc.name, dismiss) {
+            IconButton(onClick = { loading = true; retry++ }, enabled = !loading && !dispatching && !confirming) {
                 Icon(Icons.Rounded.Refresh, tr(R.string.wb_refresh))
             }
         }
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
             item {
-                Text(schedule.name ?: tr(R.string.automation_untitled), Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
-                    style = type.titleSmall, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(schedule.name ?: tr(R.string.automation_untitled), Modifier.weight(1f),
+                        style = type.titleSmall, fontWeight = FontWeight.SemiBold)
+                    if (schedule.status != AutomationStatus.UNKNOWN && outcome == null) {
+                        FilledTonalButton(onClick = { if (canSubmit()) confirming = true },
+                            enabled = canSubmit() && !confirming) {
+                            Text(tr(if (dispatching) R.string.automation_dispatching else R.string.automation_run_now))
+                        }
+                    }
+                }
+                outcome?.let {
+                    Notice(when (it) {
+                        TriggerResult.SUBMITTED -> R.string.automation_submitted
+                        TriggerResult.REJECTED -> R.string.automation_rejected
+                        TriggerResult.STALE -> R.string.automation_stale
+                        TriggerResult.UNCONFIRMED -> R.string.automation_uncertain
+                    })
+                }
             }
             items(rows, key = { it.id }) { run ->
                 val (label, tint) = when (run.status) {
@@ -263,13 +319,14 @@ private fun RunHistory(vm: LiteModel, pc: Computer, schedule: Automation, time: 
             item {
                 when {
                     loading -> Notice(R.string.automation_loading)
-                    failed -> Issue(tr(R.string.automation_history_error)) { retry++ }
+                    failed -> Issue(tr(R.string.automation_history_error)) { loading = true; retry++ }
                     rows.isEmpty() -> Notice(R.string.automation_no_runs)
                     rows.size == AutomationApi.MAX -> Text(tr(R.string.automation_limit, AutomationApi.MAX),
                         Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
                         color = colors.onSurfaceVariant, style = type.bodySmall)
                     rows.size == limit -> TextButton(
-                        onClick = { limit = AutomationApi.nextLimit(limit) }, modifier = Modifier.fillMaxWidth(),
+                        onClick = { loading = true; limit = AutomationApi.nextLimit(limit) },
+                        enabled = !dispatching && !confirming, modifier = Modifier.fillMaxWidth(),
                     ) { Text(tr(R.string.automation_more)) }
                 }
             }

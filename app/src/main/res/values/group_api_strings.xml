@@ -1,0 +1,10 @@
+<resources>
+    <string name="group_api_edit_conflict">消息已在别处修改，请刷新后重新编辑</string>
+    <string name="group_api_edit_blocked">消息已被删除或无法编辑</string>
+    <string name="group_api_quote_missing">无法引用这条消息，请刷新后重新选择</string>
+    <string name="group_api_topic_missing">话题已删除或无法查看</string>
+    <string name="group_api_topic_index">当前服务不支持话题列表，可从群消息进入话题</string>
+    <string name="group_api_topic_locked">话题已锁定，无法回复</string>
+    <string name="group_api_title">话题标题需填写 1 至 80 个字符</string>
+    <string name="group_api_manager">本群仅允许群主和管理员发布话题</string>
+</resources>

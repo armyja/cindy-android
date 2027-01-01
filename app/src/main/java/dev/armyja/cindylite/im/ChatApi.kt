@@ -31,6 +31,14 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 class ChatError(val status: Int, val code: String) : IOException(when {
+    code == "REVISION_CONFLICT" -> tr(R.string.group_api_edit_conflict)
+    code in setOf("MESSAGE_DELETED", "MESSAGE_NOT_EDITABLE", "AUTHOR_REQUIRED") -> tr(R.string.group_api_edit_blocked)
+    code == "QUOTE_UNAVAILABLE" -> tr(R.string.group_api_quote_missing)
+    code == "THREAD_UNAVAILABLE" -> tr(R.string.group_api_topic_missing)
+    code == "THREAD_INDEX_UNAVAILABLE" -> tr(R.string.group_api_topic_index)
+    code in setOf("THREAD_LOCKED", "TOPIC_LOCKED") -> tr(R.string.group_api_topic_locked)
+    code in setOf("TOPIC_TITLE_REQUIRED", "INVALID_TITLE") -> tr(R.string.group_api_title)
+    code == "TOPIC_POST_FORBIDDEN" -> tr(R.string.group_api_manager)
     code == "OWNER_CHANGED" -> tr(R.string.lite_chat_owner_changed)
     code == "INVALID_CHAT_RESPONSE" -> tr(R.string.lite_chat_invalid)
     code == "INVALID_CHAT_REQUEST" -> tr(R.string.lite_chat_input_invalid)
@@ -63,7 +71,8 @@ class ChatApi internal constructor(
         .callTimeout(25, TimeUnit.SECONDS)
         .build()
 
-    private class Profile(val owner: String, val id: String, val hasListState: Boolean) {
+    private class Profile(val owner: String, val id: String, val hasListState: Boolean, val hasThreads: Boolean,
+                          val independentReplies: Boolean) {
         val receivedAt = System.nanoTime()
     }
     private var profile: Profile? = null
@@ -92,8 +101,9 @@ class ChatApi internal constructor(
         val response = request(owner, "/me") as? JSONObject ?: invalidResponse()
         val actor = response.optJSONObject("actor") ?: invalidResponse()
         if (actor.opt("kind") != "human") invalidResponse()
-        Profile(owner, actor.chatId("id"),
-            response.optJSONObject("capabilities")?.optInt("conversationListStateVersion") == 1)
+        val caps = response.optJSONObject("capabilities")
+        Profile(owner, actor.chatId("id"), caps?.optInt("conversationListStateVersion") == 1,
+            caps?.optInt("groupThreadIndex") == 1, caps?.optInt("independentReplies") == 1)
             .also { profile = it }
     }
 
@@ -151,41 +161,79 @@ class ChatApi internal constructor(
         }
     }
 
-    suspend fun history(roomId: String, before: String? = null): ChatPage = readHistory(roomId, before, 100)
+    suspend fun history(roomId: String, before: String? = null, threadRootId: String? = null): ChatPage =
+        readHistory(roomId, before, 100, threadRootId)
 
-    internal suspend fun probeHistory(roomId: String): ChatPage = readHistory(roomId, null, CHAT_PROBE_SIZE)
+    internal suspend fun probeHistory(roomId: String, threadRootId: String? = null): ChatPage =
+        readHistory(roomId, null, CHAT_PROBE_SIZE, threadRootId)
 
-    private suspend fun readHistory(roomId: String, before: String?, limit: Int): ChatPage {
+    private suspend fun readHistory(roomId: String, before: String?, limit: Int, threadRootId: String?): ChatPage {
         val owner = owner()
-        if (!chatUuid.matches(roomId) || (before != null && !chatCursor.matches(before))) invalidRequest()
+        if (!chatUuid.matches(roomId) || (before != null && !chatCursor.matches(before)) ||
+            threadRootId != null && !chatUuid.matches(threadRootId)) invalidRequest()
         return withContext(Dispatchers.IO) {
             val self = identity(owner).id
-            val path = "/conversations/$roomId/messages?limit=$limit" + (before?.let { "&before=$it" } ?: "")
+            val path = "/conversations/$roomId/messages?limit=$limit" + (before?.let { "&before=$it" } ?: "") +
+                (threadRootId?.let { "&threadRootId=$it" } ?: "")
             val page = request(owner, path) as? JSONArray ?: invalidResponse()
             if (page.length() > limit) invalidResponse()
-            page.chatPage(self, before, roomId).also { checkOwner(owner) }
+            page.chatPage(self, before, roomId, threadRootId).also { checkOwner(owner) }
         }
+    }
+
+    suspend fun members(roomId: String): List<ChatMember> {
+        if (!chatUuid.matches(roomId)) invalidRequest()
+        val owner = owner()
+        return joinedMembers(owner, roomId, identity(owner).id)
+    }
+
+    suspend fun threads(roomId: String, before: String? = null): ChatThreadPage {
+        if (!chatUuid.matches(roomId) || before != null && !chatCursor.matches(before)) invalidRequest()
+        val owner = owner()
+        val profile = identity(owner)
+        if (!profile.hasThreads) throw ChatError(0, "THREAD_INDEX_UNAVAILABLE")
+        return readThreads(owner, roomId, profile.id, before)
+    }
+
+    suspend fun threadRoot(roomId: String, rootId: String): ChatLine {
+        if (!chatUuid.matches(roomId) || !chatUuid.matches(rootId)) invalidRequest()
+        val owner = owner()
+        val self = identity(owner).id
+        return originalMessage(owner, roomId, rootId).chatLine(self, roomId)
+            ?: throw ChatError(0, "THREAD_UNAVAILABLE")
+    }
+
+    suspend fun edit(roomId: String, line: ChatLine, text: String,
+                     operationId: String = UUID.randomUUID().toString()): ChatLine {
+        if (!chatUuid.matches(roomId) || !chatUuid.matches(line.id) || line.roomId != roomId ||
+            !operation.matches(operationId)) invalidRequest()
+        val owner = owner()
+        if (!line.mine || !line.editable || line.revision <= 0) throw ChatError(0, "MESSAGE_NOT_EDITABLE")
+        return editOwnMessage(owner, roomId, identity(owner).id, line, text, operationId)
     }
 
     /** Use the same operation ID only when retrying the same message to the same room. */
     suspend fun send(
         roomId: String, text: String, operationId: String = UUID.randomUUID().toString(),
-        mentions: List<String> = emptyList()
+        mentions: List<String> = emptyList(), replyToId: String? = null, threadRootId: String? = null,
+        title: String? = null
     ): ChatLine {
         val owner = owner()
-        if (!chatUuid.matches(roomId) || !operation.matches(operationId) || text.isBlank() ||
-            mentions.any { !chatUuid.matches(it) }) invalidRequest()
-        if (text.codePointCount(0, text.length) > 8_000) throw ChatError(0, "TOO_LONG")
-        val self = identity(owner).id
-        val body = JSONObject()
-            .put("operationId", operationId)
-            .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", text)))
-            .put("mentions", JSONArray(mentions.distinct()))
-        val receipt = request(owner, "/conversations/$roomId/messages", body) as? JSONObject
-        return receipt?.chatLine(self, roomId)?.takeIf { it.mine } ?: throw ChatError(0, "MESSAGE_UNCONFIRMED")
+        if (!operation.matches(operationId) || text.isBlank()) invalidRequest()
+        val pending = prepareMessage(owner, roomId, operationId, text, mentions, replyToId, threadRootId, title)
+        return pending.deliver(this)
     }
 
-    internal suspend fun request(owner: String, path: String, body: JSONObject? = null, actorId: String? = null): Any {
+    internal suspend fun prepareMessage(owner: String, roomId: String, operationId: String, text: String,
+        mentions: List<String>, replyToId: String?, threadRootId: String?, title: String?): OutgoingChat {
+        val outgoing = OutgoingChat(owner, roomId, operationId, text, mentions, replyToId, threadRootId, title)
+        val profile = identity(owner)
+        outgoing.prepare(this, profile.id, profile.independentReplies)
+        return outgoing
+    }
+
+    internal suspend fun request(owner: String, path: String, body: JSONObject? = null, actorId: String? = null,
+                                 edit: Boolean = false): Any {
         val route = path.substringBefore('?')
         if (!chatRoute.matches(route) || ".." in route || "//" in route || '#' in path ||
             (actorId != null && !chatUuid.matches(actorId))) invalidRequest()
@@ -204,7 +252,9 @@ class ChatApi internal constructor(
                 .header("Pragma", "no-cache")
                 .apply {
                     if (actorId != null) header("X-Chat-Actor", actorId)
-                    if (payload != null) post(ChatBody(payload))
+                    if (payload != null) {
+                        if (edit) patch(ChatBody(payload)) else post(ChatBody(payload))
+                    }
                 }.build()
             try {
                 val reply = exchange(request)

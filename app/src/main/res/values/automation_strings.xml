@@ -1,6 +1,14 @@
 <resources>
     <string name="automation_title">自动化</string>
-    <string name="automation_hint">点按自动化查看运行记录</string>
+    <string name="automation_hint">查看记录或手动运行</string>
+    <string name="automation_run_now">立即运行</string>
+    <string name="automation_run_confirm">立即运行这项自动化？</string>
+    <string name="automation_run_explain">将由「%1$s」执行「%2$s」。可能消耗额度或执行外部操作。</string>
+    <string name="automation_dispatching">提交中…</string>
+    <string name="automation_submitted">已提交，请刷新记录查看执行结果。</string>
+    <string name="automation_rejected">电脑未接受这次运行。</string>
+    <string name="automation_stale">计划或设备已变化，请返回列表刷新后核对。</string>
+    <string name="automation_uncertain">暂时无法确认是否已运行。请先刷新记录，避免重复执行。</string>
     <string name="automation_all">全部在线电脑</string>
     <string name="automation_missing">所选电脑不可用</string>
     <string name="automation_offline">没有可连接的在线电脑</string>

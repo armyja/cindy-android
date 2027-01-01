@@ -1,0 +1,18 @@
+<resources>
+    <string name="group_panel_search">搜索要提醒的群成员</string>
+    <string name="group_panel_loading">正在读取…</string>
+    <string name="group_panel_no_members">没有可提醒的群成员</string>
+    <string name="group_panel_no_matches">没有找到匹配的群成员</string>
+    <string name="group_panel_owner">群主</string>
+    <string name="group_panel_admin">管理员</string>
+    <string name="group_panel_selected">已选择</string>
+    <string name="group_panel_topics">话题</string>
+    <string name="group_panel_new">新话题</string>
+    <string name="group_panel_empty">还没有话题</string>
+    <string name="group_panel_start">还没有话题。长按群消息，选择「开启话题」后发送第一条回复。</string>
+    <string name="group_panel_more">更早的话题</string>
+    <string name="group_panel_line">%1$s：%2$s</string>
+    <string name="group_panel_locked">话题已锁定</string>
+    <string name="group_panel_replies">%1$d 条回复</string>
+    <string name="group_panel_root">查看首条消息</string>
+</resources>

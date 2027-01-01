@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.LiteModel
@@ -25,10 +26,22 @@ fun ConversationScreen(vm: LiteModel) {
             LiteAlertDialog(onDismissRequest = state::dismissSendError, text = { Text(text) },
                 confirmButton = { TextButton(onClick = state::dismissSendError) { Text(tr(R.string.wb_got_it)) } })
         }
-        ChatScreen(task, state.messages, "", state.draft, state.ready, state.sending,
-            state.loading, state.hasOlder, { state.draft = it }, vm::back, { state.refresh() },
-            { state.refresh(older = true) }, state::send, {}, source.orEmpty(),
-            historyCursor = state.cursor, historyBusy = state.historyBusy, failed = state.error != null,
-            group = state, readOnly = room.readOnly, readOnlyHint = tr(R.string.wb_topic_chat_hint))
+        val holder = rememberSaveableStateHolder()
+        val root = state.thread
+        val content = @Composable {
+            ChatScreen(task, state.messages, "", state.draft, state.ready, state.sending,
+                state.loading, state.hasOlder, { state.draft = it }, vm::back, { state.refresh() },
+                { state.refresh(older = true) }, state::send, {}, source.orEmpty(),
+                historyCursor = state.cursor, historyBusy = state.historyBusy, failed = state.error != null,
+                group = state, readOnly = state.readOnly, readOnlyHint = tr(when {
+                    state.thread?.locked == true -> R.string.group_panel_locked
+                    room.group?.archived == true -> R.string.chat_readonly
+                    else -> R.string.group_api_manager
+                }))
+        }
+        if (root == null) holder.SaveableStateProvider(room.key, content)
+        else key(root.id) {
+            CompositionLocalProvider(LocalChatVisit provides null, content = content)
+        }
     }
 }

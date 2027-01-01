@@ -59,7 +59,6 @@
     <string name="wb_year_pattern">MMM d, yyyy</string>
     <string name="wb_usage_pattern">MMM d, h:mm a</string>
     <string name="wb_standalone">Standalone chat</string>
-    <string name="wb_search_hint">Task, device, project or model</string>
     <string name="wb_search_tasks">Search tasks</string>
     <string name="wb_new_task">New task</string>
     <string name="wb_all_projects">All projects</string>
@@ -141,7 +140,6 @@
     <string name="wb_reopen">Reopen</string>
     <string name="wb_task_actions">Task actions</string>
     <string name="wb_got_it">Got it</string>
-    <string name="wb_topic_chat_hint">Use the official Cindy app to start or reply to topics.</string>
 
     <string name="wb_pick_image">Choose an image</string>
     <string name="wb_file_read_failed">Unable to read this file. Select it again.</string>

@@ -52,6 +52,7 @@ private class MessageToolbar(
     private val snapshot: () -> MessageSelection,
     private val actions: (MessageSelection) -> Set<Revision>,
     private val open: (MessageSelection, Revision?) -> Unit,
+    private val extra: () -> Map<Int, () -> Unit>,
     private val clear: () -> Unit
 ) : TextToolbar {
     private var mode: ActionMode? = null
@@ -86,6 +87,7 @@ private class MessageToolbar(
                 }
                 add(R.string.selection_copy, 1)
                 add(R.string.selection_all, 2)
+                extra().keys.forEachIndexed { index, id -> add(id, 3 + index) }
                 val available = actions(message)
                 if (Revision.FORK in available) add(R.string.selection_fork, 3, true)
                 if (Revision.EDIT in available) add(R.string.selection_edit, 4, true)
@@ -114,7 +116,7 @@ private class MessageToolbar(
                     }
                     R.string.selection_fork -> open(message, Revision.FORK)
                     R.string.selection_edit -> open(message, Revision.EDIT)
-                    else -> return false
+                    else -> extra()[item.itemId]?.invoke() ?: return false
                 }
                 mode.finish()
                 clear()
@@ -139,15 +141,17 @@ private class MessageToolbar(
 @Composable
 internal fun SelectableMessage(
     vm: LiteModel?, snapshot: () -> MessageSelection, open: (MessageSelection, Revision?) -> Unit,
+    extra: Map<Int, () -> Unit> = emptyMap(),
     content: @Composable () -> Unit
 ) {
     val view = LocalView.current
     val focus = LocalFocusManager.current
+    val additional by rememberUpdatedState(extra)
     val latest by rememberUpdatedState(snapshot)
     val toolbar = remember(view, vm) {
         MessageToolbar(view, { latest() },
             { message -> if (vm == null || message.rowId == null) emptySet()
-                else revisionOptions(vm, message, vm.hasOlder) }, open, { focus.clearFocus() })
+                else revisionOptions(vm, message, vm.hasOlder) }, open, { additional }, { focus.clearFocus() })
     }
     DisposableEffect(toolbar) { onDispose { toolbar.hide() } }
     CompositionLocalProvider(LocalTextToolbar provides toolbar) {

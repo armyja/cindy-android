@@ -100,6 +100,19 @@ class ChatImagesTest : LocalizedTest() {
         assertEquals(media, message.getJSONArray("content").getJSONObject(1).getString("mediaId"))
     }
 
+    @Test fun imageOnlyTopicPostRetainsMentionAndDoesNotExposeStorageUrl() = runBlocking {
+        val root = UUID.randomUUID().toString()
+        val member = UUID.randomUUID().toString()
+        val line = api.sendImageVia(room, png, "", storage, listOf(member), threadRootId = root)
+        assertEquals(root, line.threadRootId)
+        assertEquals(listOf(media), line.imageIds)
+        val message = seen.last().json()
+        assertEquals(member, message.getJSONArray("mentions").getString(0))
+        assertEquals(root, message.getString("threadRootId"))
+        assertFalse(message.toString().contains(location))
+        assertEquals(1, message.getJSONArray("content").length())
+    }
+
     @Test fun thumbnailCanRenderWithoutFetchingAnOversizedOriginal() = runBlocking {
         download = metadata().put("size", TaskAttachment.MAX_BYTES + 1)
         val picture = api.readImageVia(room, media, storage, thumbnail = true)

@@ -32,6 +32,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
@@ -68,7 +72,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.first
 
-private class SendEntrance(val key: String) {
+internal class SendEntrance(val key: String) {
     val progress = Animatable(0f)
 }
 
@@ -127,7 +131,8 @@ fun ChatScreen(
         var details by remember(task.id, controller?.computer?.id) { mutableStateOf(false) }
         var pickingModel by remember(task.id, titleRpc) { mutableStateOf(false) }
         val rename: (() -> Unit)? = if (titleRpc == null) null else ({ renaming = true })
-        ChatHeader(task, deviceName, onBack, { details = true }, rename)
+        if (group != null) RoomHeader(group, onBack, onRefresh)
+        else ChatHeader(task, deviceName, onBack, { details = true }, rename)
         if (details) {
             key(task.id, controller?.sessionRpc, task.providerId, task.agent, task.model, task.archived) {
                 var usage by remember { mutableStateOf<UsageSource?>(null) }
@@ -176,7 +181,12 @@ fun ChatScreen(
             Modifier.weight(1f).fillMaxWidth(), if (motion) entrance else null, taskController,
             historyCursor, historyBusy, failed, group, liveCard, liveMessageId
         )
-        if (readOnly) {
+        if (!readOnly && group?.target?.group?.topicMode == true && group.thread == null &&
+            group.editing == null && !group.composingTopic) {
+            TextButton(group::startTopic, Modifier.fillMaxWidth(), enabled = connected && !sending) {
+                Text(tr(R.string.group_panel_new))
+            }
+        } else if (readOnly) {
             Text(
                 readOnlyHint,
                 Modifier.align(Alignment.CenterHorizontally).padding(vertical = 6.dp),
@@ -339,19 +349,6 @@ private fun Timeline(
         if (call != null) ToolDetailSheet(call, controller, connected) { detailId = null }
         else LaunchedEffect(Unit) { detailId = null }
     }
-    val anchorId = controller?.targetMessage
-    LaunchedEffect(anchorId, messages, loading) {
-        if (anchorId != null && !loading && controller.connected && !controller.verifyingLink) {
-            val row = messages.firstOrNull { it.id == anchorId || it.clientId == anchorId }
-            val index = history.indexOfFirst { it.key == row?.id?.plus("/0") }
-            if (index >= 0) {
-                pinned = null
-                follow = false
-                state.scrollToItem(index)
-            } else controller.notices.trySend(tr(R.string.chat_message_unloaded))
-            controller.consumeTarget()
-        }
-    }
     val chunks = remember { StreamChunks() }
     val cardCache = remember { CardLayoutCache() }
     val segments = remember(live) { cardSegments(live) }
@@ -372,6 +369,27 @@ private fun Timeline(
         }.asReversed()
     }
     val waiting = controller == null && running && stream.isEmpty() && !loading
+    val anchorId = controller?.targetMessage
+    val rpc = controller?.sessionRpc
+    var contextId by remember(rpc, controller?.visit) { mutableStateOf<String?>(null) }
+    if (contextId != null && rpc != null && controller.selected != null) {
+        SearchContextSheet(rpc, checkNotNull(controller.selected).id, checkNotNull(contextId)) { contextId = null }
+    }
+    LaunchedEffect(anchorId, messages, loading, connected, rpc, controller?.verifyingLink) {
+        if (anchorId != null && !loading && connected && !controller.verifyingLink) {
+            val row = if (controller.searchAnchor) messages.singleOrNull { it.clientId == anchorId }
+                else messages.firstOrNull { it.id == anchorId || it.clientId == anchorId }
+            val index = if (row != null) history.indexOfFirst { it.key == row.id + "/0" } else -1
+            if (index >= 0) {
+                pinned = null
+                follow = false
+                state.scrollToItem(index + stream.size)
+            } else if (controller.searchAnchor && rpc != null) {
+                contextId = anchorId
+            } else controller.notices.trySend(tr(R.string.chat_message_unloaded))
+            controller.consumeTarget()
+        }
+    }
     // In a reversed list the summary moves to a different index on every disclosure.
     // Resolve the new index *before* layout, using the tapped row's actual pixel offset.
     // Until the reader scrolls, growth at the reply end must not push an open run up.
@@ -507,7 +525,7 @@ private fun Timeline(
     }
 }
 
-private data class Part(
+internal data class Part(
     val key: String, val role: String, val createdAt: Long,
     val text: String, val fullText: String, val first: Boolean, val last: Boolean,
     val startsInCode: Boolean, val offset: Int, val author: String? = null, val tool: ToolCall? = null,
@@ -596,7 +614,7 @@ private class StreamChunks {
     }
 }
 
-private fun MutableList<Part>.addParts(message: Message) {
+internal fun MutableList<Part>.addParts(message: Message) {
     if (message.role !in visibleRoles) return
     val segments = if (message.role == "assistant") cardSegments(message.text) else emptyList()
     if (segments.isEmpty()) splitMessage(message, message.text, maxChars = 1536)
@@ -653,6 +671,9 @@ private fun MutableList<Part>.splitMessage(
             val boundary = tableBoundary(text, start, end)
             if (boundary > start) end = boundary
         }
+        if (!insideCode && end < text.length && !text[end].isWhitespace()) {
+            end = webLinkBoundary(text, start, end)
+        }
         val next = if (end < text.length && text[end] == '\n') end + 1 else end
         val fragment = text.substring(start, end)
         add(Part(message.id + "/" + index++, message.role, message.createdAt,
@@ -673,7 +694,7 @@ private fun String.isFence(): Boolean = trimStart().startsWith(fence)
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
 
 @Composable
-private fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (MessageSelection, Revision?) -> Unit,
+internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (MessageSelection, Revision?) -> Unit,
                         cardCache: CardLayoutCache, entrance: SendEntrance? = null,
                         controller: dev.armyja.cindylite.LiteModel? = null,
                         room: dev.armyja.cindylite.Conversations? = null,
@@ -697,6 +718,8 @@ private fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (Me
         else -> part.author ?: "Cindy"
     }
     val context = LocalContext.current
+    val groupLine = if (room?.target?.group != null) room.line(part.key.substringBeforeLast('/')) else null
+    val actions = if (room != null && groupLine != null) groupMessageActions(room, groupLine) else emptyMap()
     fun snapshot() = MessageSelection(liveCopy?.value ?: part.fullText,
         rowId = if (user && part.client.isNotBlank()) part.key.substringBeforeLast('/') else null,
         clientId = part.client, whole = part.first && part.last && liveCopy == null)
@@ -719,6 +742,10 @@ private fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (Me
                         user -> colors.onSurfaceVariant
                         else -> colors.primary
                     })
+                if (groupLine != null && groupLine.revision > 1) {
+                    Text(tr(R.string.group_edited), Modifier.padding(start = 6.dp),
+                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                }
                 if (part.createdAt > 0) {
                     val stamp = remember(part.createdAt) {
                         Instant.ofEpochMilli(part.createdAt).atZone(ZoneId.systemDefault()).format(timeFormat)
@@ -727,7 +754,9 @@ private fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (Me
                     Text(stamp, fontSize = 11.sp, lineHeight = 16.sp, fontFamily = FontFamily.Monospace,
                         color = colors.onSurfaceVariant)
                 }
+                if (groupLine != null) GroupActionMenu(groupLine, actions)
             }
+            groupLine?.quote?.let { GroupQuote(it.author, it.excerpt) }
         }
         if (part.first && (part.cloudImages.isNotEmpty() || user && part.client.isNotBlank())) {
             val local = if (user) controller?.sentPictures(part.client).orEmpty() else emptyList()
@@ -747,7 +776,7 @@ private fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (Me
                 part.cardMessage, part.cardIndex, cardCache, liveCard)
             return@Column
         }
-        SelectableMessage(controller, ::snapshot, showSelection) {
+        SelectableMessage(controller, ::snapshot, showSelection, actions) {
             val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
                 fontSize = 15.sp, lineHeight = 21.sp, letterSpacing = 0.sp
             )
@@ -762,16 +791,19 @@ private fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (Me
                     scaleY = scaleX
                 } else Modifier
                 Box(Modifier.fillMaxWidth(0.9f), contentAlignment = Alignment.CenterEnd) {
-                    Text(
-                        userBody(part.text, part.startsInCode),
-                        Modifier.then(if (part.first && part.last) Modifier else Modifier.fillMaxWidth())
-                            .then(glide)
-                            .background(colors.surfaceContainerHigh, RoundedCornerShape(top, top, bottom, bottom))
-                            .padding(horizontal = 10.dp)
-                            .padding(top = if (part.first) 5.dp else 0.dp, bottom = if (part.last) 5.dp else 0.dp),
-                        style = bodyStyle,
-                        color = colors.onSurface
-                    )
+                    val body = userBody(part.text, part.startsInCode)
+                    InlineLinkTargets(body) {
+                        Text(
+                            body,
+                            Modifier.then(if (part.first && part.last) Modifier else Modifier.fillMaxWidth())
+                                .then(glide)
+                                .background(colors.surfaceContainerHigh, RoundedCornerShape(top, top, bottom, bottom))
+                                .padding(horizontal = 10.dp)
+                                .padding(top = if (part.first) 5.dp else 0.dp, bottom = if (part.last) 5.dp else 0.dp),
+                            style = bodyStyle,
+                            color = colors.onSurface
+                        )
+                    }
                 }
             } else {
                 MarkdownBody(part.text, part.startsInCode, error)
@@ -788,8 +820,21 @@ private fun Composer(
     val colors = MaterialTheme.colorScheme
     var focused by remember { mutableStateOf(false) }
     val motion = LocalMotion.current
-    val canSend = connected && (draft.isNotBlank() || group?.image != null) && !sending
-    if (group != null) GroupPreview(group)
+    val editing = group?.editing
+    val canSend = connected && (draft.isNotBlank() || group?.image != null) && !sending &&
+        (editing == null || draft.trim() != editing.editText.trim()) &&
+        (group?.composingTopic != true || group.topicTitle.isNotBlank())
+    var picking by remember { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+    if (group != null) {
+        GroupComposerContext(group)
+        if (editing == null) GroupPreview(group)
+        LaunchedEffect(group.replyingTo?.id, editing?.id, group.mentions.size, picking) {
+            if (!picking && (group.replyingTo != null || editing != null || group.mentions.isNotEmpty()))
+                focus.requestFocus()
+        }
+        if (picking) GroupMemberPicker(group) { picking = false }
+    }
     val border by animateColorAsState(
         if (focused) colors.primary.copy(alpha = 0.72f) else colors.outlineVariant,
         if (motion) tween(160) else snap(), label = "Composer border"
@@ -807,11 +852,20 @@ private fun Composer(
     ) {
         Row(Modifier.padding(start = 14.dp, end = 1.dp),
             verticalAlignment = Alignment.Bottom) {
-            if (group != null) GroupMediaPicker(group)
+            if (group != null && editing == null) GroupMediaPicker(group)
+            if (group?.target?.group != null && editing == null) {
+                IconButton({ picking = true }, Modifier.width(40.dp), enabled = group.canMention) {
+                    Icon(Icons.Rounded.AlternateEmail, tr(R.string.group_mention), Modifier.size(20.dp))
+                }
+            }
             BasicTextField(
                 value = draft,
-                onValueChange = onDraft,
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).onFocusChanged { focused = it.isFocused },
+                readOnly = sending && editing != null,
+                onValueChange = { next ->
+                    if (group?.canMention == true && opensMemberPicker(draft, next)) picking = true
+                    else onDraft(next)
+                },
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus).onFocusChanged { focused = it.isFocused },
                 maxLines = 5,
                 textStyle = inputStyle,
                 cursorBrush = SolidColor(colors.primary),
@@ -835,6 +889,7 @@ private fun Composer(
                 colors = sendButtonColors()) {
                 if (sending && motion) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 else if (sending) Icon(Icons.Rounded.MoreHoriz, tr(R.string.chat_sending))
+                else if (editing != null) Icon(Icons.Rounded.Check, tr(R.string.group_save))
                 else Icon(Icons.Rounded.ArrowUpward, tr(R.string.chat_send))
             }
         }
