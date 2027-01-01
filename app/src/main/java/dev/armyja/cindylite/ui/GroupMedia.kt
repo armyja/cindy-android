@@ -41,34 +41,37 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun GroupMediaPicker(group: Conversations) {
-    val context = LocalContext.current
     val room = group.target ?: return
     val thread = group.thread?.id
     key(room.key, thread) {
-        val picked: (TaskAttachment) -> Unit = { file ->
+        val enabled = !group.sending && group.ready && group.editing == null && !group.readOnly
+        ComposerMediaPicker(TaskAttachment.MAX_BYTES, enabled) { file ->
             group.selectAttachment(room.key, thread, file)
         }
-        val report: (String) -> Unit = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
-        // One attachment per cloud message, keeping the existing 8 MiB limit.
-        val picker = rememberAttachmentPicker(TaskAttachment.MAX_BYTES, picked, report, allowVideo = true)
-        val camera = rememberTaskCamera(TaskAttachment.MAX_BYTES, picked, report)
-        val enabled = !group.sending && group.ready && group.editing == null && !group.readOnly
-        var menu by remember { mutableStateOf(false) }
-        LaunchedEffect(enabled) { if (!enabled) menu = false }
-        IconButton(onClick = { menu = true }, enabled = enabled) {
-            Icon(Icons.Rounded.Add, tr(R.string.chat_more_actions), Modifier.size(24.dp))
-        }
-        if (menu) LiteModalBottomSheet(onDismissRequest = { menu = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            Text(tr(R.string.chat_add), Modifier.padding(horizontal = 20.dp),
-                style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(2.dp))
-            AttachmentCommands(picker, camera) { menu = false }
-            Spacer(Modifier.height(12.dp))
-        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ComposerMediaPicker(remaining: Int, enabled: Boolean, picked: (TaskAttachment) -> Unit) {
+    val context = LocalContext.current
+    val report: (String) -> Unit = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+    val picker = rememberAttachmentPicker(remaining, picked, report, allowVideo = true)
+    val camera = rememberTaskCamera(remaining, picked, report)
+    var menu by remember { mutableStateOf(false) }
+    LaunchedEffect(enabled) { if (!enabled) menu = false }
+    IconButton(onClick = { menu = true }, enabled = enabled) {
+        Icon(Icons.Rounded.Add, tr(R.string.chat_more_actions), Modifier.size(24.dp))
+    }
+    if (menu) LiteModalBottomSheet(onDismissRequest = { menu = false },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Text(tr(R.string.chat_add), Modifier.padding(horizontal = 20.dp),
+            style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(2.dp))
+        AttachmentCommands(picker, camera) { menu = false }
+        Spacer(Modifier.height(12.dp))
     }
 }
 

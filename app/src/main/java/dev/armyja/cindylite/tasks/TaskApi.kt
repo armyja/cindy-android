@@ -183,18 +183,20 @@ class TaskApi(private val rpc: TaskRpc) {
         clientId: String = uuid(),
         attachments: List<TaskAttachment> = emptyList(),
         plugin: ComposerPlugin? = null,
+        references: List<BuddyReference> = emptyList(),
         onQueue: ((QueueSnapshot) -> Unit)? = null
     ) {
         val files = attachments.toList()
         require((text.isNotBlank() || files.isNotEmpty()) && clientId.isNotBlank()) { tr(R.string.task_empty_message) }
         validateAttachments(files)
+        val prompt = rpc.buddyPrompt(text, references)
         val row = session(sessionId)
         if (row.string("status")?.let { it != "active" } == true) {
             throw IOException(tr(R.string.task_archived_or_deleted))
         }
         val now = System.currentTimeMillis()
-        val item = input(row, text.trim(), clientId, now, followUpKind(row))
-        if (plugin != null) item.put("text", rpc.pluginPrompt(text.trim(), row.task().workingDir, plugin))
+        val item = input(row, prompt.text, clientId, now, followUpKind(row), prompt.references)
+        if (plugin != null) item.put("text", rpc.pluginPrompt(prompt.text, row.task().workingDir, plugin))
         val opts = JSONObject().put("sendAtMs", now)
         if (row.has("clearedAt")) {
             if (row.isNull("clearedAt")) opts.put("expectedClearBoundaryMs", JSONObject.NULL)
@@ -229,10 +231,12 @@ class TaskApi(private val rpc: TaskRpc) {
         leadSessionId: String,
         leadDeviceId: String,
         clientId: String = uuid(),
+        upload: WorkerUpload? = null,
+        references: JSONArray? = null,
         onQueue: ((QueueSnapshot) -> Unit)? = null
     ) {
         val trimmed = text.trim()
-        require(trimmed.isNotEmpty() && clientId.isNotBlank()) { tr(R.string.task_empty_message) }
+        require((trimmed.isNotEmpty() || upload != null) && clientId.isNotBlank()) { tr(R.string.task_empty_message) }
         if (sessionId.isBlank() || leadSessionId.isBlank() || leadDeviceId.isBlank() ||
             expected.member.id.isBlank() || expected.member.sessionId.isBlank() || expected.task.id != sessionId
         ) throw IOException(tr(R.string.worker_changed))
@@ -282,13 +286,14 @@ class TaskApi(private val rpc: TaskRpc) {
             else -> throw IOException(tr(R.string.task_engine_unsupported))
         }
         val now = System.currentTimeMillis()
-        val item = input(row, trimmed, clientId, now, queueKind)
+        val item = input(row, trimmed, clientId, now, queueKind, references)
         val opts = JSONObject().put("sendAtMs", now)
         if (row.has("clearedAt")) {
             if (row.isNull("clearedAt")) opts.put("expectedClearBoundaryMs", JSONObject.NULL)
             else row.millis("clearedAt")?.let { opts.put("expectedClearBoundaryMs", it) }
         }
-        val result = rpc.invoke("maker:input:enqueue", args(sessionId, item, opts))
+        suspend fun enqueue() = rpc.invoke("maker:input:enqueue", args(sessionId, item, opts))
+        val result = if (upload == null) enqueue() else upload.enqueue(item, ::enqueue)
         val receipt = result as? JSONObject ?: throw IOException(tr(R.string.task_send_no_receipt))
         if (receipt.string("sessionId")?.let { it != sessionId } == true || !receipt.optBoolean("accepted", true)) {
             throw IOException(tr(R.string.task_send_unconfirmed))
@@ -331,19 +336,21 @@ class TaskApi(private val rpc: TaskRpc) {
     }
 
     internal suspend fun create(
-        text: String, workingDir: String?, option: NewTaskOption, effort: String, permission: String
+        text: String, workingDir: String?, option: NewTaskOption, effort: String, permission: String,
+        references: List<BuddyReference> = emptyList()
     ): Task {
         val prompt = text.trim()
         require(prompt.isNotEmpty()) { tr(R.string.task_prompt_required) }
+        val prepared = rpc.buddyPrompt(text, references)
         val route = option.model
         validateNewTaskOption(rpc, option, effort, permission)
-        return submitCreation(prompt, workingDir, route.agent, route.model, route.providerId,
-            effort.takeIf { it.isNotEmpty() || route.agent == "acp" }, permission)
+        return submitCreation(prepared.text, workingDir, route.agent, route.model, route.providerId,
+            effort.takeIf { it.isNotEmpty() || route.agent == "acp" }, permission, prepared.references)
     }
 
     private suspend fun submitCreation(
         prompt: String, workingDir: String?, kind: String, model: String, provider: String?,
-        effort: String?, permission: String
+        effort: String?, permission: String, references: JSONArray? = null
     ): Task {
         val sessionId = uuid()
         val now = System.currentTimeMillis()
@@ -359,7 +366,7 @@ class TaskApi(private val rpc: TaskRpc) {
             .put("workingDir", folder)
             .put("workspaceKind", if (folder == null) "dialogue" else "project")
         val queueKind = if (kind == "acp") "claude-code" else engine(kind)
-        request.put("firstMessage", input(request, prompt, uuid(), now, queueKind))
+        request.put("firstMessage", input(request, prompt, uuid(), now, queueKind, references))
         request.put("enqueueOpts", JSONObject().put("sendAtMs", now))
         val result = rpc.invoke("maker:session:create-and-enqueue", args(request)) as? JSONObject
         if (result?.string("sessionId") != sessionId || result.string("status") != "accepted") {
@@ -417,7 +424,7 @@ class TaskApi(private val rpc: TaskRpc) {
 
     private fun input(
         row: JSONObject, text: String, clientId: String, now: Long,
-        queueKind: String = engine(row.string("agentKind"))
+        queueKind: String = engine(row.string("agentKind")), references: JSONArray? = null
     ): JSONObject {
         val dir = row.string("workingDir").orEmpty()
         val model = row.string("model") ?: throw IOException(tr(R.string.task_model_not_set))
@@ -435,11 +442,13 @@ class TaskApi(private val rpc: TaskRpc) {
             .put("remoteHostId", row.string("remoteHostId"))
         (row.opt("planModeEnabled") as? Boolean)?.let { createOpts.put("planMode", it) }
         val persisted = JSONObject().put("text", text).put("images", JSONArray()).put("files", JSONArray())
+            .put("agentReferences", references)
         val chat = JSONObject().put("clientId", clientId).put("role", "user")
             .put("content", text).put("isStreaming", false)
             .put("createdAt", Instant.ofEpochMilli(now).toString())
         return JSONObject()
             .put("clientId", clientId).put("text", text).put("uiLanguage", uiLanguageTag())
+            .put("agentReferences", references)
             .put("persistedContent", persisted.toString()).put("chatMessage", chat)
             .put("workingDir", dir).put("model", model).put("effort", effort)
             .put("permissionMode", permission).put("createOpts", createOpts)

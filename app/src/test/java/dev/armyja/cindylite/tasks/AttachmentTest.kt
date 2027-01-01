@@ -18,7 +18,7 @@ class AttachmentTest : LocalizedTest() {
     private val image = TaskAttachment("图.png", "image/png", ByteArray(512 * 1024 + 13) { -1 })
 
     /** Simulate only the controller protocol. No network, credentials or real destination. */
-    private class Desktop : TaskRpc {
+    internal class Desktop : TaskRpc {
         val events = mutableListOf<String>()
         val uploads = linkedMapOf<String, ByteArrayOutputStream>()
         val cancelled = mutableListOf<String>()

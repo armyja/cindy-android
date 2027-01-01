@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="buddy_reference_changed">伙伴已更改或不可用，请重新 @ 选择</string>
+    <string name="buddy_reference_empty">这台电脑暂无可引用的伙伴</string>
     <string name="buddy_models_follows_default">跟随应用默认</string>
     <string name="buddy_models_unknown">未知模型</string>
     <string name="buddy_models_no_models">这台电脑没有返回可用的伙伴模型</string>

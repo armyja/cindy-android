@@ -15,12 +15,28 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.IOException
 import java.util.UUID
 
 internal const val WORKER_INPUT_MAX_CHARS = 16_000
 
 private class WorkerInputBlocked(val reason: String) : IOException(reason)
+
+/** Only the upload protocol sees the verified peer. Session RPCs stay on the Worker allowlist. */
+internal class WorkerUpload(
+    private val peer: TaskRpc,
+    private val files: List<TaskAttachment>,
+    private val checkTarget: suspend (beforeEnqueue: Boolean) -> Unit
+) {
+    init {
+        require(files.isNotEmpty())
+        validateAttachments(files)
+    }
+
+    suspend fun enqueue(item: JSONObject, submit: suspend () -> Any?) =
+        peer.enqueueAttachments(files, item, checkTarget, submit)
+}
 
 private val workerBindingChannels = setOf(
     "local-db:sessions:get",
@@ -57,17 +73,19 @@ internal fun workerInputDraftKey(
 }).joinToString("\u0000")
 
 internal class WorkerDraftStore(private val limit: Int = 32) {
-    private val entries = LinkedHashMap<String, String>(16, .75f, true)
+    private data class Stored(val text: String, val references: List<BuddyReference>)
+    private val entries = LinkedHashMap<String, Stored>(16, .75f, true)
 
-    fun read(key: String): String = entries[key].orEmpty()
+    fun read(key: String): String = entries[key]?.text.orEmpty()
+    fun references(key: String) = entries[key]?.references.orEmpty()
 
-    fun write(key: String, value: String) {
+    fun write(key: String, value: String, references: List<BuddyReference> = emptyList()) {
         if (key.isBlank()) return
         if (value.isBlank()) {
             entries.remove(key)
             return
         }
-        entries[key] = value
+        entries[key] = Stored(value, references.toList())
         while (entries.size > limit) entries.remove(entries.keys.first())
     }
 
@@ -116,6 +134,7 @@ private data class ActiveWorkerInput(
  */
 internal class WorkerInterventionEngine(
     private val scope: CoroutineScope,
+    private val fileTransferAllowed: () -> Boolean = { false },
     private val queueFactory: (TaskRpc) -> TaskQueue = { TaskQueue(it) },
     private val workerApiFactory: (TaskRpc) -> WorkerApi = { WorkerApi(it) },
     private val taskApiFactory: (TaskRpc) -> TaskApi = { TaskApi(it) },
@@ -126,7 +145,11 @@ internal class WorkerInterventionEngine(
 ) {
     private val drafts = WorkerDraftStore()
 
+    var references by mutableStateOf(emptyList<BuddyReference>())
+        private set
     var draft by mutableStateOf("")
+        private set
+    var files by mutableStateOf<List<TaskAttachment>>(emptyList())
         private set
     var queue by mutableStateOf<QueueSnapshot?>(null)
         private set
@@ -156,7 +179,11 @@ internal class WorkerInterventionEngine(
             target = preview.target,
             draftKey = draftKey
         )
-        if (oldKey != draftKey) draft = drafts.read(draftKey)
+        if (oldKey != draftKey) {
+            draft = drafts.read(draftKey)
+            references = drafts.references(draftKey)
+            files = emptyList()
+        }
         issue = null
     }
 
@@ -217,6 +244,8 @@ internal class WorkerInterventionEngine(
         closeActiveState()
         selection = null
         draft = ""
+        references = emptyList()
+        files = emptyList()
         issue = null
         if (clearDrafts) drafts.clear()
     }
@@ -233,13 +262,44 @@ internal class WorkerInterventionEngine(
         bindingId++
     }
 
-    fun updateDraft(preview: WorkerPreview, value: String) {
+    suspend fun mentionBuddies(preview: WorkerPreview): List<Buddy> {
+        val binding = active ?: throw WorkerIssue(R.string.worker_changed)
+        if (!binding.accepts(preview) || binding.guard() != null) throw WorkerIssue(R.string.worker_changed)
+        val roster = WorkspaceApi(binding.targetRpc).buddies()
+        currentCoroutineContext().ensureActive()
+        if (!current(binding, binding.bindingId, preview)) throw WorkerIssue(R.string.worker_changed)
+        return roster
+    }
+
+    fun updateDraft(preview: WorkerPreview, value: String, tags: List<BuddyReference> = emptyList()) {
         val selected = selection ?: return
         if (!selected.matches(preview)) return
         val bounded = value.take(WORKER_INPUT_MAX_CHARS)
         draft = bounded
-        drafts.write(selected.draftKey, bounded)
+        references = tags.filter { it.end <= bounded.length }
+        drafts.write(selected.draftKey, bounded, references)
         if (issue != null) issue = null
+    }
+
+    fun addFile(preview: WorkerPreview, file: TaskAttachment) {
+        if (busy || selection?.matches(preview) != true || !fileTransferAllowed()) return
+        val next = files + file
+        try {
+            validateAttachments(next)
+            files = next
+            issue = null
+        } catch (invalid: IllegalArgumentException) {
+            issue = invalid.message
+        }
+    }
+
+    fun removeFile(preview: WorkerPreview, file: TaskAttachment) {
+        if (busy || selection?.matches(preview) != true) return
+        val index = files.indexOfFirst { it === file }
+        if (index >= 0) {
+            files = files.filterIndexed { i, _ -> i != index }
+            issue = null
+        }
     }
 
     fun pushed(preview: WorkerPreview, payload: Any?) {
@@ -254,11 +314,17 @@ internal class WorkerInterventionEngine(
         if (!binding.accepts(preview)) return reject(preview, R.string.worker_input_changed)
         binding.guard()?.let { issue = it; return }
         val text = draft.trim()
-        if (text.isEmpty()) {
+        val pendingFiles = files
+        if (pendingFiles.isNotEmpty() && !fileTransferAllowed()) {
+            issue = tr(R.string.chat_files_unsupported)
+            return
+        }
+        if (text.isEmpty() && pendingFiles.isEmpty()) {
             issue = tr(R.string.worker_input_empty)
             return
         }
         val sentDraft = draft
+        val sentRefs = references
         val id = binding.bindingId
         val state = queueState
         val at = state?.epoch
@@ -267,6 +333,8 @@ internal class WorkerInterventionEngine(
         issue = null
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
+                val prompt = binding.targetRpc.buddyPrompt(sentDraft, sentRefs)
+                if (!current(binding, id, preview)) return@launch
                 val verified = workerApiFactory(binding.leadRpc).verify(
                     binding.leadSessionId, binding.leadDeviceId, binding.worker, scoped
                 )
@@ -281,10 +349,27 @@ internal class WorkerInterventionEngine(
                     if (active === binding && binding.bindingId == id) issue = blocked
                     return@launch
                 }
+                val upload = if (pendingFiles.isEmpty()) null else WorkerUpload(binding.targetRpc, pendingFiles) { submit ->
+                    withContext(checkContext) {
+                        if (!fileTransferAllowed() || !current(binding, id, preview)) throw WorkerIssue(R.string.worker_changed)
+                        if (submit) {
+                            val fresh = workerApiFactory(binding.leadRpc).verify(
+                                binding.leadSessionId, binding.leadDeviceId, binding.worker, scoped
+                            )
+                            if (!current(binding, id, preview) || !fileTransferAllowed() ||
+                                fresh.member.target != binding.target || fresh.task.id != targetSession ||
+                                fresh.task.clearedAt != verified.task.clearedAt || fresh.task.archived ||
+                                fresh.task.agent != verified.task.agent || fresh.task.providerId != verified.task.providerId ||
+                                fresh.task.model != verified.task.model) throw WorkerIssue(R.string.worker_changed)
+                        }
+                    }
+                }
                 taskApiFactory(scoped).sendWorker(
                     expected = verified,
                     sessionId = targetSession,
-                    text = text,
+                    text = prompt.text,
+                    references = prompt.references,
+                    upload = upload,
                     clientId = UUID.randomUUID().toString(),
                     leadSessionId = binding.leadSessionId,
                     leadDeviceId = binding.leadDeviceId,
@@ -295,10 +380,12 @@ internal class WorkerInterventionEngine(
                     }
                 )
                 if (!current(binding, id, preview)) return@launch
-                if (draft == sentDraft) {
+                if (draft == sentDraft && references == sentRefs) {
                     draft = ""
+                    references = emptyList()
                     drafts.write(binding.draftKey, "")
                 }
+                if (files === pendingFiles) files = emptyList()
                 issue = null
                 queueState?.refresh()
                 onAccepted()
@@ -400,8 +487,10 @@ internal class WorkerInterventionEngine(
                 ) {
                     val next = listOf(draft, withdrawal.text).filter { it.isNotBlank() }
                         .joinToString("\n").take(WORKER_INPUT_MAX_CHARS)
+                    val offset = if (draft.isBlank()) 0 else draft.length + 1
+                    references = references + withdrawal.buddyReferences.shifted(offset).filter { it.end <= next.length }
                     draft = next
-                    drafts.write(binding.draftKey, next)
+                    drafts.write(binding.draftKey, next, references)
                 }
             }
         )

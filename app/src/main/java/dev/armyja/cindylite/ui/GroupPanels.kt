@@ -55,11 +55,21 @@ internal fun GroupMemberSuggestions(
     val members = state.members
     val actors = state.actors
     val avatars = remember(actors) { actors.associate { it.id to it.avatar } }
-    val matches = remember(members, query) { filterGroupMentionCandidates(query, members) }
     LifecycleStartEffect(state, group.id) {
         state.loadMembers()
         onStopOrDispose { }
     }
+    MemberSuggestions(members, avatars, query, state.membersLoading, state.membersError, state.canMention,
+        R.string.group_panel_no_members, { state.loadMembers() }, onDismiss, onChoose)
+}
+
+@Composable
+internal fun MemberSuggestions(
+    members: List<ChatMember>, avatars: Map<String, String?>, query: String, loading: Boolean, error: String?,
+    enabled: Boolean, emptyLabel: Int, retry: () -> Unit, onDismiss: () -> Unit, onChoose: (ChatMember) -> Unit
+) {
+    val matches = remember(members, query) { filterGroupMentionCandidates(query, members) }
+    val names = remember(members) { members.groupingBy { it.name.trim() }.eachCount() }
     val scroll = rememberLazyListState()
     LaunchedEffect(query) { scroll.scrollToItem(0) }
     val colors = MaterialTheme.colorScheme
@@ -67,16 +77,16 @@ internal fun GroupMemberSuggestions(
         color = colors.surfaceContainer, tonalElevation = 2.dp) {
         Row(Modifier.fillMaxWidth()) {
             LazyColumn(Modifier.weight(1f).heightIn(max = 164.dp), state = scroll) {
-                state.membersError?.let { error -> item { Issue(error) { state.loadMembers() } } }
-                if (matches.isEmpty() && state.membersError == null) item {
+                if (error != null) item { Issue(error, retry) }
+                if (matches.isEmpty() && error == null) item {
                     PanelNotice(when {
-                        state.membersLoading -> R.string.group_panel_loading
-                        members.isEmpty() -> R.string.group_panel_no_members
+                        loading -> R.string.group_panel_loading
+                        members.isEmpty() -> emptyLabel
                         else -> R.string.group_panel_no_matches
                     })
                 }
                 items(matches, key = { it.id }) { member ->
-                    Row(Modifier.fillMaxWidth().clickable(enabled = state.canMention, role = Role.Button) {
+                    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button) {
                         onChoose(member)
                     }.heightIn(min = 48.dp).padding(start = 14.dp, end = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -89,7 +99,9 @@ internal fun GroupMemberSuggestions(
                             member.role == "admin" -> R.string.group_panel_admin
                             else -> null
                         }
-                        if (badge != null) Text(tr(badge), color = colors.onSurfaceVariant,
+                        if ((names[member.name.trim()] ?: 0) > 1) Text(member.id.takeLast(6),
+                            color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                        else if (badge != null) Text(tr(badge), color = colors.onSurfaceVariant,
                             style = MaterialTheme.typography.labelMedium)
                     }
                 }

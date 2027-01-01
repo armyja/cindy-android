@@ -305,6 +305,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     }
     private fun keyFor(id: String) = RecentHistory.Key(auth.accountId.orEmpty(), computer?.id.orEmpty(), id)
     private val drafts = mutableMapOf<RecentHistory.Key, String>()
+    private val taskTags = mutableStateMapOf<RecentHistory.Key, List<BuddyReference>>()
     private val plugins = mutableMapOf<RecentHistory.Key, ComposerPlugin>()
     private var loginJob: Job? = null
     private var devicesJob: Job? = null
@@ -329,7 +330,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private var workerLeadRpc: TaskRpc? = null
     private var workerTargetRpc: TaskRpc? = null
     private val workerTracker = WorkerPreviewTracker()
-    private val workerInput = WorkerInterventionEngine(viewModelScope)
+    private val workerInput = WorkerInterventionEngine(viewModelScope, fileTransferAllowed = { encrypted })
     private val workerActivity = OrcaWorkerActivityStore()
     private var subscription: Job? = null
     private var pendingRefresh: Job? = null
@@ -527,6 +528,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         previews.clear()
         rates.clear()
         drafts.clear()
+        taskTags.clear()
         plugins.clear()
         forgetBoards()
         loginJob?.cancel()
@@ -1185,6 +1187,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             if (action == TaskMenuAction.DELETE) {
                 val key = keyFor(id)
                 drafts.remove(key)
+                taskTags.remove(key)
                 plugins.remove(key)
                 rates.remove(key)
                 previews.remove(key)
@@ -2169,12 +2172,41 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     fun usePlugin(task: Task, plugin: ComposerPlugin, roster: List<ComposerPlugin>) {
         if (selected?.id != task.id || sending || !connected || readingBuddy || verifyingLink) return
         plugins[keyFor(task.id)] = plugin
-        draft = plugin.insert(draft, roster)
+        val before = draft
+        draft = plugin.insert(before, roster)
+        // Inserting/replacing the command changes only the prefix of the prompt.
+        val key = keyFor(task.id)
+        taskTags[key]?.let { taskTags[key] = it.shifted(draft.length - before.length) }
+    }
+
+    internal suspend fun mentionBuddies(rpc: TaskRpc, taskId: String? = null): List<Buddy> {
+        val pc = computer?.id ?: throw IOException(tr(R.string.task_buddy_list_failed))
+        fun valid() = rpc === sessionRpc && connected && !signingOut && computer?.id == pc &&
+            if (taskId == null) page == Page.CREATE else page == Page.CHAT && selected?.id == taskId && !readingBuddy
+        if (!valid()) throw IOException(tr(R.string.task_buddy_list_failed))
+        val roster = buddyLists.entries.firstOrNull { it.key.id == pc }?.value?.takeIf { it.isNotEmpty() }
+            ?: WorkspaceApi(rpc).buddies()
+        currentCoroutineContext().ensureActive()
+        if (!valid()) throw IOException(tr(R.string.task_buddy_list_failed))
+        return roster
+    }
+
+    internal fun taskReferences(id: String) = taskTags[keyFor(id)].orEmpty()
+
+    private fun storeTags(key: RecentHistory.Key, tags: List<BuddyReference>) {
+        if (tags.isEmpty()) taskTags.remove(key) else taskTags[key] = tags
+    }
+
+    internal fun editTaskInput(id: String, text: String, tags: List<BuddyReference>) {
+        if (selected?.id != id || page != Page.CHAT || readingBuddy || signingOut) return
+        editDraft(text)
+        if (tags.isNotEmpty()) storeTags(keyFor(id), tags)
     }
 
     fun editDraft(text: String) {
         draft = text
         val key = selected?.let { keyFor(it.id) } ?: return
+        taskTags.remove(key)
         if (plugins[key]?.matches(text) == false) plugins.remove(key)
     }
 
@@ -2384,6 +2416,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             if (!item.orcaAuthor.isNullOrBlank()) {
                 notices.trySend(tr(R.string.lite_withdrawn))
             } else if (result.text.isNotBlank()) {
+                val key = keyFor(state.sessionId)
+                val offset = if (draft.isBlank()) 0 else draft.length + 1
+                storeTags(key, taskTags[key].orEmpty() + result.buddyReferences.shifted(offset))
                 draft = listOf(draft, result.text).filter { it.isNotBlank() }.joinToString("\n")
                 notices.trySend(tr(R.string.lite_withdrawn_draft))
             } else notices.trySend(tr(R.string.lite_withdrawn))
@@ -2430,14 +2465,16 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         if (readingBuddy || verifyingLink) return
         val remote = api ?: return
         val item = selected ?: return
-        val text = draft.trim()
+        val references = taskReferences(item.id)
+        val text = if (references.isEmpty()) draft.trim() else draft
         val files = attachments
         if (text.isBlank() && files.isEmpty() || sending) return
-        perform { sendNow(remote, item, text, files) }
+        perform { sendNow(remote, item, text, files, references = references) }
     }
 
     private suspend fun sendNow(
-        remote: TaskApi, item: Task, text: String, files: List<TaskAttachment>, receipt: String? = null
+        remote: TaskApi, item: Task, text: String, files: List<TaskAttachment>, receipt: String? = null,
+        references: List<BuddyReference> = emptyList()
     ) {
         val client = UUID.randomUUID().toString()
         val display = (files.map { tr(R.string.lite_attachment_named, it.name) } + text).joinToString("\n").trim()
@@ -2450,11 +2487,12 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         draft = ""
         val key = keyFor(item.id)
         drafts.remove(key)
+        taskTags.remove(key)
         val plugin = plugins[key]
         try {
             val queue = queueState
             val at = queue?.epoch
-            remote.send(item.id, text, client, files, plugin) { snapshot ->
+            remote.send(item.id, text, client, files, plugin, references) { snapshot ->
                 if (queue != null && at != null) queue.apply(snapshot, at)
             }
             currentCoroutineContext().ensureActive()
@@ -2475,10 +2513,14 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             currentCoroutineContext().ensureActive()
             if (keyFor(item.id) != key || api !== remote) throw e
             sentImages.put(key, "sent/$client", emptyList())
-            if (selected?.id == item.id) {
+            val stillHere = selected?.id == item.id
+            val next = if (stillHere) draft else drafts[key].orEmpty()
+            val recovered = listOf(text, next).filter { it.isNotBlank() }.joinToString("\n")
+            storeTags(key, references + taskTags[key].orEmpty().shifted(if (text.isBlank()) 0 else text.length + 1))
+            if (stillHere) {
                 messages = messages.filterNot { it.id == optimistic.id }
-                draft = listOf(text, draft).filter { it.isNotBlank() }.joinToString("\n")
-            } else if (computer != null) drafts[key] = text
+                draft = recovered
+            } else if (computer != null) drafts[key] = recovered
             throw e
         } finally {
             if (sendingInput?.clientId == client) sendingInput = null
@@ -2544,6 +2586,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             publishTask(rewound)
             enterChat()
             if (draft.isNotEmpty() || attachments.isNotEmpty()) {
+                taskTags[key]?.let { taskTags[key] = it.shifted(replacement.length + 1) }
                 draft = listOf(replacement, draft).joinToString("\n")
                 notices.trySend(tr(R.string.create_rewind_draft))
                 return@perform
@@ -2596,12 +2639,13 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         return if (sessionRpc === rpc && connected && page == Page.CREATE) options else emptyList()
     }
 
-    internal fun create(rpc: TaskRpc, text: String, dir: String?, option: NewTaskOption, effort: String, permission: String) {
+    internal fun create(rpc: TaskRpc, text: String, dir: String?, option: NewTaskOption, effort: String, permission: String,
+                        references: List<BuddyReference> = emptyList()) {
         val remote = api ?: return
         val key = permissionKey("last") ?: return
         if (sending || text.isBlank() || page != Page.CREATE || !connected || rpc !== sessionRpc) return
         perform {
-            val created = remote.create(text, dir, option, effort, permission)
+            val created = remote.create(text, dir, option, effort, permission, references)
             currentCoroutineContext().ensureActive()
             if (api !== remote || page != Page.CREATE || key != permissionKey("last")) return@perform
             if (permission in setOf("auto", "bypassPermissions", "ask", "default", "acceptEdits")) {
@@ -2874,6 +2918,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     internal fun closeWorkerPreview() = stopWorkerPreview()
 
     internal val workerInputDraft: String get() = workerInput.draft
+    internal val workerFiles get() = workerInput.files
     internal val workerInputQueue: QueueSnapshot? get() = workerInput.queue
     internal val workerInputBusy: Boolean get() = workerInput.busy
     internal val workerInputIssue: String? get() = workerInput.issue
@@ -2927,7 +2972,18 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         return null
     }
 
-    internal fun setWorkerInputDraft(preview: WorkerPreview, value: String) = workerInput.updateDraft(preview, value)
+    internal val workerReferences get() = workerInput.references
+    internal suspend fun workerBuddies(preview: WorkerPreview) = workerInput.mentionBuddies(preview)
+    internal fun setWorkerInputDraft(preview: WorkerPreview, value: String, tags: List<BuddyReference> = emptyList()) =
+        workerInput.updateDraft(preview, value, tags)
+
+    internal fun addWorkerFile(preview: WorkerPreview, file: TaskAttachment) {
+        if (encrypted && !signingOut && workerPreview?.target == preview.target) {
+            workerInput.addFile(preview, file)
+        }
+    }
+
+    internal fun removeWorkerFile(preview: WorkerPreview, file: TaskAttachment) = workerInput.removeFile(preview, file)
 
     internal fun sendWorkerInput(preview: WorkerPreview) = workerInput.send(preview) {
         val current = workerPreview
@@ -3028,6 +3084,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             cursor = history.before,
             issue = null,
             running = verified.task.running || member.status == "running",
+            executionModel = verified.task.model,
+            executionEffort = verified.task.effort,
+            executionProvider = verified.task.providerId,
             worker = member,
             title = title ?: current.title,
             connected = true,
@@ -3293,6 +3352,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     loading = false,
                     issue = null,
                     running = verified.task.running || verified.member.status == "running",
+                    executionModel = verified.task.model,
+                    executionEffort = verified.task.effort,
+                    executionProvider = verified.task.providerId,
                     worker = verified.member,
                     title = title ?: current.title,
                     connected = true,

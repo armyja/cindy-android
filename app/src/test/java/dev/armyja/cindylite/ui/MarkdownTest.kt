@@ -1,12 +1,25 @@
 package dev.armyja.cindylite.ui
 
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import dev.armyja.cindylite.tasks.Message
 import dev.armyja.cindylite.tasks.RecentHistory
 import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownTest {
+    @Test fun plainHistoryCanDisplayBuddyNamesWithoutAWebActionAndCodeStaysLiteral() {
+        fun display(text: String) = buildAnnotatedString {
+            appendMarkdownLine(text, SpanStyle()) { error("unexpected link action") }
+        }.text
+        val link = "[Mia \\[QA\\]](cindy://bot/bot_2)"
+        assertEquals("请 @Mia [QA] 看一下", display("请 $link 看一下"))
+        assertEquals(link, display("`$link`"))
+        assertEquals("普通 @Mia", display("普通 @Mia"))
+        assertEquals("[abc](cindy://bot/)", display("[abc](cindy://bot/)"))
+    }
+
     @Test fun folderLinksKeepSpacesAndBracketsAndIgnoreCode() {
         val source = "打开 [备份](</demo/Release Files/预览 (2)/>) 和 [工作区](~/project/)"
         val links = inlineTokens.findAll(source).toList()

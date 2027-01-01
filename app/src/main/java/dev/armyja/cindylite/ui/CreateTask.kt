@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -22,6 +23,7 @@ import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.explain
 import dev.armyja.cindylite.tasks.ModelFavorites
+import dev.armyja.cindylite.tasks.BuddyReference
 import dev.armyja.cindylite.tasks.NewTaskOption
 import dev.armyja.cindylite.tasks.modelFavorites
 import dev.armyja.cindylite.tr
@@ -111,6 +113,13 @@ fun CreateTask(vm: LiteModel) = key(vm.account, vm.computer?.id) {
     val rpc = vm.sessionRpc.takeIf { vm.connected }
     var dir by rememberSaveable { mutableStateOf("") }
     var text by rememberSaveable { mutableStateOf("") }
+    var references by rememberSaveable(stateSaver = buddyReferenceSaver) { mutableStateOf(emptyList<BuddyReference>()) }
+    val input = BuddyInput(rpc, references, { vm.mentionBuddies(requireNotNull(rpc)) }) { draft, tags ->
+        text = draft
+        references = tags
+    }
+    val editor = rememberComposerEditor(text, input)
+    var focused by remember { mutableStateOf(false) }
     var projectPicker by remember { mutableStateOf(false) }
     var showModel by remember { mutableStateOf(false) }
     var showPermission by remember { mutableStateOf(false) }
@@ -148,9 +157,12 @@ fun CreateTask(vm: LiteModel) = key(vm.account, vm.computer?.id) {
     Header(tr(R.string.wb_new_task), vm.computer?.name.orEmpty(), vm::back)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), enabled = enabled, minLines = 3, maxLines = 10,
+        OutlinedTextField(editor.value, { editor.edit(it, input) { next -> text = next } },
+            Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+            enabled = enabled, minLines = 3, maxLines = 10, visualTransformation = editor.transformation(colors.primary),
             label = { Text(tr(R.string.wb_task_description)) }, placeholder = { Text(tr(R.string.wb_task_hint)) },
             shape = card)
+        if (focused && enabled && rpc != null) BuddySuggestions(editor, input)
         val issue = error
         if (issue != null) Issue(issue) { retry++ }
         else Surface(shape = card) {
@@ -187,7 +199,7 @@ fun CreateTask(vm: LiteModel) = key(vm.account, vm.computer?.id) {
                 }
             })
         Button(onClick = {
-            if (rpc != null && selected != null) vm.create(rpc, text, dir, selected, effort, permission)
+            if (rpc != null && selected != null) vm.create(rpc, text, dir, selected, effort, permission, references)
         }, shape = card, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             enabled = text.isNotBlank() && valid && rpc != null && enabled) {
             Text(tr(if (vm.sending) R.string.wb_creating else R.string.wb_start_task))

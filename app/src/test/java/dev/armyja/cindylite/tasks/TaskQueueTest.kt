@@ -253,6 +253,35 @@ class TaskQueueTest : LocalizedTest() {
         }
     }
 
+    @Test fun explicitBuddyCanBeSteeredOrRestoredOnWithdrawalWithoutDroppingItsId() = runTest {
+        val tags = listOf(BuddyReference(0, 4, "bot_2", "Mia"))
+        val wire = buddyPrompt("@Mia help", tags, listOf(Buddy("bot_2", "Mia", "")))
+        val row = item(text = wire.text).put("agentReferences", wire.references)
+            .put("persistedContent", JSONObject().put("text", wire.text).put("agentReferences", wire.references).toString())
+        val data = projection(row)
+        var steered = false
+        val queue = TaskQueue { channel, args ->
+            when (channel) {
+                "maker:input:get-projection" -> data
+                "maker:input:steer" -> {
+                    assertEquals("bot_2", args.getJSONObject(1).getJSONArray("agentReferences").getJSONObject(0).getString("botId"))
+                    steered = true
+                    true
+                }
+                "maker:input:remove" -> projection(seq = 2).put("withdrawnQueueClientIds", JSONArray().put("q"))
+                else -> error("unexpected RPC")
+            }
+        }
+        queue.steer("s", entry(data))
+        assertTrue(steered)
+        val result = queue.cancel("s", entry(data))
+        assertEquals("@Mia help", result.text)
+        assertEquals(tags, result.buddyReferences)
+        row.put("sessionRefs", JSONArray().put("task"))
+        assertFalse(entry(data).canSteer)
+        assertFalse(entry(data).canCancel)
+    }
+
     @Test fun withdrawalNeedsPositiveEvidenceAndReturnsOnlyVisibleText() = runTest {
         val data = projection(item().put("files", JSONArray().put("file")))
         val queue = TaskQueue { channel, args ->

@@ -13,14 +13,13 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
-internal class BuddyModelControl(val label: String, val open: () -> Unit)
+internal class BuddyModelControl(val label: String, val providerId: String? = null, val open: () -> Unit)
 internal val LocalBuddyModelControl = compositionLocalOf<BuddyModelControl?> { null }
 
 internal fun buddyModelLabel(route: BuddyModelRoute?, followsDefault: Boolean, label: String? = null): String {
     if (followsDefault) return tr(R.string.buddy_models_follows_default)
     if (route == null) return tr(R.string.task_info_model)
-    return listOfNotNull(label ?: route.model, route.effort.takeIf { it.isNotBlank() }?.let(::effortName))
-        .joinToString(" · ")
+    return composerModelLabel(label ?: route.model, route.effort)
 }
 
 private fun BuddyModelProfile.summary() = buddyModelLabel(primary, followsDefault,
@@ -29,7 +28,7 @@ private fun BuddyModelProfile.summary() = buddyModelLabel(primary, followsDefaul
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BuddyModelSheet(vm: LiteModel, target: BuddyModelTarget,
-    onSummary: (String) -> Unit = {}, onDismiss: () -> Unit) {
+    onSummary: (String, String?) -> Unit = { _, _ -> }, onDismiss: () -> Unit) {
     val pc = vm.computers.firstOrNull { it.id == target.deviceId && it.online && it.enabled }
     key(vm.account, target.deviceId, target.botId, target.actorId, pc?.id) {
         val scope = rememberCoroutineScope()
@@ -48,7 +47,7 @@ internal fun BuddyModelSheet(vm: LiteModel, target: BuddyModelTarget,
                 val snapshot = vm.withBuddyDevice(pc, target) { it.readBuddyModels(pc, target) }
                 currentCoroutineContext().ensureActive()
                 profile = snapshot
-                onSummary(snapshot.summary())
+                onSummary(snapshot.summary(), snapshot.primary?.providerId?.takeUnless { snapshot.followsDefault })
                 if (snapshot.choices.isEmpty()) error = tr(R.string.buddy_models_no_models)
             } catch (e: CancellationException) {
                 throw e
@@ -90,7 +89,7 @@ internal fun BuddyModelSheet(vm: LiteModel, target: BuddyModelTarget,
                                 it.saveBuddyModel(pc, target, snapshot, choice, effort = level)
                             }
                             currentCoroutineContext().ensureActive()
-                            onSummary(updated.summary())
+                            onSummary(updated.summary(), updated.primary?.providerId?.takeUnless { updated.followsDefault })
                             onDismiss()
                         } catch (e: CancellationException) {
                             throw e

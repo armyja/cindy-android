@@ -44,7 +44,8 @@ data class QueuedInput(
     val held: Boolean = false,
     val canMoveFirst: Boolean = false,
     val queueHeadId: String? = null,
-    val queuePredecessorId: String? = null
+    val queuePredecessorId: String? = null,
+    internal val buddyReferences: List<BuddyReference> = emptyList()
 ) {
     override fun toString() = "QueuedInput(redacted)"
 }
@@ -60,7 +61,8 @@ data class QueueSnapshot(
     val withdrawn: Set<String> = emptySet()
 )
 
-data class QueueWithdrawal(val snapshot: QueueSnapshot, val text: String) {
+data class QueueWithdrawal(val snapshot: QueueSnapshot, val text: String,
+                           internal val buddyReferences: List<BuddyReference> = emptyList()) {
     override fun toString() = "QueueWithdrawal(redacted)"
 }
 
@@ -118,7 +120,7 @@ class TaskQueue(private val rpc: TaskRpc) {
             item.clientId in after.inFlight || after.data.opt("inputDeliveryCancelled") == false) {
             throw IOException(tr(R.string.lite_cancel_unknown))
         }
-        QueueWithdrawal(after.snapshot, if (current.orcaAuthor != null) "" else current.text)
+        QueueWithdrawal(after.snapshot, if (current.orcaAuthor != null) "" else current.text, current.buddyReferences)
     }
 
     suspend fun toggleHold(sessionId: String, item: QueuedInput): QueueSnapshot = write {
@@ -315,8 +317,15 @@ private fun decode(sessionId: String, data: Any?): Projection {
         val automatic = origin in listOf("scheduler", "session") ||
             row.optJSONObject("sourcePlugin")?.string("pluginId") != null ||
             row.string("text")?.startsWith("[UI_ACTION_TRIGGER]") == true || id.startsWith("question-reply:")
-        val reference = row.hasItems("sessionRefs") || row.hasItems("agentReferences") ||
-            envelope?.optJSONObject("replyQuote") != null
+        val agentRefs = row.optJSONArray("agentReferences")
+        val savedRefs = envelope?.optJSONArray("agentReferences")
+        val buddies = if (visibleText != null && !automatic && !isOrca) {
+            restoreBuddies(visibleText, agentRefs ?: savedRefs)
+        } else null
+        val hasReferences = row.hasItems("agentReferences") || envelope?.hasItems("agentReferences") == true
+        val consistent = buddies != null && agentRefs != null && envelope?.opt("text") == visibleText &&
+            buddies == restoreBuddies(visibleText.orEmpty(), savedRefs)
+        val reference = row.hasItems("sessionRefs") || hasReferences && !consistent || envelope?.optJSONObject("replyQuote") != null
         val sending = id in steering || row.optBoolean("pendingBatchDispatch")
         val held = row.optBoolean("held")
         val waiting = row.optBoolean("waitingForRemoteAccount")
@@ -358,12 +367,13 @@ private fun decode(sessionId: String, data: Any?): Projection {
         val stamp = MessageDigest.getInstance("SHA-256").digest(
             JSONArray().put(host).put(data.opt("clearBoundaryMs")).put(row).toString().toByteArray()
         )
-        visible += QueuedInput(sessionId, id, if (automatic) "" else visibleText.orEmpty(), status, attached,
+        visible += QueuedInput(sessionId, id, if (automatic) "" else buddies?.first ?: visibleText.orEmpty(), status, attached,
             canSteer, canCancel, Base64.getEncoder().encodeToString(stamp), canEdit,
             orcaAuthor = orca?.author, orcaSenderSessionId = orca?.senderSessionId,
             canToggleHold = canToggleHold, held = held, canMoveFirst = canMoveFirst,
             queueHeadId = if (canMoveFirst) visible.firstOrNull()?.clientId else null,
-            queuePredecessorId = if (canMoveFirst) visible.lastOrNull()?.clientId else null)
+            queuePredecessorId = if (canMoveFirst) visible.lastOrNull()?.clientId else null,
+            buddyReferences = buddies?.second.orEmpty())
     }
     val snapshot = QueueSnapshot(sessionId, visible, paused, data.opt("accepted") as? Boolean,
         host, sequence, running, withdrawn)

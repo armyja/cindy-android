@@ -34,7 +34,8 @@ data class Buddy(
     val sessionId: String? = null,
     val avatar: String? = null,
     val preview: String = "",
-    val unread: BuddyUnread = BuddyUnread()
+    val unread: BuddyUnread = BuddyUnread(),
+    val referenceable: Boolean = true
 )
 data class Attention(val taskId: String, val text: String, val kind: String, val completionToken: String? = null)
 internal data class TaskAlerts(
@@ -78,8 +79,14 @@ class WorkspaceApi(private val rpc: TaskRpc) {
                 }
             }
             val description = display.localized("subtitle")
+            // This directory also lists paused and retiring teammates. The host exposes status
+            // through a stable tone, while the label can be in any language. Older peers omit it.
+            val tone = display.optJSONObject("status")?.string("tone")
+            val referenceable = item.opt("enabled") != false && display.opt("enabled") != false &&
+                (tone == null || tone == "positive" || tone == "warning")
             Buddy(id, name.take(120), listOfNotNull(status, description).distinct().joinToString(" · ").take(200),
-                conversation, display.avatarValue(), previewLine(display.localized("preview").orEmpty()), display.buddyUnread())
+                conversation, display.avatarValue(), previewLine(display.localized("preview").orEmpty()), display.buddyUnread(),
+                referenceable && name.length <= 120)
         }.distinctBy { it.id }.toList()
     }
 

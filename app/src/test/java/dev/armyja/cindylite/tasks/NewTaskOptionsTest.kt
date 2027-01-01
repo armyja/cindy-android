@@ -49,6 +49,25 @@ class NewTaskOptionsTest : LocalizedTest() {
         assertTrue(runCatching { block() }.exceptionOrNull() is ModelIssue)
     }
 
+    @Test fun newTaskKeepsExplicitBotReferencesOnTheFirstMessage() = runTest {
+        var first: JSONObject? = null
+        val api = TaskApi { channel, args ->
+            when (channel) {
+                "maker:remote-resources:list" -> mentionRoster()
+                "maker:session:create-and-enqueue" -> {
+                    val request = args.getJSONObject(0)
+                    first = request.getJSONObject("firstMessage")
+                    JSONObject().put("status", "accepted").put("sessionId", request.getString("id"))
+                }
+                else -> rpc.invoke(channel, args)
+            }
+        }
+        val choice = readNewTaskOptions(rpc, "codex", "auto").single { it.model.providerId == "one" && it.model.agent == "codex" }
+        api.create(" @Mia help", null, choice, "high", "auto", listOf(BuddyReference(1, 5, "bot_2", "Mia")))
+        assertEquals("bot_2", requireNotNull(first).getJSONArray("agentReferences").getJSONObject(0).getString("botId"))
+        assertEquals("[Mia](cindy://bot/bot_2) help", requireNotNull(first).getString("text"))
+    }
+
     @Test fun chosenRouteAndPermissionReachTheFirstMessageWithoutDefaultSubstitution() = runTest {
         plugins.put(JSONObject("""{"providerId":"acp-plugin:gemini:cli","name":"Gemini",
             "availability":{"state":"available"},"permissionModes":[{"id":"ask"}],"models":[]}"""))

@@ -27,10 +27,13 @@ internal fun rememberGroupEditor(group: Conversations?, draft: String): GroupEdi
     return restored
 }
 
-internal class GroupEditor(draft: String, recipients: List<ChatMember>) {
+internal class GroupEditor(
+    draft: String, recipients: List<ChatMember>, restored: List<GroupMention> = restoreGroupMentions(draft, recipients)
+) {
     var value by mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
         private set
-    private var tags by mutableStateOf(restoreGroupMentions(draft, recipients))
+    private var tags by mutableStateOf(restored)
+    val mentions get() = tags
     private var selected = recipients
     private var dismissed by mutableStateOf(true)
 
@@ -42,13 +45,16 @@ internal class GroupEditor(draft: String, recipients: List<ChatMember>) {
     fun dismiss() { dismissed = true }
 
     fun change(next: TextFieldValue, group: Conversations?, onDraft: (String) -> Unit) {
+        val tagging = group?.target?.group != null && group.editing == null
+        if (!update(next, tagging)) return
+        if (tagging) publish(requireNotNull(group)) else onDraft(next.text)
+    }
+
+    fun update(next: TextFieldValue, tagging: Boolean): Boolean {
         val previous = value
         value = next
-        if (next.text == previous.text) return
-        if (group?.target?.group == null || group.editing != null) {
-            onDraft(next.text)
-            return
-        }
+        if (next.text == previous.text) return false
+        if (!tagging) return true
         val caret = next.selection.end
         val trigger = next.text.getOrNull(caret - 1)
         if (trigger == '@' || trigger == '＠') {
@@ -56,16 +62,21 @@ internal class GroupEditor(draft: String, recipients: List<ChatMember>) {
             dismissed = next.text.length - previous.text.length + previous.selection.length != 1
         }
         tags = updateGroupMentions(previous, next, tags)
-        publish(group)
+        return true
     }
 
     fun choose(group: Conversations, member: ChatMember) {
-        if (!group.canMention || member !in group.members || query(group.members) == null) return
-        val inserted = insertGroupMention(value, tags, member, group.members)
+        if (group.canMention && insert(member, group.members)) publish(group)
+    }
+
+    fun insert(member: ChatMember, candidates: List<ChatMember>): Boolean {
+        if (member !in candidates || query(candidates) == null) return false
+        val inserted = insertGroupMention(value, tags, member, candidates)
+        if (inserted.value == value && inserted.mentions == tags) return false
         value = inserted.value
         tags = inserted.mentions
         dismissed = true
-        publish(group)
+        return true
     }
 
     private fun publish(group: Conversations) {

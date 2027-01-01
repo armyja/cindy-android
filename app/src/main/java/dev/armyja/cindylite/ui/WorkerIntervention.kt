@@ -1,23 +1,11 @@
 package dev.armyja.cindylite.ui
 
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.StopCircle
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,14 +15,12 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tasks.TaskAttachment
 import dev.armyja.cindylite.tasks.WorkerPreview
 import dev.armyja.cindylite.tasks.WorkerTarget
 import dev.armyja.cindylite.tasks.executionSessionId
@@ -106,59 +92,26 @@ internal fun WorkerIntervention(vm: LiteModel, preview: WorkerPreview) {
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.Bottom
-            ) {
-                IconButton(onClick = { pickModel = true }, enabled = usable, modifier = Modifier.size(40.dp, 52.dp)) {
-                    Icon(Icons.Rounded.Tune, tr(R.string.chat_model_settings), Modifier.size(20.dp))
+            key(vm.account, vm.computer?.id, preview.leadSessionId, preview.worker.id, preview.worker.sessionId, preview.target) {
+                val files = vm.workerFiles
+                val remaining = TaskAttachment.MAX_BYTES - files.sumOf { it.bytes.size }
+                val model = preview.executionModel?.takeIf { it.isNotBlank() } ?: workerModelLabel(preview.worker)
+                val mentions = BuddyInput(preview.token, vm.workerReferences, { vm.workerBuddies(preview) }) { text, tags ->
+                    vm.setWorkerInputDraft(preview, text, tags)
                 }
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { vm.setWorkerInputDraft(preview, it) },
-                    modifier = Modifier.weight(1f),
-                    enabled = editable,
-                    placeholder = { Text(tr(R.string.worker_input_placeholder), maxLines = 1) },
-                    minLines = 1,
-                    maxLines = 4,
-                    shape = RoundedCornerShape(22.dp),
-                    textStyle = MaterialTheme.typography.bodyMedium
-                )
-                if (busy) {
-                    Box(Modifier.size(40.dp, 52.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp)
-                                .semantics { contentDescription = tr(R.string.worker_input_busy) },
-                            strokeWidth = 2.dp,
-                            color = colors.primary
-                        )
-                    }
-                } else {
-                    IconButton(
-                        onClick = { vm.sendWorkerInput(preview) },
-                        modifier = Modifier.size(40.dp, 52.dp),
-                        enabled = usable && draft.isNotBlank()
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = tr(R.string.worker_input_send),
-                            modifier = Modifier.size(20.dp),
-                            tint = if (usable && draft.isNotBlank()) colors.primary else colors.onSurfaceVariant
-                        )
-                    }
-                }
-                if (running) {
-                    IconButton(
-                        onClick = { confirmStop = true },
-                        modifier = Modifier.size(40.dp, 52.dp),
-                        enabled = usable && !busy
-                    ) {
-                        Icon(
-                            Icons.Rounded.StopCircle,
-                            contentDescription = tr(R.string.worker_input_stop),
-                            modifier = Modifier.size(21.dp),
-                            tint = if (usable && !busy) colors.error else colors.onSurfaceVariant
-                        )
+                ModelComposer(
+                    draft, usable, busy, running, tr(R.string.worker_input_placeholder),
+                    composerModelLabel(model, preview.executionEffort),
+                    showModels = if (usable) ({ pickModel = true }) else null,
+                    files = files, remove = { vm.removeWorkerFile(preview, it) },
+                    voiceTarget = { vm.workerPreview?.token == preview.token && !vm.workerInputBusy },
+                    onDraft = { vm.setWorkerInputDraft(preview, it) }, submit = { vm.sendWorkerInput(preview) },
+                    stop = { confirmStop = true }, providerId = preview.executionProvider,
+                    editable = editable, mentions = mentions, sendLabel = tr(R.string.worker_input_send),
+                    stopLabel = tr(R.string.worker_input_stop), busyLabel = tr(R.string.worker_input_busy)
+                ) {
+                    ComposerMediaPicker(remaining, usable && vm.encrypted && remaining > 0 && files.size < TaskAttachment.MAX_COUNT) {
+                        vm.addWorkerFile(preview, it)
                     }
                 }
             }

@@ -3,6 +3,7 @@ package dev.armyja.cindylite.ui
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import dev.armyja.cindylite.im.ChatMember
+import dev.armyja.cindylite.tasks.BuddyReference
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -12,6 +13,28 @@ class GroupMentionsTest {
     private val other = ada.copy(id = "other")
 
     private fun field(text: String, cursor: Int = text.length) = TextFieldValue(text, TextRange(cursor))
+
+    @Test fun sharedEditorKeepsExplicitIdsUntilTheLabelChanges() {
+        val editor = GroupEditor("", emptyList())
+        var saved = emptyList<BuddyReference>()
+        val input = BuddyInput("task", saved, { error("no network") }) { _, tags -> saved = tags }
+        fun type(text: String) = editor.edit(field(text), input) { error("unexpected untagged input") }
+        type("mail@example.org")
+        assertNull(editor.query(listOf(ada)))
+        type("粘贴文本@")
+        assertNull(editor.query(listOf(ada)))
+        type("")
+        type("＠")
+        assertTrue(editor.insert(other, listOf(ada, other)))
+        editor.publishBuddy(input)
+        assertEquals(listOf(BuddyReference(0, 4, "other", "Ada")), saved)
+        type("👋 @Ada ")
+        assertEquals(3, saved.single().start)
+        type("👋 @Ava ")
+        assertTrue(saved.isEmpty())
+        type("👋 @Ada ")
+        assertTrue(saved.isEmpty())
+    }
 
     @Test fun queryUsesTheCaretAndAllowsChineseAndFullWidthAtSigns() {
         assertEquals(GroupMentionQuery(0, 1, ""), groupMentionQuery(field("@")))

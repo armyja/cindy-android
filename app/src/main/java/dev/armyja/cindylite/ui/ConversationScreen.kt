@@ -30,12 +30,14 @@ fun ConversationScreen(vm: LiteModel) {
     } }
     var modelOpen by remember(target) { mutableStateOf(false) }
     var modelLabel by remember(target) { mutableStateOf<String?>(null) }
+    var providerId by remember(target) { mutableStateOf<String?>(null) }
     val pc = target?.let { buddy -> vm.computers.firstOrNull { it.id == buddy.deviceId && it.online && it.enabled } }
     LaunchedEffect(target, pc?.id, modelOpen) {
         if (pc != null && !modelOpen && modelLabel == null) {
             try {
                 val (route, followsDefault) = vm.withBuddyDevice(pc, target) { it.buddyModelStatus(pc, target) }
                 modelLabel = buddyModelLabel(route, followsDefault)
+                providerId = route?.providerId?.takeUnless { followsDefault }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -44,7 +46,7 @@ fun ConversationScreen(vm: LiteModel) {
             }
         }
     }
-    val control = target?.let { BuddyModelControl(modelLabel ?: tr(R.string.task_info_model)) { modelOpen = true } }
+    val control = target?.let { BuddyModelControl(modelLabel ?: tr(R.string.task_info_model), providerId) { modelOpen = true } }
     Column(Modifier.fillMaxSize()) {
         state.error?.let { Issue(it) { state.refresh() } }
         state.sendError?.let { text ->
@@ -72,7 +74,7 @@ fun ConversationScreen(vm: LiteModel) {
             CompositionLocalProvider(LocalChatVisit provides null) { provided() }
         }
         if (modelOpen && target != null) {
-            BuddyModelSheet(vm, target, onSummary = { modelLabel = it }) { modelOpen = false }
+            BuddyModelSheet(vm, target, onSummary = { label, id -> modelLabel = label; providerId = id }) { modelOpen = false }
         }
     }
 }

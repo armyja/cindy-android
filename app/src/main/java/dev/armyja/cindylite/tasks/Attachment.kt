@@ -57,8 +57,10 @@ internal fun validateAttachments(files: List<TaskAttachment>) {
 internal suspend fun TaskRpc.enqueueAttachments(
     files: List<TaskAttachment>,
     item: JSONObject,
+    checkTarget: suspend (beforeEnqueue: Boolean) -> Unit = {},
     enqueue: suspend () -> Any?
 ): Any? = withContext(Dispatchers.Default) {
+    checkTarget(false)
     val caps = filePeer(JSONObject().put("action", "caps")) as? JSONObject
     if (caps?.optInt("version") != 1 || !caps.optBoolean("attachments") ||
         !caps.optBoolean("streamTransport") || !caps.optBoolean("streamAttachments")) {
@@ -67,10 +69,11 @@ internal suspend fun TaskRpc.enqueueAttachments(
     if (files.any { it.bytes.size > caps.optLong("maxBytes", Long.MAX_VALUE) }) {
         throw IOException(tr(R.string.task_attachment_too_large))
     }
+    checkTarget(false)
     val opened = filePeer(JSONObject().put("action", "stream-open")) as? JSONObject
     val connection = opened?.string("connection")?.takeIf(token::matches)
         ?: throw IOException(tr(R.string.task_attachment_connect_failed))
-    val upload = PeerUpload(this@enqueueAttachments, connection)
+    val upload = PeerUpload(this@enqueueAttachments, connection, checkTarget)
     var submitted = false
     try {
         val descriptors = JSONArray()
@@ -95,6 +98,7 @@ internal suspend fun TaskRpc.enqueueAttachments(
         if (documents.length() > 0) chat.put("files", documents)
         val persisted = JSONObject(item.getString("persistedContent")).put("images", images).put("files", documents)
         item.put("files", descriptors).put("persistedContent", persisted.toString())
+        checkTarget(true)
         currentCoroutineContext().ensureActive()
         // A lost response can mean the desktop already owns the input and its attachments.
         submitted = true
@@ -108,10 +112,16 @@ internal suspend fun TaskRpc.enqueueAttachments(
 
 private suspend fun TaskRpc.filePeer(request: JSONObject) = invoke(PEER, JSONArray().put(request))
 
-private class PeerUpload(private val rpc: TaskRpc, private val connection: String) {
+private class PeerUpload(
+    private val rpc: TaskRpc,
+    private val connection: String,
+    private val checkTarget: suspend (Boolean) -> Unit
+) {
     private val tickets = mutableListOf<String>()
 
     private suspend fun transfer(request: JSONObject, body: String? = null): JSONObject {
+        // Cleanup must still reach the original peer after a member or account switch.
+        if (request.optString("op") != "cancel") checkTarget(false)
         currentCoroutineContext().ensureActive()
         val action = JSONObject().put("action", "attachment").put("connection", connection).put("request", request)
         val payload = JSONObject().put("channel", PEER).put("args", JSONArray().put(action))

@@ -59,8 +59,11 @@ private const val basicPattern =
         """|~~($strikeBody)~~|(?<!\*)\*($starBody)\*(?!\*)|__($underscoreBody)__""" +
         """|(?<![A-Za-z0-9._~:/?=&@#%+\\-])($taskPrefix[A-Za-z0-9._~:/?=&@#%+!;,-]+)"""
 private val basicTokens = Regex(basicPattern)
+// Some desktop history pages include just the Markdown; these labels never create a recipient or a URL action.
+private const val buddyToken = """\[((?:\\[\[\]\\]|[^\]\\\r\n]){1,128}+)]\(cindy://bot/[A-Za-z0-9_-]{1,128}\)"""
+private val buddyEscape = Regex("""\\([\[\]\\])""")
 internal val inlineTokens = Regex(basicPattern +
-    """|(?<![A-Za-z0-9._~:/?=&@#%+\\-])($webPrefix[^\s<>"`，。！？；：、…“”‘’《》【】（）「」『』]+)""")
+    """|(?<![A-Za-z0-9._~:/?=&@#%+\\-])($webPrefix[^\s<>"`，。！？；：、…“”‘’《》【】（）「」『』]+)|$buddyToken""")
 
 private fun String.mayHaveWebLink() = "://" in this || ('.' in this && contains("www.", ignoreCase = true))
 
@@ -121,7 +124,7 @@ internal fun userBody(value: String, startsInCode: Boolean = false): AnnotatedSt
     val links = value.hasMessageLink()
     if (links || '`' in value) {
         val body = styledText(value, insideCell = !links, startsInCode = startsInCode)
-        if (body.hasLinkAnnotations(0, body.length) ||
+        if (body.hasLinkAnnotations(0, body.length) || "](cindy://bot/" in value ||
             body.spanStyles.any { it.item.fontFamily == FontFamily.Monospace }) return body
     }
     return remember(value) { AnnotatedString(value) }
@@ -296,6 +299,10 @@ internal fun AnnotatedString.Builder.appendMarkdownLine(
                         if (depth < 3 && ('`' in body || body.hasMessageLink())) spans(body, depth + 1)
                         else append(body)
                     }
+                }
+                groups.size > 10 && groups[10] != null -> withStyle(SpanStyle(fontWeight = FontWeight.Medium)) {
+                    append('@')
+                    append(buddyEscape.replace(groups[10]!!.value) { it.groupValues[1] })
                 }
                 else -> appendLink(match)
             }

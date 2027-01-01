@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="buddy_reference_changed">This buddy changed or is unavailable. Type @ to select again.</string>
+    <string name="buddy_reference_empty">No buddies available on this computer</string>
     <string name="buddy_models_follows_default">Follow app default</string>
     <string name="buddy_models_unknown">Unknown model</string>
     <string name="buddy_models_no_models">This computer returned no available buddy models</string>

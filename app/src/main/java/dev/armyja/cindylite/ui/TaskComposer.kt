@@ -29,6 +29,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,26 +47,35 @@ import kotlinx.coroutines.ensureActive
 
 private enum class Menu { ADD, PLUGINS, MODEL }
 
+internal fun composerModelLabel(model: String, effort: String?) =
+    listOfNotNull(model, effort?.takeIf { it.isNotBlank() }?.let(::effortName)).joinToString(" · ")
+
 @Composable
-private fun ModelComposer(
+internal fun ModelComposer(
     draft: String, connected: Boolean, sending: Boolean, running: Boolean, placeholder: String,
     model: String, showModels: (() -> Unit)?, files: List<TaskAttachment>, remove: (TaskAttachment) -> Unit,
     voiceTarget: () -> Boolean, onDraft: (String) -> Unit, submit: () -> Unit, stop: () -> Unit,
+    providerId: String? = null, editable: Boolean = true, mentions: BuddyInput? = null,
+    sendLabel: String = tr(R.string.chat_send), stopLabel: String = tr(R.string.chat_stop), busyLabel: String? = null,
     add: @Composable () -> Unit
 ) {
     var focus by remember { mutableStateOf(false) }
+    val editor = rememberComposerEditor(draft, mentions)
+    val provider = remember(providerId) { providerId?.let { providerIconInfo(it, "").takeIf { info -> info.kind != null } } }
+    if (focus && editable && connected && !sending && mentions != null) BuddySuggestions(editor, mentions)
     val ctx = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val words = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         if (result.resultCode == Activity.RESULT_OK && !words.isNullOrBlank() && voiceTarget()) {
-            onDraft(draft + words)
+            val next = draft + words
+            editor.edit(TextFieldValue(next, TextRange(next.length)), mentions, onDraft)
         }
     }
     val dictation = remember { Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM) }
     val voiceAvailable = remember(ctx) { dictation.resolveActivity(ctx.packageManager) != null }
-    val sendable = connected && !sending && (draft.isNotBlank() || files.isNotEmpty())
+    val sendable = editable && connected && !sending && (draft.isNotBlank() || files.isNotEmpty())
     val border by animateColorAsState(if (focus) colors.primary.copy(alpha = .62f) else colors.outlineVariant,
         if (LocalMotion.current) tween(130) else snap(), label = "Composer")
     Surface(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
@@ -82,7 +95,9 @@ private fun ModelComposer(
             Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
                 val style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 21.sp,
                     letterSpacing = 0.sp, color = colors.onSurface)
-                BasicTextField(draft, onDraft, Modifier.weight(1f).onFocusChanged { focus = it.isFocused },
+                BasicTextField(editor.value, { editor.edit(it, mentions, onDraft) },
+                    Modifier.weight(1f).onFocusChanged { focus = it.isFocused }, enabled = editable,
+                    visualTransformation = editor.transformation(colors.primary),
                     textStyle = style, maxLines = 5, cursorBrush = SolidColor(colors.primary),
                     decorationBox = { field ->
                         Box(Modifier.fillMaxWidth().padding(start = 12.dp, top = 11.dp, end = 8.dp, bottom = 5.dp)) {
@@ -98,20 +113,27 @@ private fun ModelComposer(
                     .clickable(enabled = showModels != null && !sending) { showModels?.invoke() }
                     .background(colors.background.copy(alpha = .68f))
                     .padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (provider != null) {
+                        ProviderIcon(provider, providerId.orEmpty(), Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                    }
                     Text(model, Modifier.weight(1f, fill = false), fontSize = 12.sp, lineHeight = 16.sp,
                         fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (showModels != null) Icon(Icons.Rounded.ExpandMore, tr(R.string.chat_model_settings), Modifier.size(16.dp))
                 }
                 if (running) IconButton(stop, enabled = connected && !sending) {
-                    Icon(Icons.Rounded.StopCircle, tr(R.string.chat_stop), tint = colors.error)
+                    Icon(Icons.Rounded.StopCircle, stopLabel, tint = colors.error)
                 } else if (voiceAvailable) IconButton({ runCatching { voice.launch(dictation) }
-                    .onFailure { Toast.makeText(ctx, tr(R.string.chat_voice_unavailable), Toast.LENGTH_SHORT).show() } }) {
+                    .onFailure { Toast.makeText(ctx, tr(R.string.chat_voice_unavailable), Toast.LENGTH_SHORT).show() } },
+                    enabled = editable && !sending) {
                     Icon(Icons.Rounded.MicNone, tr(R.string.chat_voice_input), Modifier.size(22.dp))
                 }
                 FilledIconButton(submit, enabled = sendable, modifier = Modifier.size(40.dp),
                     colors = sendButtonColors()) {
-                    if (sending) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    else Icon(Icons.Rounded.ArrowUpward, tr(R.string.chat_send), Modifier.size(21.dp))
+                    if (sending) CircularProgressIndicator(Modifier.size(16.dp).semantics {
+                        if (busyLabel != null) contentDescription = busyLabel
+                    }, strokeWidth = 2.dp)
+                    else Icon(Icons.Rounded.ArrowUpward, sendLabel, Modifier.size(21.dp))
                 }
             }
         }
@@ -125,7 +147,7 @@ internal fun BuddyComposer(group: Conversations, connected: Boolean, sending: Bo
     key(actor.id, actor.homeDeviceId) {
         GroupComposerContext(group)
         ModelComposer(group.draft, connected, sending, running = false, placeholder = tr(R.string.chat_prompt),
-            model = control?.label ?: tr(R.string.task_info_model), showModels = control?.open,
+            model = control?.label ?: tr(R.string.task_info_model), showModels = control?.open, providerId = control?.providerId,
             files = listOfNotNull(group.image), remove = { if (group.image === it) group.image = null },
             voiceTarget = { group.target?.actor == actor && !group.readOnly },
             onDraft = { group.draft = it }, submit = submit, stop = {}) {
@@ -158,12 +180,17 @@ internal fun TaskComposer(
     val camera = rememberTaskCamera(remaining, picked, report)
     val rpc = vm?.sessionRpc
     val modes = remember(rpc) { rpc?.let(::TaskModes) }
-    val label = listOfNotNull(task.model.ifBlank { task.agent }, task.effort?.let(::effortName)).joinToString(" · ")
+    val label = composerModelLabel(task.model.ifBlank { task.agent }, task.effort)
+    val mentions = vm?.let {
+        BuddyInput(task.id to rpc, it.taskReferences(task.id), { it.mentionBuddies(requireNotNull(rpc), task.id) }) { text, tags ->
+            it.editTaskInput(task.id, text, tags)
+        }
+    }
     ModelComposer(draft, connected, sending, task.running,
         tr(if (task.running) R.string.chat_follow_up else R.string.chat_task_prompt), label,
         showModels = if (vm != null && connected) ({ menu = Menu.MODEL }) else null,
         files = files, remove = { vm?.removeAttachment(it) }, voiceTarget = { vm?.selected?.id == task.id },
-        onDraft = onDraft, submit = submit, stop = stop) {
+        onDraft = onDraft, submit = submit, stop = stop, providerId = task.providerId, mentions = mentions) {
         IconButton({ menu = Menu.ADD }) { Icon(Icons.Rounded.Add, tr(R.string.chat_more_actions), Modifier.size(23.dp)) }
     }
     if (menu != null) LiteModalBottomSheet(onDismissRequest = { menu = null },

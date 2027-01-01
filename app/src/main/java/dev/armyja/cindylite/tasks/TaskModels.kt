@@ -189,9 +189,11 @@ internal fun JSONObject.message(): Message? {
         !body.startsWith("[UI_ACTION_TRIGGER]") && !optBoolean("isStreaming") && isNull("rewindAt") &&
         (content is String || fields?.string("text") == body) &&
         (isNull("agentMeta") || meta != null && meta.isOwnerInput())
-    return Message(id, displayRole, body, millis("createdAt") ?: 0, client, author = orca?.author, tool = tool,
+    val buddies = if (displayRole == "user") restoreBuddies(body,
+        fields?.optJSONArray("agentReferences") ?: optJSONArray("agentReferences")) else null
+    return Message(id, displayRole, buddies?.first ?: body, millis("createdAt") ?: 0, client, author = orca?.author, tool = tool,
         taskImages = images, pictureSizes = pictureSizes(content, images),
-        canFork = own, canEdit = own && (fields == null || fields.isPlainInput()),
+        canFork = own, canEdit = own && buddies == null && (fields == null || fields.isPlainInput()),
         orcaSenderSessionId = orca?.senderSessionId)
 }
 

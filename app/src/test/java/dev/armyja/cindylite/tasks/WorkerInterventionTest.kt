@@ -236,6 +236,97 @@ class WorkerInterventionTest : LocalizedTest() {
         engine.closePreview(clearDrafts = true)
     }
 
+    @Test fun remoteBuddyAndAttachmentUseTheWorkersPeerEvenAfterResume() = runBlocking {
+        val host = AttachmentTest.Desktop()
+        val leadRpc = FakeRpc { channel, _ ->
+            assertEquals("local-db:orca-workflows:list-workers-by-lead", channel)
+            JSONArray().put(remoteMember())
+        }
+        val written = mutableListOf<JSONObject>()
+        val targetRpc = FakeRpc { channel, args ->
+            when (channel) {
+                "local-db:sessions:get" -> remoteSessionRow()
+                "maker:remote-resources:list" -> mentionRoster()
+                "device-link:file-peer" -> host.invoke(channel, args)
+                "maker:input:get-projection" -> projection("worker-remote")
+                "maker:input:enqueue" -> {
+                    assertEquals("worker-remote", args.getString(0))
+                    written += args.getJSONObject(1)
+                    JSONObject().put("sessionId", "worker-remote").put("accepted", true)
+                }
+                else -> error("Unexpected remote RPC $channel")
+            }
+        }
+        val engine = WorkerInterventionEngine(this, fileTransferAllowed = { true })
+        val p = preview(9, remoteWorker)
+        val key = key("w2", "proxy-remote", p.target)
+        val tag = BuddyReference(0, 4, "bot_2", "Mia")
+        val file = TaskAttachment("note.md", "text/markdown", "example".toByteArray())
+        engine.bind(p, key, owner, leadDevice, leadRpc, targetRpc) { null }
+        assertEquals("bot_2", engine.mentionBuddies(p).single().id)
+        engine.updateDraft(p, "@Mia help", listOf(tag))
+        engine.addFile(p, file)
+        engine.suspendActive()
+        val resumed = p.copy(token = 12)
+        engine.bind(resumed, key, owner, leadDevice, leadRpc, targetRpc) { null }
+        assertEquals(listOf(tag), engine.references)
+        assertSame(file, engine.files.single())
+        engine.send(resumed) {}
+        until { !engine.busy }
+        assertNull(engine.issue)
+        val row = written.single()
+        assertEquals("[Mia](cindy://bot/bot_2) help", row.getString("text"))
+        val persisted = JSONObject(row.getString("persistedContent"))
+        assertEquals("bot_2", persisted.getJSONArray("agentReferences").getJSONObject(0).getString("botId"))
+        assertEquals("note.md", persisted.getJSONArray("files").getJSONObject(0).getString("name"))
+        assertTrue(engine.references.isEmpty() && engine.files.isEmpty() && engine.draft.isEmpty())
+        assertEquals(listOf("caps", "stream-open", "begin", "write", "finish", "close"), host.events)
+        engine.addFile(resumed, file)
+        engine.send(resumed) {}
+        until { !engine.busy }
+        assertEquals("", written[1].getString("text"))
+        assertFalse(written[1].has("agentReferences"))
+        engine.closePreview(true)
+    }
+
+    @Test fun workerUploadRequiresEncryptionAndAStableTargetUntilEnqueue() = runBlocking {
+        var encrypted = false
+        var reachable = true
+        val host = AttachmentTest.Desktop().apply { beforeWrite = { reachable = false } }
+        val leadRpc = FakeRpc { channel, _ ->
+            assertEquals("local-db:orca-workflows:list-workers-by-lead", channel)
+            if (reachable) JSONArray().put(remoteMember()) else JSONArray()
+        }
+        val targetRpc = FakeRpc { channel, args ->
+            when (channel) {
+                "local-db:sessions:get" -> remoteSessionRow()
+                "device-link:file-peer" -> host.invoke(channel, args)
+                "maker:input:get-projection" -> projection("worker-remote")
+                else -> error("unexpected write $channel")
+            }
+        }
+        val engine = WorkerInterventionEngine(this, fileTransferAllowed = { encrypted })
+        val p = preview(4, remoteWorker)
+        val file = TaskAttachment("note.md", "text/markdown", "sample".toByteArray())
+        engine.bind(p, key("w2", "proxy-remote", p.target), owner, leadDevice, leadRpc, targetRpc) { null }
+        engine.addFile(p, file)
+        assertTrue(engine.files.isEmpty())
+        encrypted = true
+        engine.addFile(p, file)
+        engine.send(p) { fail("stale member accepted") }
+        until { !engine.busy }
+        assertNotNull(engine.issue)
+        assertEquals(host.uploads.keys.toList(), host.cancelled)
+        assertEquals("close", host.events.last())
+        assertFalse("maker:input:enqueue" in targetRpc.channels)
+        assertSame(file, engine.files.single())
+        engine.selectPreview(preview(5, localWorker), key("w1", "worker-local", localWorker.target))
+        assertTrue(engine.files.isEmpty())
+        engine.addFile(p, file)
+        assertTrue(engine.files.isEmpty())
+        engine.closePreview(true)
+    }
+
     @Test fun switchingMembersKeepsDraftsAndRejectsLateQueueOrActions() = runBlocking {
         val gate = CompletableDeferred<JSONObject>()
         val oldQueueRead = AtomicInteger()

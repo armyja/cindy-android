@@ -268,5 +268,8 @@ data class WorkerPreview(
     val running: Boolean = false,
     val connected: Boolean = true,
     val suspended: Boolean = false,
-    val subscribed: Boolean = false
+    val subscribed: Boolean = false,
+    val executionModel: String? = null,
+    val executionEffort: String? = null,
+    val executionProvider: String? = null
 )
