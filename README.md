@@ -2,6 +2,10 @@
 
 **0.4.23** · 面向 [Cindy 国际版](https://cindy.app/) 的非官方 Android 客户端。手机界面用 Kotlin 和 Jetpack Compose 独立实现，任务在所选电脑上执行。包名为 `dev.armyja.cindylite`，可与官方应用并存。支持 Android 9 及以上的 `arm64-v8a` 设备。
 
+[下载最新签名 APK](https://github.com/armyja/cindy-android/releases/latest) · [发行记录](https://github.com/armyja/cindy-android/releases)
+
+在发布页下载以 `.apk` 结尾的文件。同名 `.sha256` 文件用于校验下载。已安装相同签名的验收包可继续使用，正式发布时无需重装。
+
 ## 连接电脑
 
 1. 在电脑上登录 Cindy 国际版，开启「允许同账号设备控制本机」，保持电脑在线。
@@ -170,13 +174,34 @@ Gradle 会调用 [构建脚本](scripts/build-agentnet.sh)，按 [SHA-256 清单
 
 原生隧道回环测试还需主机版 JNI 库。可参考 [Linux CI](.github/workflows/android.yml) 编译，将 `LITE_NATIVE_TEST_DIR` 指向库所在目录后运行单元测试。缺少主机库时该项测试会跳过，但 `check-android.py` 会因必需套件未通过或跳过而拒绝通过。
 
-## 伙伴试用与提交检查
+## 开发与验收
+
+日常开发提交到 `dev`，通过 PR 合入 `main`。主干要求最新的构建检查通过，并解决所有待处理的审查讨论。准备一个新版本时再更新 `versionName` 和 `versionCode`，普通开发提交无须逐个升版。验收时使用与正式版同包名、同签名的 APK 覆盖安装，保留现有账号、缓存和设备身份。
+
+下列独立试用包仅供需要隔离数据的开发者使用。
 
 按上面的步骤装好构建工具，连接 USB 测试机后运行 `./gradlew :app:installPreview`。也可以运行 `./gradlew :app:assemblePreview` 只在本地构建。**Cindy Lite Preview** 使用发布版优化和开发机的本地调试签名，无需配置正式签名。它的包名为 `dev.armyja.cindylite.preview`，可以和 Lite 正式版并存。账号、缓存和设备身份相互独立。首次登录会形成一条新的手机记录。后续覆盖试用版需要使用同一把调试密钥。
 
 提交前用 `python3 scripts/check-public.py` 检查暂存区，或加 `--all` 检查整个 Git 索引。检查会拦截被忽略的敏感文件及常见密钥格式，仍需人工确认没有真实会话、设备标识、签名配置或用户路径。可在本地运行 `git config --local core.hooksPath scripts/hooks` 自动检查每次提交。已有自定义钩子时，请在原来的 pre-commit 中调用检查脚本。
 
-GitHub Actions 还会编译原生库、运行含 JNI 回环的单元测试、检查发布版 Lint、构建未签名的发布包、独立试用包和离线测试包，并核对许可文件与测试包权限。工作流不会发布安装包。
+[Android 构建检查](.github/workflows/android.yml) 会在 `dev` 和 `main` 的推送以及 PR 上运行。它会检查发布规则、编译原生库、运行含 JNI 回环的单元测试、检查发布版 Lint、构建未签名的发布包、独立试用包和离线测试包，并核对许可文件与测试包权限。该工作流只有读取权限。
+
+## 正式发布
+
+从 `v0.4.23` 开始发布，早期版本不补发。签名密钥留在开发机。发布前在干净的候选提交上构建签名 APK 并完成验收。通过 PR 合入后，等同一份源码在 `main` 上的 Android 检查通过。发布时使用验收过的 APK，合入导致源码变化时需重新构建并验收。
+
+维护者在本机使用已授权的 GitHub CLI 和 Python 3.9+ 准备草稿。将 APK 和审阅过的公开说明放在忽略的 `build/deliveries/` 目录中。以下命令读取当前版本，创建带提交号、版本代码和安装包摘要的注释标签，并上传 APK 与校验文件。
+
+```sh
+version=$(sed -n 's/^[[:space:]]*versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
+python3 -B scripts/release.py prepare \
+  --apk "build/deliveries/Cindy-Lite-$version.apk" \
+  --notes "build/deliveries/notes-$version.md"
+```
+
+[晚间发布](.github/workflows/release.yml) 每天北京时间 21:30 检查一次。只有来自主干、标签为 `v主版本.次版本.修订号`、版本递增且检查通过的正式草稿才会公开。没有新版或当天已经发布过就跳过。多个新草稿只检查最高版本，校验失败时保留草稿并报告错误。发布前再次检查当天记录、主干位置和草稿内容。版本标签禁止移动和删除。
+
+在 `main` 上运行 `python3 -B scripts/release.py check` 可只读预检。也可在 GitHub Actions 中手动运行 **Android release**，默认只检查。若定时任务失败，修复原因后可关闭 `dry_run` 重试，同样受每日一次限制。GitHub 定时任务的实际启动时间可能受排队影响。
 
 ## 能耗和性能检查
 
