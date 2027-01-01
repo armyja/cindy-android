@@ -487,7 +487,8 @@ internal fun Timeline(
     stateKey: String = "", workers: List<WorkerMember> = emptyList(), bottomInset: Dp = 0.dp,
     replyWidth: Dp = 0.dp, workerTimeline: Boolean = false,
     olderFailed: Boolean = controller?.olderReadFailed == true,
-    workReader: WorkReader? = controller?.historyWorkReader()
+    workReader: WorkReader? = controller?.historyWorkReader(),
+    workerToken: Long? = null
 ) {
     val reading = LocalChatVisit.current?.reading
     var expanded by remember(stateKey) { mutableStateOf(reading?.expanded.orEmpty()) }
@@ -518,7 +519,8 @@ internal fun Timeline(
         projection.project(messages, expanded, workers, if (groupChat) 0 else columns,
             target?.id, chatColumns = if (room != null) columns else 0)
     }
-    val history = key(stateKey, controller?.visit, controller?.sessionRpc) { expandedWorkRows(projected, expanded) }
+    val history = key(stateKey, controller?.visit, controller?.sessionRpc, controller?.selected?.clearedAt,
+        workerToken, connected, locales) { expandedWorkRows(projected, expanded) }
     // Keep an active transfer alive when its row scrolls off screen.
     val transfers = if (controller != null && remember(history) { history.any { it.delivery != null } }) {
         key(controller.visit) { rememberFileTransfers(controller) }
@@ -608,7 +610,9 @@ internal fun Timeline(
     val waiting = !workerTimeline && controller == null && running && stream.isEmpty() && !loading
     val rpc = controller?.sessionRpc
     var context by remember(rpc, controller?.visit, stateKey) { mutableStateOf<Pair<String, String?>?>(null) }
-    if (connected && !loading && !failed && anchorId == null && context == null && detailId == null &&
+    val filling = room == null && fillingFirstViewport(stateKey, state, history.isNotEmpty(), hasOlder,
+        !connected || failed || olderFailed || live.isNotEmpty() || anchorId != null || entrance != null)
+    if (!filling && connected && !loading && !failed && anchorId == null && context == null && detailId == null &&
         live.isEmpty() && history.isNotEmpty() && nearEnd) {
         VisibleMessage(state, "history/" + history.first().key, messages.lastOrNull()?.id, controller, room)
     }
@@ -754,8 +758,8 @@ internal fun Timeline(
         }
     }
     val hasContent = rowCount > 0 || stream.isNotEmpty() || hasOlder || waiting
-    val reveal = rememberTimelineReveal(stateKey, hasContent, loading, failed)
-    val grow = reveal == null && LocalContinuousMotion.current && !LocalConversationCovered.current &&
+    val reveal = rememberTimelineReveal(stateKey, hasContent && !filling, loading || filling, failed)
+    val grow = !filling && reveal == null && LocalContinuousMotion.current && !LocalConversationCovered.current &&
         follow && atEnd && !scrolling && connected && !loading && !failed &&
         anchorId == null && context == null && pinned == null && selection == null && detailId == null
     val arrivals = rememberArrivals(state, tailKeys, grow)
@@ -763,9 +767,19 @@ internal fun Timeline(
         dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 2916f
     ) else snap(), label = "Activity bar space")
     Box(modifier) {
-        val fade = if (reveal == null) Modifier else Modifier.graphicsLayer { alpha = reveal.value }
+        val fade = when {
+            // Alpha alone leaves premeasured tool rows and links tappable.
+            filling -> Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics { }.pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            }
+            reveal != null -> Modifier.graphicsLayer { alpha = reveal.value }
+            else -> Modifier
+        }
         LazyColumn(
             modifier = Modifier.fillMaxSize().then(fade),
+            userScrollEnabled = !filling,
             state = state,
             contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 4.dp + inset),
             reverseLayout = true,
@@ -848,7 +862,7 @@ internal fun Timeline(
             Text(tr(R.string.chat_no_messages), Modifier.align(Alignment.Center).then(fade),
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (reveal != null) TimelinePlaceholder(reveal, bottomInset, loading && !failed && !hasContent)
+        if (reveal != null) TimelinePlaceholder(reveal, bottomInset, filling || loading && !failed && !hasContent)
         if (!nearEnd || !follow && !atEnd) {
             SmallFloatingActionButton(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp + bottomInset),

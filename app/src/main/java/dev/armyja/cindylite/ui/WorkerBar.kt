@@ -287,7 +287,8 @@ internal fun WorkerPreviewScreen(
     val table = remember(workers, preview.worker.id) {
         workers.ifEmpty { listOf(preview.worker) }
     }
-    val messages = remember(preview.messages, table, preview.worker.id, preview.liveId, preview.live.isNotEmpty()) {
+    val messages = remember(preview.messages, preview.failurePreview, preview.issue, preview.suspended,
+        preview.loading, table, preview.worker.id, preview.liveId, preview.live.isNotEmpty()) {
         val ownName = workerDisplayName(preview.worker)
         resolveOrcaSenders(preview.visibleWorkerHistory(), table).map { row ->
             when (row.role) {
@@ -344,7 +345,7 @@ internal fun WorkerPreviewScreen(
             }
             HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.55f))
             val issue = preview.issue
-            if (issue != null && preview.messages.isEmpty()) {
+            if (issue != null && messages.isEmpty()) {
                 Column(
                     Modifier.fillMaxWidth().weight(1f).padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -376,7 +377,8 @@ internal fun WorkerPreviewScreen(
                     workers = table,
                     workerTimeline = true,
                     olderFailed = preview.cursor != null && preview.cursor == preview.failedBefore,
-                    workReader = controller?.historyWorkReader(preview.token)
+                    workReader = controller?.historyWorkReader(preview.token),
+                    workerToken = preview.token
                 )
                 if (issue != null) {
                     Row(

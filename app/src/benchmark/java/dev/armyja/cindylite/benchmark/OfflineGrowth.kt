@@ -1,6 +1,12 @@
 package dev.armyja.cindylite.benchmark
 
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import android.view.PixelCopy
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -12,6 +18,16 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
+import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tr
+import dev.armyja.cindylite.tasks.AutomationOrigin
+import dev.armyja.cindylite.tasks.HistoryWork
+import dev.armyja.cindylite.tasks.OpeningHistory
+import dev.armyja.cindylite.tasks.TaskApi
+import dev.armyja.cindylite.tasks.TaskChange
+import dev.armyja.cindylite.tasks.WorkPatch
+import dev.armyja.cindylite.tasks.applyWorkPatch
+import dev.armyja.cindylite.ui.formatDuration
 import dev.armyja.cindylite.tasks.DeliveredFile
 import dev.armyja.cindylite.tasks.Message
 import dev.armyja.cindylite.tasks.ToolCall
@@ -21,7 +37,9 @@ import dev.armyja.cindylite.ui.WorkerPreviewScreen
 import dev.armyja.cindylite.tasks.WorkerMember
 import dev.armyja.cindylite.tasks.WorkerPreview
 import dev.armyja.cindylite.tasks.WorkerTarget
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private fun SemanticsNode.findNode(match: (SemanticsNode) -> Boolean): SemanticsNode? {
@@ -203,6 +221,102 @@ internal fun OfflineGrowth(insertions: Boolean = false, done: () -> Unit) {
         Log.i("CindyLiteQA", "growth=$passed motion=$motion together=$together anchor=$anchored follow=$following " +
             "y=$positions ms=$times read=$reading/$held bottom=$back/$resumed " +
             "handoff=$previous/$split/$persisted neighbor=$priorSplit/$priorPersisted")
+        done()
+    }
+}
+
+/** Simulate a work patch during cold open, a short page, then a quiet patch.
+ * Inspect every displayed frame rather than just comparing the final positions. */
+@Composable
+internal fun OfflineColdPage(done: () -> Unit) {
+    val root = LocalView.current as? RootForTest
+    val window = LocalActivity.current?.window
+    val scope = rememberCoroutineScope()
+    val motion by rememberUpdatedState(LocalContinuousMotion.current)
+    val topLimit = with(LocalDensity.current) { 20.dp.roundToPx() }
+    var messages by remember { mutableStateOf(emptyList<Message>()) }
+    var loading by remember { mutableStateOf(true) }
+    var older by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    Timeline(messages, "", running = false, loading = loading, hasOlder = older, connected = true,
+        onOlder = {
+            busy = true
+            scope.launch {
+                delay(235)
+                messages = listOf(Message("prior", "user", "Prior turn", 1)) + messages
+                older = false
+                busy = false
+            }
+        }, modifier = Modifier.fillMaxSize(), entrance = null, controller = null,
+        cursor = if (older) "start" else null, historyBusy = busy, failed = false, room = null,
+        liveCard = null, liveMessageId = null, stateKey = "cold")
+    LaunchedEffect(root) {
+        fun tree() = root?.semanticsOwner?.unmergedRootSemanticsNode
+        val label = tr(R.string.chat_loading_conversation)
+        fun skeleton() = tree()?.findNode {
+            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true
+        }
+        fun y(value: String) = tree()?.findNode {
+            it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == value } == true
+        }?.positionInRoot?.y?.roundToInt()
+        val work = HistoryWork("cold", "group", "first", "last", 2L, 6002L, false, 1, "1",
+            null, null, emptyList(), null)
+        val opening = OpeningHistory("cold")
+        val work22 = work.copy(revision = "2", end = 22_002L)
+        delay(370)
+        val list = checkNotNull(tree()?.findNode { it.config.getOrNull(SemanticsActions.ScrollBy) != null })
+        val top = skeleton()?.positionInRoot?.let { (it.y - list.positionInRoot.y).roundToInt() }
+        val bounds = list.boundsInWindow
+        // The unmerged tree contains premeasured rows even behind an alpha-zero
+        // layer. Compare pixels of this synthetic activity only. Nothing is saved.
+        suspend fun frame(): Bitmap {
+            val output = Bitmap.createBitmap(160, 240, Bitmap.Config.ARGB_8888)
+            val result = CompletableDeferred<Int>()
+            PixelCopy.request(checkNotNull(window), Rect(bounds.left.toInt(), bounds.top.toInt(),
+                bounds.right.toInt(), bounds.bottom.toInt()), output, { result.complete(it) }, Handler(Looper.getMainLooper()))
+            check(result.await() == PixelCopy.SUCCESS)
+            return output
+        }
+        val placeholder = frame()
+        val page = opening.read({ true }, { error("unexpected refresh") }) {
+            opening.receive(TaskChange("cold", historyOnly = true, workPatch = WorkPatch("1", work22)))
+            delay(100)
+            TaskApi.HistoryPage(listOf(
+                Message("auto", "user", "Daily check", 2L, automation = AutomationOrigin("auto", "Daily")),
+                Message("first", "work", "", 2L, work = work),
+                Message("last", "assistant", "Answer", 25_000L)
+            ), "start")
+        }
+        messages = page.messages
+        older = true
+        loading = false
+        delay(105)
+        val held = older && placeholder.sameAs(frame())
+        var early = false
+        val positions = linkedSetOf<Int>()
+        val oldLabel = tr(R.string.chat_worked_time, formatDuration(6000L))
+        val firstLabel = tr(R.string.chat_worked_time, formatDuration(22_000L))
+        val nextLabel = tr(R.string.chat_worked_time, formatDuration(23_000L))
+        suspend fun sample() {
+            val start = withFrameNanos { it }
+            do {
+                val now = withFrameNanos { it }
+                if (y(oldLabel) != null) early = true
+                if (skeleton() == null) y("Answer")?.let {
+                    if (y("Prior turn") == null) early = true
+                    positions.add(it)
+                }
+            } while (now - start < 540_000_000L)
+        }
+        sample()
+        val complete = !older && y(firstLabel) != null && y("Daily check") != null &&
+            skeleton() == null && !placeholder.sameAs(frame())
+        messages = checkNotNull(messages.applyWorkPatch(WorkPatch("2", work22.copy(end = 23_002L, revision = "3"))))
+        sample()
+        val updated = y(nextLabel) != null
+        val ok = top != null && top in 0..topLimit && held && complete && updated && !early && positions.size == 1
+        Log.i("CindyLiteQA", "coldPage=$ok motion=$motion top=$top held=$held complete=$complete " +
+            "updated=$updated early=$early y=$positions")
         done()
     }
 }

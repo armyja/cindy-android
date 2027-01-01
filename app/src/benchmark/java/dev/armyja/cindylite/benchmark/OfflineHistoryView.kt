@@ -8,6 +8,7 @@ import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tasks.*
@@ -25,6 +26,7 @@ import kotlin.math.roundToInt
 private class HistoryFixture(private val legacy: Boolean) : TaskRpc {
     val pages = AtomicInteger()
     val details = AtomicInteger()
+    @Volatile var slow = false
     override fun offersHistoryView() = !legacy
 
     private fun row(id: String, role: String = "user", content: Any = id) =
@@ -62,6 +64,7 @@ private class HistoryFixture(private val legacy: Boolean) : TaskRpc {
             "local-db:messages:work-details" -> {
                 details.incrementAndGet()
                 val first = !args.getJSONObject(2).has("after")
+                if (first && slow) delay(550)
                 val value = if (first) tool("call") else row("result", "tool_result", "Sample result")
                     .put("toolUseId", "call")
                 JSONObject().put("version", 1).put("messages", JSONArray().put(value)).put("hasMore", first)
@@ -110,25 +113,62 @@ internal fun OfflineHistoryView(legacy: Boolean, done: () -> Unit) {
         }
         fun y(open: Boolean) = header(open)?.positionInRoot?.y?.roundToInt()
         fun click(open: Boolean) = header(open)?.config?.getOrNull(SemanticsActions.OnClick)?.action?.invoke() == true
+        val label = tr(R.string.history_work_loading)
+        fun loading(node: SemanticsNode): Boolean =
+            node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true ||
+                node.children.any(::loading)
+        suspend fun hintDuring(ms: Long): Boolean {
+            val start = withFrameNanos { it }
+            var shown = false
+            do {
+                val time = withFrameNanos { it }
+                if (root?.semanticsOwner?.unmergedRootSemanticsNode?.let(::loading) == true) shown = true
+            } while (time - start < ms * 1_000_000)
+            return shown
+        }
         load()
         repeat(80) { if (!finished) delay(50) }
         delay(350)
         val deferred = fixture.details.get() == 0
         val before = y(false)
         val opened = !legacy && click(false)
+        val fastHint = opened && hintDuring(320)
         if (opened) {
             repeat(40) { if (fixture.details.get() < 2) delay(50) }
-            delay(350)
+            delay(100)
         }
         val during = y(opened)
         val closed = !opened || click(true)
         delay(300)
         val after = y(false)
         val anchored = before != null && before == during && during == after
+        var reuse = true
+        var delayedHint = false
+        val firstReads = fixture.details.get()
+        if (opened) {
+            repeat(3) {
+                val expanded = click(false)
+                val shown = hintDuring(310)
+                val held = y(true) == before
+                val collapsed = click(true)
+                delay(90)
+                reuse = reuse && expanded && !shown && held && collapsed && y(false) == before &&
+                    fixture.details.get() == firstReads
+            }
+            fixture.slow = true
+            rows = rows.map { row -> row.work?.let { row.copy(work = it.copy(revision = "changed")) } ?: row }
+            delay(110)
+            if (click(false)) {
+                val early = hintDuring(135)
+                delayedHint = !early && hintDuring(335)
+                delay(430)
+            }
+        }
         val ok = finished && deferred && anchored && closed && fixture.pages.get() == (if (legacy) 11 else 2) &&
-            (legacy || opened && fixture.details.get() == 2)
+            (legacy || opened && !fastHint && firstReads == 2 && reuse && delayedHint && fixture.details.get() == 4)
         Log.i("CindyLiteQA", "historyView=$ok legacy=$legacy pages=" + fixture.pages.get() +
-            " deferred=$deferred details=" + fixture.details.get() + " anchor=$before/$during/$after")
+            " deferred=$deferred details=$firstReads reuse=$reuse fastHint=$fastHint slowHint=$delayedHint" +
+            " total=" + fixture.details.get() + " anchor=$before/$during/$after")
         done()
     }
 }

@@ -284,5 +284,7 @@ data class WorkerPreview(
     val executionModel: String? = null,
     val executionEffort: String? = null,
     val executionProvider: String? = null,
-    val failedBefore: String? = null
+    val failedBefore: String? = null,
+    // Text-only fallback is never part of the authoritative page or cursor.
+    val failurePreview: List<Message> = emptyList()
 )

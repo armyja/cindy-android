@@ -33,7 +33,7 @@ internal class RecentHistory(private val budget: Int = 1_200_000) {
             latest: TaskApi.HistoryPage? = null, paging: Boolean = false) {
         if (paging && messages.size > 350) return
         val rows = messages.filterNot { it.id.startsWith("pending/") }
-        if (rows.size > 350 || rows.sumOf { it.charCount() } > budget / 2) {
+        if (rows.size > 350 || rows.sumOf { it.retainedChars() } > budget / 2) {
             // Preserve a real database cursor. Never synthesize one from a message id.
             if (paging) return
             if (latest != null) put(key, latest.messages, latest.before, clearedAt)
@@ -43,21 +43,20 @@ internal class RecentHistory(private val budget: Int = 1_200_000) {
         pages.remove(key)
         if (rows.isEmpty()) return
         pages[key] = Window(rows, cursor, clearedAt)
-        while (pages.size > 12 || pages.values.sumOf { w -> w.rows.sumOf { it.charCount() } } > budget) {
+        while (pages.size > 12 || pages.values.sumOf { w -> w.rows.sumOf { it.retainedChars() } } > budget) {
             pages.remove(pages.keys.first())
         }
     }
-
-    private fun Message.charCount() = text.length + tool?.input.orEmpty().length + tool?.result?.text.orEmpty().length +
-        (work?.retainedChars ?: 0) +
-        taskImages.sumOf { it.length } + imageIds.sumOf { it.length } +
-        deliveredFiles.sumOf { it.url.length + it.name.length + it.title.orEmpty().length }
 
     fun remove(key: Key) {
         pages.keys.removeAll { it == key || (key.worker == null && it.copy(worker = null) == key) }
     }
     fun clear() = pages.clear()
 }
+
+internal fun Message.retainedChars() = text.length + tool?.input.orEmpty().length + tool?.result?.text.orEmpty().length +
+    (work?.retainedChars ?: 0) + taskImages.sumOf { it.length } + imageIds.sumOf { it.length } +
+    deliveredFiles.sumOf { it.url.length + it.name.length + it.title.orEmpty().length }
 
 /** One small set for the fetched page. Existing windows already have unique IDs.
  * Keep the more recent copy of an overlap, including any local correction. */
@@ -100,6 +99,7 @@ internal fun WorkerPreview.persistedPrefix(id: String?): String? {
 /** A partial snapshot and its later live delta are one bubble. Preserve the stored
  * row for paging, but let the live copy own its slot until history catches up. */
 internal fun WorkerPreview.visibleWorkerHistory(): List<Message> {
+    if (issue != null && messages.isEmpty() && live.isBlank() && !loading && !suspended) return failurePreview
     val id = liveId?.takeIf { it.isNotBlank() && live.isNotEmpty() } ?: return messages
     return messages.filterNot { row ->
         row.role == "assistant" && (row.id == id || row.clientId == id) && row.tool == null &&
