@@ -19,7 +19,10 @@ import java.io.IOException
 
 private val buddyModelBotId = Regex("[A-Za-z0-9_-]{1,128}")
 private val harnesses = setOf("claude", "codex", "pi", "acp")
-private val companionPrimitives = listOf("status", "session-link", "markdown", "form", "action", "list")
+private val companionPrimitives = listOf(
+    "status", "session-link", "markdown", "form", "action", "list",
+    "search", "companion-delete-keep-project"
+)
 private const val MAX_ROUTES = 32
 
 /** The exact partner and host binding for one companion profile request. */
@@ -394,6 +397,10 @@ private suspend fun TaskRpc.readChoices(): List<BuddyModelChoice> = coroutineSco
     val builtins = async { builtinChoices() }
     (plugins.await() + builtins.await()).distinctBy { it.key }
 }
+
+/** Read only the provider/plugin catalogs for a chain draft, without touching a buddy resource. */
+internal suspend fun TaskRpc.readBuddyModelChoices(): List<BuddyModelChoice> =
+    withContext(Dispatchers.Default) { readChoices() }
 
 private fun buildProfile(target: BuddyModelTarget, parsed: ParsedResource,
                          choices: List<BuddyModelChoice>) = BuddyModelProfile(

@@ -875,6 +875,35 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         }
     }
 
+    /** Check actor identity and owner both before and after the remote directory request. */
+    internal suspend fun roomActorNow(actor: CompanionActor): CompanionActor? {
+        val owner = visitOwner ?: return null
+        val room = target ?: return null
+        if (room.actor != actor || !roomVisible || !api.belongsTo(owner)) return null
+        val directory = api.companions()
+        api.checkOwner(owner)
+        if (target !== room || !roomVisible || visitOwner != owner) return null
+        return directory.singleOrNull { it.id == actor.id && it.externalId == actor.externalId }
+    }
+
+    /** Keep plain input across a confirmed move. Drop the old desktop stream and caches,
+     * then bind the same cloud actor to its freshly verified host. */
+    internal fun adoptMovedActor(previous: CompanionActor, fresh: CompanionActor): Boolean {
+        if (target?.actor != previous || !roomVisible || !api.belongsTo(visitOwner) || sending ||
+            hasTransientDraft || previous.id != fresh.id || previous.externalId != fresh.externalId ||
+            previous.homeDeviceId == fresh.homeDeviceId) return false
+        roster?.cancel()
+        previewReads?.cancel()
+        roster = null
+        rosterLoading = false
+        close()
+        dropRoom("buddy/" + previous.id)
+        actors = actors.filterNot { it.id == fresh.id || it.externalId == fresh.externalId } + fresh
+        open(ConversationTarget(actor = fresh))
+        refreshRoster()
+        return target?.actor == fresh
+    }
+
     fun open(item: ConversationTarget) {
         close()
         val owner = runCatching { api.owner() }.getOrNull() ?: return

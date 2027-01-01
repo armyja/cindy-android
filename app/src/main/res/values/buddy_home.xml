@@ -1,0 +1,19 @@
+<resources>
+    <string name="buddy_home_drafts">请先保存或放弃更改，并处理待发送的附件和消息。</string>
+    <string name="buddy_home_no_hosts">没有其他可用的电脑。</string>
+    <string name="buddy_home_confirm">将「%1$s」从 %2$s 切换到 %3$s？之后的消息将由新电脑处理。</string>
+    <string name="buddy_home_older">目标版本较旧，可能不支持部分项目和技能。</string>
+    <string name="buddy_home_project">切换可能影响项目和自动化，请核对目标电脑。</string>
+    <string name="buddy_home_moving">正在切换到 %1$s，可能需要几分钟。</string>
+    <string name="buddy_home_busy">伙伴正在工作，可以等当前任务结束后切换。</string>
+    <string name="buddy_home_stop">停止并切换</string>
+    <string name="buddy_home_interrupt">当前任务将中断，确定要立即切换到 %1$s 吗？</string>
+    <string name="buddy_home_changed">主力电脑或目标信息已变化，请重新打开伙伴设置核对。</string>
+    <string name="buddy_home_unsupported">电脑版本不支持本次切换。</string>
+    <string name="buddy_home_failed">暂时无法读取可用电脑。</string>
+    <string name="buddy_home_rejected">电脑未接受切换，请检查伙伴状态。</string>
+    <string name="buddy_home_unknown">还不能确认是否已切换到 %1$s。检查结果只会读取状态。</string>
+    <string name="buddy_home_switch">切换</string>
+    <string name="buddy_home_wait">等待完成后切换</string>
+    <string name="buddy_home_verify">检查结果</string>
+</resources>

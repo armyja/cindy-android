@@ -6,6 +6,7 @@ import dev.armyja.cindylite.BuildConfig
 import dev.armyja.cindylite.agentnet.AgentAccount
 import dev.armyja.cindylite.agentnet.AgentRelay
 import dev.armyja.cindylite.agentnet.NativeEngine
+import dev.armyja.cindylite.tasks.BUDDY_HAND_OVER
 import dev.armyja.cindylite.tasks.TaskApi
 import dev.armyja.cindylite.tasks.TaskRpc
 import kotlinx.coroutines.*
@@ -308,6 +309,7 @@ class DeviceLink(
             currentCoroutineContext().ensureActive()
             write(frame(kind).put("id", id).put("dst", peer).put("payload", body))
             val timeout = when (body.optString("channel")) {
+                BUDDY_HAND_OVER -> 7 * 60_000L
                 "maker:regenerate-title" -> 30_000L
                 "maker:session:enable-orca", "maker:worker:create" -> 120_000L
                 "maker:worker:dispatch-ui-assignment" -> 65_000L

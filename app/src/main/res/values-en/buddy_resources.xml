@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="buddy_resources_invalid_request">The buddy settings request is invalid. Refresh and try again.</string>
+    <string name="buddy_resources_invalid_resource">This buddy resource is not available. Refresh and try again.</string>
+    <string name="buddy_resources_invalid_query">The search text is too long or contains unsupported characters.</string>
+    <string name="buddy_resources_invalid_response">The computer returned invalid buddy data. Refresh and try again.</string>
+    <string name="buddy_resources_invalid_input">Some values do not match this form. Check them and try again.</string>
+    <string name="buddy_resources_stale_panel">This buddy page changed. Refresh and try again.</string>
+    <string name="buddy_resources_action_unavailable">This panel has no available action. Refresh and try again.</string>
+    <string name="buddy_resources_action_disabled">This action is unavailable now. Refresh the buddy settings and try again.</string>
+    <string name="buddy_resources_invalid_request_id">The creation request ID is invalid. Reopen New Buddy and try again.</string>
+    <string name="buddy_resources_invalid_model_chain">The model configuration is invalid. Choose a model again.</string>
+    <string name="buddy_resources_invalid_name">Enter a buddy name of 1 to 200 characters.</string>
+    <string name="buddy_resources_invalid_avatar">Choose or generate a valid buddy avatar first.</string>
+    <string name="buddy_resources_already_exists">A buddy with this name already exists on this computer. Choose another name.</string>
+    <string name="buddy_resources_offline">The computer is offline or unreachable. Keep your changes and try again when it reconnects.</string>
+    <string name="buddy_resources_unsupported">This computer version does not support this buddy operation.</string>
+    <string name="buddy_resources_changed">The buddy settings changed or this action expired. Refresh and try again.</string>
+    <string name="buddy_resources_unconfirmed">The operation outcome is not confirmed yet. Refresh the buddy settings before trying again.</string>
+</resources>

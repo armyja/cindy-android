@@ -14,6 +14,10 @@ import dev.armyja.cindylite.im.ChatApi
 import dev.armyja.cindylite.im.CompanionActor
 import dev.armyja.cindylite.tasks.Task
 import dev.armyja.cindylite.ui.ChatScreen
+import dev.armyja.cindylite.ui.BuddyCreateSheet
+import dev.armyja.cindylite.ui.BuddySectionHeader
+import dev.armyja.cindylite.ui.BuddySettingsHost
+import dev.armyja.cindylite.ui.LocalBuddySettingsHost
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -28,7 +32,7 @@ import java.util.UUID
 /** --ez buddy true. A cloud companion private conversation with the official + Context sheet
  * and a non-image file message rendered by its authenticated name. */
 @Composable
-internal fun OfflineBuddy(long: Boolean = false, onClose: (() -> Unit)? = null) {
+internal fun OfflineBuddy(long: Boolean = false, settings: Boolean = false, onClose: (() -> Unit)? = null) {
     val scope = rememberCoroutineScope()
     val demo = remember(long) { BuddySample(long) }
     val state = remember {
@@ -47,8 +51,24 @@ internal fun OfflineBuddy(long: Boolean = false, onClose: (() -> Unit)? = null) 
     val handler = remember { object : UriHandler {
         override fun openUri(uri: String) { destination = uri }
     } }
-    CompositionLocalProvider(LocalUriHandler provides handler) {
+    val controls = remember(settings, state) {
+        if (settings) {
+            val devices = OfflineBuddySettings(requireNotNull(demo.room.actor))
+            BuddySettingsHost(devices, state, devices.target,
+                onChanged = { destination = "已保存样例设置" }, onDeleted = { destination = "已模拟删除" })
+        } else null
+    }
+    CompositionLocalProvider(LocalUriHandler provides handler, LocalBuddySettingsHost provides controls) {
         Column {
+            if (controls != null) {
+                var create by remember { mutableStateOf(false) }
+                BuddySectionHeader("样例伙伴", 1, false, false, onCreate = { create = true }, toggle = {})
+                if (create) BuddyCreateSheet(controls.devices, controls.devices.computers, { create = false }) { id, pc ->
+                    check(id == "created-sample" && pc.id == controls.target.deviceId)
+                    destination = "已模拟新建并打开"
+                    true
+                }
+            }
             Text(state.error ?: state.sendError ?: destination, maxLines = 1)
             key(state.target?.key) {
                 ChatScreen(task, state.messages, "", state.draft, state.ready, state.sending,

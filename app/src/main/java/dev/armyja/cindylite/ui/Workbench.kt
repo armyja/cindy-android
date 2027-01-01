@@ -465,6 +465,18 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>, dual: Boolean) {
     val searchFolds = remember(term) { mutableIntStateOf(0) }
     var folded by if (term.isEmpty()) normalFolds else searchFolds
     var models by remember { mutableStateOf<BuddyModelTarget?>(null) }
+    var createOpen by rememberSaveable { mutableStateOf(false) }
+    val createHosts = remember(vm.computers, vm.computer?.id) {
+        buddyCreationCandidateHosts(vm.computers, vm.computer?.id)
+    }
+    val openCreate: () -> Unit = {
+        if (buddyCreationCandidateHosts(vm.computers, vm.computer?.id).isEmpty()) {
+            vm.notices.trySend(tr(R.string.buddy_create_no_host))
+        } else {
+            vm.fromRoster { createOpen = true }
+        }
+        Unit
+    }
     val refresh = { cloud.refreshRoster(); if (vm.page == Page.TASKS) vm.refreshPeople() }
     val loading = vm.buddyLoading || cloud.rosterLoading || (vm.allDevices && vm.loading)
     fun targetOf(row: RosterBuddy): BuddyModelTarget? {
@@ -484,7 +496,8 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>, dual: Boolean) {
                 if (!loading && term.isNotEmpty() && count == 0 && groups.isEmpty())
                     item { RosterEmpty(tr(R.string.roster_no_match)) }
                 if (term.isEmpty() || count > 0) item {
-                    ListSectionHeader(tr(R.string.wb_buddies), count, folded and 1 != 0, vm.animate) { folded = folded xor 1 }
+                    BuddySectionHeader(tr(R.string.wb_buddies), count, folded and 1 != 0, vm.animate,
+                        onCreate = openCreate) { folded = folded xor 1 }
                 }
                 if (folded and 1 == 0) {
                     itemsIndexed(rows, key = { _, row -> row.key }) { i, row ->
@@ -528,6 +541,7 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>, dual: Boolean) {
             }
         }
         models?.let { target -> BuddyModelSheet(vm, target) { models = null } }
+        if (createOpen) BuddyCreateSheet(vm, createHosts) { createOpen = false }
     }
 }
 

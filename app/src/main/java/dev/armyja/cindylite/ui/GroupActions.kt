@@ -39,6 +39,10 @@ internal fun RoomHeader(state: Conversations, back: () -> Unit, refresh: () -> U
         GroupThreadHeader(it, back, state)
         return
     }
+    if (room.actor != null) {
+        BuddyRoomHeader(state, back)
+        return
+    }
     var browsing by remember(room.key) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr(R.string.wb_back)) }

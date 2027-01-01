@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="buddy_create_entry">新建伙伴</string>
+    <string name="buddy_create_title">新建伙伴</string>
+    <string name="buddy_create_no_host">当前没有可用的兼容电脑。在电脑上打开 Cindy 并登录同一账号后即可新建伙伴。</string>
+    <string name="buddy_create_loading">正在读取新建伙伴表单…</string>
+    <string name="buddy_create_device">电脑</string>
+    <string name="buddy_create_select_device">选择电脑</string>
+    <string name="buddy_create_select_placeholder">请选择</string>
+    <string name="buddy_create_name">名字</string>
+    <string name="buddy_create_name_placeholder">给伙伴起个名字</string>
+    <string name="buddy_create_avatar">头像</string>
+    <string name="buddy_create_models">模型链</string>
+    <string name="buddy_create_name_required">请输入伙伴名字</string>
+    <string name="buddy_create_name_too_long">名字不能超过 200 个字符</string>
+    <string name="buddy_create_name_taken">这台电脑已有同名伙伴，请换一个名字</string>
+    <string name="buddy_create_avatar_required">请设置伙伴头像</string>
+    <string name="buddy_create_avatar_invalid">头像格式无效，请重新选择</string>
+    <string name="buddy_create_model_missing">模型缺失，请先选择模型</string>
+    <string name="buddy_create_field_required">请填写必填项</string>
+    <string name="buddy_create_load_failed">无法读取新建伙伴表单，请检查电脑连接后重试</string>
+    <string name="buddy_create_unsupported">这台电脑暂不支持新建伙伴，请更新电脑端 Cindy 后再试</string>
+    <string name="buddy_create_offline">这台电脑当前离线或未授权，请检查连接后重试</string>
+    <string name="buddy_create_invalid">提交内容无效，请检查后重试</string>
+    <string name="buddy_create_changed">电脑上的表单已变化，请重新读取后重试</string>
+    <string name="buddy_create_unconfirmed">未确认是否已创建伙伴，请先重试确认，避免重复创建</string>
+    <string name="buddy_create_create">创建</string>
+    <string name="buddy_create_creating">正在创建…</string>
+    <string name="buddy_create_retry">重试</string>
+    <string name="buddy_create_retry_confirm">重试确认</string>
+    <string name="buddy_create_cancel">取消</string>
+    <string name="buddy_create_close">关闭</string>
+    <string name="buddy_create_success">伙伴已创建</string>
+    <string name="buddy_create_open">打开新伙伴</string>
+    <string name="buddy_create_open_failed">新伙伴尚未同步到列表，请稍后重试打开</string>
+    <string name="buddy_create_unsaved_title">放弃未保存的更改？</string>
+    <string name="buddy_create_unsaved_body">切换电脑或关闭窗口会丢失当前填写内容。</string>
+    <string name="buddy_create_discard">放弃</string>
+    <string name="buddy_create_keep_editing">继续填写</string>
+</resources>

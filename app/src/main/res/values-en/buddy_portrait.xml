@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="buddy_portrait_preview">Buddy avatar preview</string>
+    <string name="buddy_portrait_random">Generate random avatar</string>
+    <string name="buddy_portrait_pick">Choose from photos</string>
+    <string name="buddy_portrait_failed">Could not process this image. Choose a JPEG or PNG and try again.</string>
+    <string name="buddy_portrait_busy">Processing avatar…</string>
+</resources>

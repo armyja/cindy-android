@@ -115,6 +115,7 @@ class ChatBenchmarkActivity : ComponentActivity() {
                         else if (intent.getBooleanExtra("roster", false)) OfflineRoster()
                         else if (intent.getBooleanExtra("running", false)) OfflineRunning()
                         else if (intent.getBooleanExtra("group", false)) OfflineGroup()
+                        else if (intent.getBooleanExtra("buddySettings", false)) OfflineBuddy(settings = true)
                         else if (intent.getBooleanExtra("buddy", false)) OfflineBuddy(intent.getBooleanExtra("long", false))
                         else if (intent.getBooleanExtra("ownMenu", false)) OfflineOwnMenu()
                         else if (intent.getBooleanExtra("files", false)) OfflineFiles()

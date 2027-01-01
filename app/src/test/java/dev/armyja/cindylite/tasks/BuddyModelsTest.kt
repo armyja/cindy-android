@@ -206,12 +206,28 @@ class BuddyModelsTest : LocalizedTest() {
         val get = host.callsOf("maker:remote-resources:get").single().second
         val request = get.getJSONObject(0)
         assertEquals(1, request.getJSONObject("client").getInt("protocolVersion"))
-        assertTrue(request.getJSONObject("client").getJSONArray("primitives").toString().contains("form"))
+        val primitives = request.getJSONObject("client").getJSONArray("primitives")
+        assertTrue(primitives.toString().contains("form"))
+        assertTrue(primitives.toString().contains("search"))
+        assertTrue(primitives.toString().contains("companion-delete-keep-project"))
         val ref = request.getJSONObject("ref")
         assertEquals("teammates", ref.getString("collectionId"))
         assertEquals("bot", ref.getString("kind"))
         assertEquals("writer", ref.getString("id"))
         assertTrue(host.callsOf("maker:list-plugin-engines").single().second.length() == 0)
+        assertEquals(1, host.callsOf("maker:list-available-agents").size)
+        assertEquals(1, host.callsOf("maker:provider:list").size)
+    }
+
+    @Test fun chainEditorCanReadChoicesWithoutTouchingAnyBuddyResource() = runBlocking {
+        val host = Host()
+        val choices = host.rpc.readBuddyModelChoices()
+        assertEquals(4, choices.size)
+        assertChoice(choices, "acp-plugin:agy-acp:agy", "gemini-partner-test", "acp", true)
+        assertChoice(choices, "openai-test", "gpt-partner-test", "codex", false)
+        assertTrue(host.callsOf("maker:remote-resources:get").isEmpty())
+        assertTrue(host.callsOf("maker:remote-resources:invoke").isEmpty())
+        assertEquals(1, host.callsOf("maker:list-plugin-engines").size)
         assertEquals(1, host.callsOf("maker:list-available-agents").size)
         assertEquals(1, host.callsOf("maker:provider:list").size)
     }

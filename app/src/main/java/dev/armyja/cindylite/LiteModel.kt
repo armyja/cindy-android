@@ -1194,13 +1194,63 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     /** Open a verified link to the partner's own authorized computer for its model settings. */
     internal suspend fun <T> withBuddyDevice(
         pc: Computer, target: BuddyModelTarget, read: suspend (TaskRpc) -> T
+    ): T = withBoundBuddyDevice(pc, target, read)
+
+    /** Creation has no actor until its receipt is confirmed. Keep that scope separate
+     * from existing buddies and check the opaque action's resource immediately before use. */
+    internal suspend fun <T> withBuddyCreationDevice(
+        pc: Computer, read: suspend (TaskRpc) -> T
+    ): T = withBoundBuddyDevice(pc, null, read)
+
+    internal suspend fun buddyDestinations(pc: Computer, target: BuddyModelTarget): List<BuddyDestination> =
+        withBuddyDevice(pc, target) { it.buddyHomes(pc.id, auth.deviceId) }
+
+    internal suspend fun switchBuddyHome(
+        pc: Computer, target: BuddyModelTarget, destination: BuddyDestination,
+        choice: BuddyBusyChoice?, verifyOnly: Boolean
+    ): BuddyMoveResult {
+        val actor = conversations.target?.actor?.takeIf {
+            it.id == target.actorId && it.externalId == target.botId && it.homeDeviceId == pc.id
+        } ?: return BuddyMoveResult.CHANGED
+        if (conversations.hasTransientDraft || conversations.sending) return BuddyMoveResult.CHANGED
+        val originalVisit = visit
+        val owner = auth.accountId ?: return BuddyMoveResult.CHANGED
+        var fresh: CompanionActor? = null
+        val readHome: suspend () -> String? = {
+            fresh = conversations.roomActorNow(actor)
+            fresh?.homeDeviceId
+        }
+        val result = if (verifyOnly) {
+            when (readHome()) {
+                destination.id -> BuddyMoveResult.MOVED
+                pc.id, null -> BuddyMoveResult.UNKNOWN
+                else -> BuddyMoveResult.CHANGED
+            }
+        } else withBuddyDevice(pc, target) {
+            it.requestBuddyMove(target, auth.deviceId, destination, choice, readHome)
+        }
+        if (result != BuddyMoveResult.MOVED) return result
+        val confirmed = fresh ?: return BuddyMoveResult.UNKNOWN
+        currentCoroutineContext().ensureActive()
+        if (auth.accountId != owner || visit !== originalVisit || page != Page.ROOM || !foreground ||
+            !conversations.adoptMovedActor(actor, confirmed)) return BuddyMoveResult.UNKNOWN
+        refreshPeople()
+        return BuddyMoveResult.MOVED
+    }
+
+    private suspend fun <T> withBoundBuddyDevice(
+        pc: Computer, target: BuddyModelTarget?, read: suspend (TaskRpc) -> T
     ): T {
         val owner = auth.accountId ?: throw LoginRequired()
+        val phone = auth.deviceId
         val protocol = encrypted
         fun allowed(): Boolean {
-            if (auth.accountId != owner || encrypted != protocol || !(connected || allDevices) || verifyingLink ||
+            if (auth.accountId != owner || auth.deviceId != phone || encrypted != protocol || verifyingLink ||
                 sending || signingOut || !foreground) return false
-            if (!computers.any { it.id == pc.id && it.online && it.enabled } || pc.id != target.deviceId) return false
+            if (!computers.any { it.id == pc.id && it.online && it.enabled }) return false
+            if (target == null) return page == Page.TASKS && tab == Tab.PEOPLE && !inTaskLink &&
+                computers.availableDesktops().any { it.id == pc.id } && !pc.id.startsWith("share:") && !pc.id.startsWith("[")
+            if (!(connected || allDevices) || pc.id != target.deviceId) return false
             val people = page == Page.TASKS && tab == Tab.PEOPLE && (
                 target.actorId != null && conversations.currentActors.any {
                     it.id == target.actorId && it.homeDeviceId == target.deviceId && it.externalId == target.botId
@@ -1221,10 +1271,18 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         suspend fun runBound(rpc: TaskRpc): T {
             checkBinding()
             return read(TaskRpc { channel, args ->
+                if (target == null && !allowedCreationResource(channel, args))
+                    throw IOException(tr(R.string.lite_source_unavailable))
                 // Refreshing the provider catalog can outlive the sheet. Recheck
                 // the account, host and buddy at the point of the only writes.
-                if (channel == "maker:remote-resources:invoke" || channel == "maker:model-favorites:apply") {
-                    withContext(Dispatchers.Main.immediate) { checkBinding() }
+                if (channel == "maker:remote-resources:invoke" || channel == "maker:model-favorites:apply" ||
+                    channel == BUDDY_HAND_OVER) {
+                    withContext(Dispatchers.Main.immediate) {
+                        checkBinding()
+                        if (channel == BUDDY_HAND_OVER && (page != Page.ROOM || target?.actorId == null ||
+                                conversations.hasTransientDraft || conversations.sending))
+                            throw IOException(tr(R.string.lite_source_unavailable))
+                    }
                     currentCoroutineContext().ensureActive()
                 }
                 rpc.invoke(channel, args)
