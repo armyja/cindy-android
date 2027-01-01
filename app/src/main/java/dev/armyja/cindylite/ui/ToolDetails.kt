@@ -31,6 +31,7 @@ import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.tasks.ToolCall
 import dev.armyja.cindylite.tasks.ToolKind
 import dev.armyja.cindylite.tasks.label
+import dev.armyja.cindylite.tasks.originalCommand
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -43,7 +44,7 @@ internal fun ToolEntry(call: ToolCall, active: Boolean, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val failed = call.result?.failed == true
     val running = active && call.result == null
-    val label = remember(call.name, call.input, LocalConfiguration.current.locales) { call.label() }
+    val label = remember(call.name, call.input, call.inputPartial, LocalConfiguration.current.locales) { call.label() }
     val tint = when {
         failed -> colors.error
         running -> colors.primary
@@ -98,7 +99,10 @@ internal fun ToolDetailSheet(call: ToolCall, vm: LiteModel?, connected: Boolean,
         }
     }
     val output = detail.result
-    val inputLines = formatted(detail.input)
+    val command = remember(detail.name, detail.input, detail.inputPartial) { detail.originalCommand() }
+    var showFields by remember(call.rowId) { mutableStateOf(false) }
+    val commandLines = formatted(command, pretty = false)
+    val inputLines = if (command == null || showFields) formatted(detail.input) else emptyList()
     val outputLines = formatted(output?.text)
     LiteModalBottomSheet(onDismissRequest = close, containerColor = colors.surface,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -117,7 +121,9 @@ internal fun ToolDetailSheet(call: ToolCall, vm: LiteModel?, connected: Boolean,
             color = colors.onSurfaceVariant)
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp)) {
-            section(tr(R.string.chat_tool_input), detail.input, inputLines, detail.inputPartial, tr(R.string.chat_tool_no_input))
+            if (command != null) section(tr(R.string.tool_original_command), command, commandLines, false, "")
+            section(tr(R.string.chat_tool_input), detail.input, inputLines, detail.inputPartial, tr(R.string.chat_tool_no_input),
+                expanded = command == null || showFields, toggle = if (command == null) null else ({ showFields = !showFields }))
             section(tr(R.string.chat_tool_result), output?.text, outputLines, output?.partial == true,
                 if (output == null) tr(R.string.chat_tool_wait) else tr(R.string.chat_tool_empty), output?.failed == true)
         }
@@ -126,14 +132,19 @@ internal fun ToolDetailSheet(call: ToolCall, vm: LiteModel?, connected: Boolean,
 
 @OptIn(ExperimentalLayoutApi::class)
 private fun LazyListScope.section(
-    title: String, raw: String?, lines: List<String>, partial: Boolean, empty: String, failed: Boolean = false
+    title: String, raw: String?, lines: List<String>, partial: Boolean, empty: String, failed: Boolean = false,
+    expanded: Boolean = true, toggle: (() -> Unit)? = null
 ) {
     item {
         val colors = MaterialTheme.colorScheme
         val ctx = LocalContext.current
-        Row(Modifier.fillMaxWidth().heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically) {
+        val action = if (toggle == null) Modifier else Modifier.clickable(
+            onClickLabel = tr(if (expanded) R.string.chat_collapse else R.string.chat_expand), onClick = toggle)
+        Row(Modifier.fillMaxWidth().heightIn(min = 42.dp).then(action), verticalAlignment = Alignment.CenterVertically) {
             FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+                if (toggle != null) Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
                 if (failed) Text(tr(R.string.chat_failed), color = colors.error, fontSize = 12.sp)
                 if (partial) Text(tr(R.string.chat_tool_partial), color = colors.onSurfaceVariant, fontSize = 12.sp)
             }
@@ -152,6 +163,7 @@ private fun LazyListScope.section(
             }
         }
     }
+    if (!expanded) return
     if (lines.isEmpty()) item {
         Text(empty, Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall)
@@ -168,12 +180,12 @@ private fun LazyListScope.section(
 
 // Treat all output as untrusted plain text. Bound measurement even for a single huge line.
 @Composable
-private fun formatted(raw: String?): List<String> = key(raw) {
+private fun formatted(raw: String?, pretty: Boolean = true): List<String> = key(raw, pretty) {
     val lines by produceState(emptyList<String>()) {
         if (raw.isNullOrEmpty()) return@produceState
         value = withContext(Dispatchers.Default) {
             val json = raw.trim()
-            val text = if (json.length <= 32768 && json.count { it == '[' || it == '{' } < 128) {
+            val text = if (pretty && json.length <= 32768 && json.count { it == '[' || it == '{' } < 128) {
                 try {
                     when {
                         json.startsWith('{') && json.endsWith('}') -> JSONObject(json).toString(2)

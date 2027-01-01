@@ -1,12 +1,7 @@
 package dev.armyja.cindylite.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.snap
@@ -59,9 +54,6 @@ import dev.armyja.cindylite.tasks.UnreadRuns
 import dev.armyja.cindylite.tasks.hasUnreadResult
 import dev.armyja.cindylite.tasks.isPending
 import dev.armyja.cindylite.tasks.Task
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -235,16 +227,6 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
     val archiveIssue = if (archiveReady) vm.archiveIssue else null
     val refresh: () -> Unit = if (archived) vm::refreshArchives else vm::refresh
     val colors = MaterialTheme.colorScheme
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState == Lifecycle.State.RESUMED) }
-    DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, _ ->
-            resumed = lifecycle.currentState == Lifecycle.State.RESUMED
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
-    val animateRunning = vm.animate && resumed
     val today = LocalDate.now()
     val dates = rememberBoardDates()
     val entries = remember(boards, archived, archiveTargets) {
@@ -271,6 +253,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
     val (taskCount, groups) = remember(rows, project, status, period, today) {
         boardSections(rows, today, status, project, period)
     }
+    val runningAngle = rememberRunningAngle(scroll, groups, folded)
     var exposed by remember(scope, groups, folded, detail) {
         mutableStateOf<Pair<String, TaskPanel>?>(null)
     }
@@ -412,7 +395,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                             BoardRow(entry, section, today, dates, vm.compact, i == rows.lastIndex,
                                 task.buddyName ?: local?.name ?: cloud?.name,
                                 task.avatar ?: local?.avatar ?: cloud?.avatar, dual && all, term,
-                                animateRunning)
+                                runningAngle)
                         }
                     }
                 }
@@ -625,7 +608,7 @@ internal fun ListSectionHeader(title: String, count: Int, collapsed: Boolean, an
 internal fun BoardRow(
     entry: BoardEntry, section: Group, today: LocalDate, dates: BoardDates, compact: Boolean,
     last: Boolean, buddy: String?, avatar: String?, showComputer: Boolean, term: String,
-    animateRunning: Boolean
+    runningAngle: State<Float>?
 ) {
     val colors = MaterialTheme.colorScheme
     val task = entry.task
@@ -667,7 +650,7 @@ internal fun BoardRow(
             task.agent == "pi" -> Icons.Rounded.AutoAwesome
             else -> Icons.Rounded.Forum
         }
-        RunningRingBox(running = entry.active, size = size, animate = animateRunning) {
+        RunningRingBox(running = entry.active, size = size, angle = runningAngle) {
             if (buddy != null || avatar != null) BuddyAvatar(buddy ?: tr(R.string.wb_buddy), avatar, size)
             else Box(Modifier.size(size).background(tint.copy(alpha = .12f), CircleShape),
                 contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(17.dp), tint = tint) }
@@ -717,24 +700,16 @@ internal fun WorkbenchListRow(
 
 @Composable
 private fun RunningRingBox(
-    running: Boolean, size: Dp, animate: Boolean, content: @Composable BoxScope.() -> Unit
+    running: Boolean, size: Dp, angle: State<Float>?, content: @Composable BoxScope.() -> Unit
 ) {
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {
         content()
         if (running) {
             val accent = MaterialTheme.colorScheme.primary
-            if (animate) {
-                val transition = rememberInfiniteTransition(label = "Task running ring")
-                val angle by transition.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 360f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 2400, easing = LinearEasing),
-                        repeatMode = RepeatMode.Restart
-                    ),
-                    label = "Task running ring angle"
-                )
-                Canvas(Modifier.matchParentSize()) { drawRunningArc(accent, 0.9f, angle) }
+            if (angle != null) {
+                Canvas(Modifier.matchParentSize().graphicsLayer { rotationZ = angle.value }) {
+                    drawRunningArc(accent, 0.9f, -90f)
+                }
             } else {
                 Canvas(Modifier.matchParentSize()) { drawRunningArc(accent, 0.65f, -90f) }
             }

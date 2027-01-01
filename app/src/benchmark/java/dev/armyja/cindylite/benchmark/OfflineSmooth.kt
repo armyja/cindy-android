@@ -25,7 +25,7 @@ private fun SemanticsNode.replyLength(): Int {
 }
 
 @Composable
-internal fun OfflineSmooth() {
+internal fun OfflineSmooth(checked: ((String) -> Unit)? = null) {
     val root = LocalView.current as? RootForTest
     val initial = "平滑展示收到的一整批中文和 English words。"
     val final = initial + "最后一批直接完成，不能漏掉结尾。"
@@ -52,6 +52,7 @@ internal fun OfflineSmooth() {
         repeat(3) { withFrameNanos { } }
         val result = root?.semanticsOwner?.unmergedRootSemanticsNode?.replyLength()
         receipt = "steps=" + steps.joinToString(",") + " ms=$elapsed final=$result/" + final.length
+        checked?.invoke(receipt)
     }
     Column {
         Text(receipt)

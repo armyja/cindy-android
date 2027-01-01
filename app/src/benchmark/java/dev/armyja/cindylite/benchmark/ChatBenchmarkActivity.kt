@@ -97,6 +97,8 @@ class ChatBenchmarkActivity : ComponentActivity() {
                         else if (intent.getBooleanExtra("markdown", false)) OfflineMarkdown()
                         else if (intent.getBooleanExtra("answers", false)) OfflineAnswers()
                         else if (intent.getBooleanExtra("smooth", false)) OfflineSmooth()
+                        else if (intent.getBooleanExtra("verify", false)) OfflineVerification { finish() }
+                        else if (intent.getBooleanExtra("commands", false)) OfflineCommands()
                         else if (intent.getBooleanExtra("picker", false)) OfflineModelPicker()
                         else if (intent.getBooleanExtra("composer", false)) OfflineComposer()
                         else if (intent.getBooleanExtra("automation", false)) OfflineAutomation()

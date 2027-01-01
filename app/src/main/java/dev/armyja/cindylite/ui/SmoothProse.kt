@@ -1,6 +1,5 @@
 package dev.armyja.cindylite.ui
 
-import android.animation.ValueAnimator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -9,14 +8,10 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.flow.collect
 
 internal enum class ProseMotion { FIRST_BATCH, APPEND }
@@ -29,10 +24,7 @@ internal fun proseMotion(visit: String, empty: Boolean, active: Boolean): ProseM
     val seen = remember(visit) { StreamVisit() }
     val first = seen.wasEmpty
     SideEffect { seen.wasEmpty = empty }
-    if (empty || !active || !LocalMotion.current || LocalConversationCovered.current ||
-        !LocalWindowInfo.current.isWindowFocused || !ValueAnimator.areAnimatorsEnabled()) return null
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    if (lifecycle != Lifecycle.State.RESUMED) return null
+    if (empty || !active || !LocalContinuousMotion.current || LocalConversationCovered.current) return null
     return if (first) ProseMotion.FIRST_BATCH else ProseMotion.APPEND
 }
 

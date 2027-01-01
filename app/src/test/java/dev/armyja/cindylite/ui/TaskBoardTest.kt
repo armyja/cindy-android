@@ -40,6 +40,26 @@ class TaskBoardTest : LocalizedTest() {
         daysAgo(0), false, "核对周报附件")
     private val waiting = Attention(task.id, "等待确认", "needs-interaction")
 
+    @Test fun ringUsesBothVisibleCopiesButSkipsCollapsedOrInactiveRows() {
+        val lead = BoardEntry(mac, task.copy(orcaRole = "lead", workerRunning = true, pinnedAt = 1), null)
+        val idle = BoardEntry(pc, task, null)
+        val groups = boardSections(listOf(lead, idle), today).groups
+        val pinned = 1 shl Group.PINNED.ordinal
+        val active = 1 shl Group.RUNNING.ordinal
+        assertEquals(setOf(lead.rowKey(Group.PINNED), lead.rowKey(Group.RUNNING)), runningRowKeys(groups, 0))
+        assertEquals(setOf(lead.rowKey(Group.RUNNING)), runningRowKeys(groups, pinned))
+        assertEquals(setOf(lead.rowKey(Group.PINNED)), runningRowKeys(groups, active))
+        assertTrue(runningRowKeys(groups, active or pinned).isEmpty())
+        assertTrue(runningRowKeys(boardSections(listOf(idle), today).groups, 0).isEmpty())
+    }
+
+    @Test fun ringSpeedFollowsTimeWithoutReplayingSkippedFrames() {
+        assertEquals(0f, ringDegrees(0L), 0.01f)
+        assertEquals(90f, ringDegrees(600_000_000L), 0.01f)
+        assertEquals(180f, ringDegrees(1_200_000_000L), 0.01f)
+        assertEquals(90f, ringDegrees(2_400_000_000L * 90_000 + 600_000_000L), 0.01f)
+    }
+
     private fun BoardEntry.accepts(
         query: String = "", project: String? = null, status: Group? = null, period: Period? = null
     ) = matches(query, project, status, period, today)

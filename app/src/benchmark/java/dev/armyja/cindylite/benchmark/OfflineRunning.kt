@@ -9,11 +9,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,23 +33,25 @@ import dev.armyja.cindylite.ui.BoardDates
 import dev.armyja.cindylite.ui.BoardRow
 import dev.armyja.cindylite.ui.Group
 import dev.armyja.cindylite.ui.GroupHeader
-import dev.armyja.cindylite.ui.LocalMotion
+import dev.armyja.cindylite.ui.rememberRunningAngle
 import dev.armyja.cindylite.ui.boardEntries
 import dev.armyja.cindylite.ui.boardSections
 import dev.armyja.cindylite.uiLanguageTag
 import java.time.LocalDate
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** --ez running true. Reuses production rows, sections and running ring motion with fictional data. */
 @Composable
-internal fun OfflineRunning() {
+internal fun OfflineRunning(checked: ((String) -> Unit)? = null) {
     var stopped by remember { mutableStateOf(false) }
     val today = remember { LocalDate.now() }
     val dates = remember { BoardDates(uiLanguageTag()) }
-    val animateRunning = LocalMotion.current
+    val scroll = rememberLazyListState()
     val pc = remember { Computer("offline", "示例电脑", "macos", true, true, false) }
     val now = remember { System.currentTimeMillis() }
     val tasks = remember(stopped) {
-        listOf(
+        val examples = listOf(
             // Pinned Lead: Lead itself is idle, but its Worker is running; appears in both groups.
             Task(
                 id = "offline-lead", title = "Lead · 置顶且成员运行中", workingDir = null,
@@ -66,10 +72,23 @@ internal fun OfflineRunning() {
                 running = false, preview = "上次对话已完成"
             )
         )
+        if (checked == null) examples else examples + List(44) { examples.last().copy(id = "idle-$it") }
     }
     val board = remember(tasks) { BoardSnapshot(pc, tasks, emptyList()) }
     val entries = remember(board) { boardEntries(listOf(board)) }
     val sections = remember(entries, today) { boardSections(entries, today) }
+    val angle = rememberRunningAngle(scroll, sections.groups, folded = 0)
+    if (checked != null) {
+        val current by rememberUpdatedState(angle)
+        LaunchedEffect(scroll) {
+            delay(600)
+            var frames = 0
+            withTimeoutOrNull(1000) { snapshotFlow { current?.value }.collect { if (it != null) frames++ } }
+            scroll.scrollToItem(scroll.layoutInfo.totalItemsCount - 1)
+            delay(300)
+            checked("updates=$frames stoppedOffscreen=" + (current == null))
+        }
+    }
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().background(colors.background)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -85,7 +104,7 @@ internal fun OfflineRunning() {
                 Text(if (stopped) "恢复运行" else "模拟停止")
             }
         }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = scroll, contentPadding = androidx.compose.foundation.layout.PaddingValues(
             start = 14.dp, end = 14.dp, bottom = 16.dp)) {
             for (section in Group.entries) {
                 val rows = sections.groups[section] ?: continue
@@ -108,7 +127,7 @@ internal fun OfflineRunning() {
                             avatar = null,
                             showComputer = false,
                             term = "",
-                            animateRunning = animateRunning
+                            runningAngle = angle
                         )
                     }
                 }

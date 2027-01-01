@@ -513,9 +513,7 @@ internal fun Timeline(
     val anchorId = controller?.targetMessage
     val searchQuery = controller?.searchQuery
     val target = remember(messages, anchorId, searchQuery) {
-        if (anchorId == null) null
-        else if (searchQuery != null) messages.singleOrNull { it.clientId == anchorId }
-        else messages.firstOrNull { it.id == anchorId || it.clientId == anchorId }
+        messages.linkedMessage(anchorId, search = searchQuery != null)
     }
     val columns = if (replyWidth <= 0.dp) 0 else with(LocalDensity.current) {
         (replyWidth / 15.sp.toDp() * 2).toInt().coerceIn(20, 240)
@@ -598,14 +596,16 @@ internal fun Timeline(
     val newest by rememberUpdatedState(stream.firstOrNull())
     val waiting = controller == null && running && stream.isEmpty() && !loading
     val rpc = controller?.sessionRpc
-    var context by remember(rpc, controller?.visit) { mutableStateOf<Pair<String, String>?>(null) }
+    var context by remember(rpc, controller?.visit, stateKey) { mutableStateOf<Pair<String, String?>?>(null) }
     if (connected && !loading && !failed && anchorId == null && context == null && detailId == null &&
         live.isEmpty() && history.isNotEmpty() && nearEnd) {
         VisibleMessage(state, "history/" + history.first().key, messages.lastOrNull()?.id, controller, room)
     }
     context?.let { (id, keyword) ->
         val task = controller?.selected
-        if (task != null && rpc != null) SearchContextSheet(rpc, task.id, id, keyword) { context = null }
+        if (task != null && task.id == stateKey && rpc != null) {
+            SearchContextSheet(rpc, task.id, id, keyword) { context = null }
+        }
     }
     LaunchedEffect(anchorId, searchQuery, messages, loading, connected, rpc, controller?.verifyingLink) {
         if (anchorId != null && !loading && connected && !controller.verifyingLink) {
@@ -620,8 +620,15 @@ internal fun Timeline(
                 history[index].fold?.let { expanded = expanded + it.key }
                 pinned = null
                 follow = false
-                state.scrollToItem(index + stream.size)
-            } else if (searchQuery != null && rpc != null) {
+                context = null
+                // In reverse layout item 0 is the last message. Anchor the preceding
+                // neighbor at the top so a tall message opens at its beginning.
+                val height = state.layoutInfo.viewportEndOffset
+                val position = index + stream.size + if (waiting) 1 else 0
+                if (height > 0) state.requestScrollToItem(position + 1, -height)
+                else state.requestScrollToItem(position)
+            } else if (rpc != null && controller.selected?.id == stateKey && !controller.readingBuddy) {
+                // Fetch only the addressed excerpt. Keep the main list and its older-page cursor intact.
                 context = anchorId to searchQuery
             } else controller.notices.trySend(tr(R.string.chat_message_unloaded))
             controller.consumeTarget()
@@ -704,7 +711,7 @@ internal fun Timeline(
         }
     }
     LaunchedEffect(history.firstOrNull()?.key, stream.size, waiting) {
-        if (follow && pinned == null && detailId == null && !state.isScrollInProgress) {
+        if (follow && anchorId == null && context == null && pinned == null && detailId == null && !state.isScrollInProgress) {
             state.requestScrollToItem(0)
         }
     }
@@ -805,6 +812,10 @@ internal fun Timeline(
         if (!nearEnd) {
             SmallFloatingActionButton(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp + bottomInset),
+                elevation = FloatingActionButtonDefaults.elevation(
+                    defaultElevation = 0.dp, pressedElevation = 0.dp,
+                    focusedElevation = 0.dp, hoveredElevation = 0.dp
+                ),
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 shape = CircleShape,
@@ -1166,7 +1177,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
     fun Bubble() {
         Column(
             Modifier.fillMaxWidth().padding(bottom = if (part.last) 5.dp else 0.dp)
-                .workerCardTapToggle(part.fold != null, part.fold) { onReplyToggle?.invoke(part) }
+                .workerCardTapToggle(part.fold != null && !user, part.fold) { onReplyToggle?.invoke(part) }
                 .groupPress(menu)
                 .semantics {
                     if (menu != null || part.fullText.isBlank() && liveCopy == null) return@semantics
@@ -1260,6 +1271,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                                 body,
                                 Modifier.then(if (part.first && part.last) Modifier else Modifier.fillMaxWidth())
                                     .then(glide)
+                                    .workerCardTapToggle(part.fold != null, part.fold) { onReplyToggle?.invoke(part) }
                                     .background(colors.surfaceContainerHigh, RoundedCornerShape(top, top, bottom, bottom))
                                     .padding(horizontal = 10.dp)
                                     .padding(top = if (part.first) 5.dp else 0.dp, bottom = if (part.last) 5.dp else 0.dp),

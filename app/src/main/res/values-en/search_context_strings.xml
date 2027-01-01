@@ -1,4 +1,6 @@
 <resources>
+    <string name="link_context_focus">Return to the linked message</string>
+    <string name="link_context_match">Linked message</string>
     <string name="search_context_title">Message context</string>
     <string name="search_context_focus">Return to the matching message</string>
     <string name="search_context_match">Matching message</string>

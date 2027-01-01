@@ -63,7 +63,8 @@ fun LiteTheme(dark: Boolean = true, motion: Boolean = true, fontStep: Int = 2,
     val scaled = remember(system, fontStep) {
         androidx.compose.ui.unit.Density(system.density, system.fontScale * fontFactor(fontStep))
     }
-    CompositionLocalProvider(LocalMotion provides motion, androidx.compose.ui.platform.LocalDensity provides scaled) {
+    CompositionLocalProvider(LocalMotion provides motion, LocalContinuousMotion provides continuousMotionAllowed(motion),
+        androidx.compose.ui.platform.LocalDensity provides scaled) {
         MaterialTheme(colorScheme = if (dark) night else light, content = content)
     }
 }

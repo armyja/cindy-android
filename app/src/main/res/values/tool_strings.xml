@@ -29,4 +29,13 @@
     <string name="tool_delete">删除文件</string>
     <string name="tool_delete_name">删除 %1$s</string>
     <string name="tool_active">正在%1$s</string>
+    <string name="tool_original_command">原始命令</string>
+    <string name="command_search">搜索 %1$s</string>
+    <string name="command_view">查看 %1$s</string>
+    <string name="command_locations">%1$d处</string>
+    <string name="command_animation">动画循环</string>
+    <string name="command_frame">逐帧动画</string>
+    <string name="command_status">任务状态</string>
+    <string name="command_timer">定时器</string>
+    <string name="command_motion">动效开关</string>
 </resources>

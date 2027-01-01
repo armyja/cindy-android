@@ -142,6 +142,7 @@ internal fun Modifier.workerCardTapToggle(
                 var active = true
                 while (active) {
                     val event = awaitPointerEvent(PointerEventPass.Main)
+                    if (event.changes.size != 1) break
                     val change = event.changes.firstOrNull { it.id == down.id }
                     if (change == null || change.isConsumed) {
                         active = false

@@ -8,6 +8,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SearchContextLayoutTest : LocalizedTest() {
+    @Test fun linksPreferClientIdentityAndDoNotJumpToAnotherMessageOnAnAmbiguousId() {
+        val legacy = Message("target", "user", "legacy", 1, "first")
+        val requested = Message("row", "user", "requested", 2, "target")
+        val rows = listOf(legacy, requested)
+        assertSame(requested, rows.linkedMessage("target", false))
+        assertSame(requested, rows.linkedMessage("target", true))
+        assertNull((rows + requested.copy(id = "duplicate")).linkedMessage("target", false))
+        assertSame(legacy, listOf(legacy).linkedMessage("target", false))
+        assertNull(listOf(legacy).linkedMessage("target", true))
+        assertNull(rows.linkedMessage("older", false))
+        assertNull(rows.linkedMessage(null, false))
+        assertNull(rows.linkedMessage("", false))
+    }
+
     @Test fun bothTimelineOrdersOpenTheChunkWithTheKeyword() {
         val target = Message("row", "assistant", "previous text ".repeat(560) + "Needle", 123)
         val layout = SearchContextLayout(SearchContext(listOf(ContextMessage(target, false)), 0), "needle")

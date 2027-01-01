@@ -16,7 +16,7 @@ private val sensitiveFile = Regex(
     RegexOption.IGNORE_CASE
 )
 
-// Only use structured file paths. Commands, URLs, patches and descriptions can contain credentials.
+// File tools expose only a vetted basename. Ignore descriptions, URLs and patch bodies.
 private fun JSONObject?.safeFile(): String? {
     if (this == null) return null
     val path = string("file_path") ?: string("path") ?: string("filePath") ?: string("TargetFile")
@@ -27,9 +27,12 @@ private fun JSONObject?.safeFile(): String? {
     return name.takeIf { fileName.matches(it) && !sensitiveFile.containsMatchIn(it) }
 }
 
-internal fun ToolCall.label(): ToolLabel {
-    val key = name.lowercase().substringAfterLast("__").substringAfterLast(':').substringAfterLast('.')
+internal val ToolCall.toolKey: String
+    get() = name.lowercase().substringAfterLast("__").substringAfterLast(':').substringAfterLast('.')
         .replace("_", "").replace("-", "")
+
+internal fun ToolCall.label(): ToolLabel {
+    val key = toolKey
     fun fields(): JSONObject? {
         val raw = input?.takeIf { it.length <= 4096 && it.trimStart().startsWith('{') } ?: return null
         return runCatching { JSONObject(raw) }.getOrNull()
@@ -39,8 +42,7 @@ internal fun ToolCall.label(): ToolLabel {
         return ToolLabel(kind, if (file == null) tr(generic) else tr(named, file))
     }
     return when (key) {
-        "bash", "exec", "shell", "execcommand", "shellcommand", "runcommand", "runshellcommand",
-        "runterminalcmd", "powershell", "运行命令", "执行命令" -> ToolLabel(ToolKind.COMMAND, tr(R.string.tool_command))
+        in commandKeys -> ToolLabel(ToolKind.COMMAND, commandSummary() ?: tr(R.string.tool_command))
         "writestdin", "commandstatus" -> ToolLabel(ToolKind.COMMAND, tr(R.string.tool_output))
         "read", "readfile", "viewfile", "openfile", "notebookread", "读取文件" -> file(ToolKind.READ, R.string.tool_read, R.string.tool_read_name)
         "edit", "multiedit", "editfile", "notebookedit", "replace", "replacefilecontent",

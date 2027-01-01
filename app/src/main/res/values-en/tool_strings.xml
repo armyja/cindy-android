@@ -29,4 +29,13 @@
     <string name="tool_delete">Delete file</string>
     <string name="tool_delete_name">Delete %1$s</string>
     <string name="tool_active">%1$s…</string>
+    <string name="tool_original_command">Original command</string>
+    <string name="command_search">Search %1$s</string>
+    <string name="command_view">View %1$s</string>
+    <string name="command_locations">paths ×%1$d</string>
+    <string name="command_animation">Animation loop</string>
+    <string name="command_frame">Frame updates</string>
+    <string name="command_status">Task status</string>
+    <string name="command_timer">Timer</string>
+    <string name="command_motion">Motion</string>
 </resources>
