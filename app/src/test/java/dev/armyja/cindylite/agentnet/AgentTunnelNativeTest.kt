@@ -22,6 +22,18 @@ class AgentTunnelNativeTest {
             identity.getString("transportKey"), Long.MAX_VALUE)
     }
 
+    @Test fun idleNativePumpProvidesADelayWithoutRequestingAnotherPoll() {
+        assumeTrue("Host JNI library required", NativeEngine.available)
+        engine("idle").use { engine ->
+            engine.command("poll")
+            repeat(4) {
+                val hint = checkNotNull(engine.pumpHint()) { "Rebuild the host JNI library with nativePump" }
+                assertEquals(0L, hint and 1L)
+                assertTrue((hint ushr 1) in 1L..250L)
+            }
+        }
+    }
+
     @Test fun authenticatedLoopbackSupportsLargeUnicodeFramesAndRejectsIncomingControl() {
         assumeTrue("Host JNI library required", NativeEngine.available)
         engine("a").use { one ->
@@ -55,6 +67,10 @@ class AgentTunnelNativeTest {
                             val error = replies.getValue("relay-error")
                             assertEquals("11", error.getString("id"))
                             assertEquals("REMOTE_DISABLED", error.getJSONObject("payload").getString("code"))
+                            delay(300) // Pass an idle timer on both engines before sending again.
+                            b.send("""{"v":1,"kind":"push","id":"later","dst":"a","payload":{}}""")
+                            assertEquals("later", toA.receive().getString("id"))
+                            assertTrue(toA.tryReceive().isFailure)
                             assertTrue(toB.tryReceive().isFailure)
                         } finally {
                             left.cancel()

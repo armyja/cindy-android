@@ -18,6 +18,7 @@ private const val CONTROL: Byte = 0x43
 private const val MAX_FRAME = 2 * 1024 * 1024
 private const val MAX_PENDING = 8 * 1024 * 1024
 private const val CHUNK = 65_536
+private const val CONNECT_TIMEOUT_MS = 12_000L
 private val encoder = Base64.getUrlEncoder().withoutPadding()
 private val decoder = Base64.getUrlDecoder()
 
@@ -29,10 +30,12 @@ internal class AgentTunnel(
     private val command: (String, JSONObject) -> Any?,
     private val peer: AgentPeer,
     private val self: String,
-    private val name: String
+    private val name: String,
+    private val nativePump: (() -> Long?)? = null,
+    private val nanoTime: () -> Long = System::nanoTime
 ) {
     constructor(engine: NativeEngine, peer: AgentPeer, self: String, name: String) :
-        this(engine::command, peer, self, name)
+        this(engine::command, peer, self, name, engine::pumpHint)
 
     private val remote = peer.computer.id
     private val address = JSONObject().put("link", RELAY)
@@ -71,14 +74,17 @@ internal class AgentTunnel(
         try {
             val admission = JSONObject().put("key", peer.key).put("link", RELAY).put("relayId", remote)
             command("admit", JSONObject().put("peers", JSONArray().put(admission)))
-            val start = System.nanoTime()
+            val start = nanoTime()
+            fun elapsedMs() = (nanoTime() - start) / 1_000_000L
             // For crossed dials both ends prefer the connection initiated by the lower device ID.
-            val dialAfterMs = if (self < remote) 0 else 250
+            val dialAfterMs = if (self < remote) 0L else 250L
             var ready = false
             while (true) {
                 currentCoroutineContext().ensureActive()
-                val elapsed = (System.nanoTime() - start) / 1_000_000
-                if (!ready && elapsed > 12_000) throw LinkError("TIMEOUT")
+                // Arrivals before this point are already in the queues we are about to drain.
+                wake.tryReceive()
+                val elapsed = elapsedMs()
+                if (!ready && elapsed >= CONNECT_TIMEOUT_MS) throw LinkError("TIMEOUT")
                 if (active == null && dialed == null && elapsed >= dialAfterMs) {
                     dialed = number("connect", JSONObject().put("key", peer.key).put("address", address))
                 }
@@ -86,23 +92,42 @@ internal class AgentTunnel(
                     val packet = packets.poll() ?: break
                     command("datagram", JSONObject().put("from", address).put("data", encoder.encodeToString(packet)))
                 }
-                val state = command("poll", JSONObject()) as JSONObject
-                state.getJSONArray("packets").each { packet ->
-                    if (packet.getInt("link") == RELAY) onDatagram(decoder.decode(packet.getString("data")))
+                val hint = nativePump?.invoke()
+                val hasWork = hint != null && (hint and 1L) != 0L
+                var connection: JSONObject? = null
+                if (hint == null || hasWork) {
+                    // A native turn stashes its work until exactly one poll consumes it.
+                    val state = command("poll", JSONObject()) as JSONObject
+                    state.getJSONArray("packets").each { packet ->
+                        if (packet.getInt("link") == RELAY) onDatagram(decoder.decode(packet.getString("data")))
+                    }
+                    connection = select(state.getJSONArray("connections"))
+                    if (connection != null) read(connection, onFrame)
                 }
-                val connection = select(state.getJSONArray("connections"))
-                if (connection != null) {
-                    read(connection, onFrame)
-                    if (flush(connection.getLong("id"))) continue
+                val id = active
+                if (id != null) {
+                    if (flush(id)) continue
                     if (!ready && synchronized(writes) { writes.isEmpty() }) {
                         ready = true
                         onReady()
                     }
                 }
-                if (packets.isNotEmpty()) continue
-                val busy = !ready || connection?.optBoolean("unacked") == true ||
-                    connection?.getJSONArray("data")?.length() != 0 || synchronized(writes) { writes.isNotEmpty() }
-                withTimeoutOrNull(if (busy) 10L else 250L) { wake.receive() }
+                // A poll can change receive windows and deadlines. Ask again before sleeping.
+                if (hasWork || packets.isNotEmpty()) continue
+                val wait = if (hint != null) {
+                    // The native deadline includes delayed ACKs, pacing and retransmission.
+                    // A fraction of a millisecond rounds down to zero. Avoid a busy loop.
+                    (hint ushr 1).coerceAtLeast(1L)
+                } else {
+                    val busy = !ready || connection?.optBoolean("unacked") == true ||
+                        connection?.getJSONArray("data")?.length() != 0 || synchronized(writes) { writes.isNotEmpty() }
+                    if (busy) 10L else 250L
+                }
+                val timeout = if (ready) wait else {
+                    val deadline = if (dialed == null && active == null) dialAfterMs else CONNECT_TIMEOUT_MS
+                    minOf(wait, deadline - elapsedMs())
+                }
+                if (timeout > 0) withTimeoutOrNull(timeout) { wake.receive() }
             }
         } finally {
             synchronized(writes) {

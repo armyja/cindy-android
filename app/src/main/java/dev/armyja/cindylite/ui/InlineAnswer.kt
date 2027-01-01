@@ -18,6 +18,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tasks.*
@@ -60,7 +63,8 @@ internal fun InlineAnswer(
         mutableStateOf<Pair<String, AnswerCard?>?>(if (partial) null else cache?.get(source)?.let { source to it })
     }
     val parser = remember(address, cache) { CardStreamParser() }
-    LaunchedEffect(source, partial, address, cache, liveCard) {
+    val lifecycle = if (partial && liveCard != null) LocalLifecycleOwner.current.lifecycle else null
+    LaunchedEffect(source, partial, address, cache, liveCard, lifecycle) {
         suspend fun accept(body: String, open: Boolean) {
             if (body.isEmpty()) {
                 parsed = null
@@ -78,8 +82,11 @@ internal fun InlineAnswer(
             }
             parsed = body to next
         }
-        if (partial && liveCard != null) {
-            liveCard.filterNotNull().collect { accept(it, true) }
+        if (lifecycle != null && liveCard != null) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                // StateFlow supplies the latest complete snapshot when the chat returns.
+                liveCard.filterNotNull().collect { accept(it, true) }
+            }
         } else accept(source, partial)
     }
     val result = parsed

@@ -67,11 +67,7 @@ internal fun PermissionPrompt(
                 confirming = false
             }
         }
-        LaunchedEffect(deadline) {
-            if (deadline == null) return@LaunchedEffect
-            while (!timedOut()) delay((deadline - System.currentTimeMillis()).coerceIn(1L, 60_000L))
-            expired = true
-        }
+        if (!expired) ExpiryEffect(deadline) { expired = true }
         val busy = submitting || pressed
         val ready = resumed && enabled && !busy && !expired
         val risky = request.highRisk || !request.risk.isNullOrBlank()

@@ -46,34 +46,5 @@ jobs:
         env:
           LITE_NATIVE_TEST_DIR: ${{ runner.temp }}/agentnet-host
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintRelease :app:assembleRelease :app:assemblePreview :app:assembleBenchmark
-      - name: Verify native loopback, notices and offline benchmark permissions
-        run: |
-          python3 - <<'PY'
-          import os
-          import subprocess
-          from pathlib import Path
-          from xml.etree import ElementTree
-          from zipfile import ZipFile
-
-          reports = Path("app/build/test-results/testDebugUnitTest")
-          report, = reports.glob("TEST-*.AgentTunnelNativeTest.xml")
-          suite = ElementTree.parse(report).getroot()
-          assert int(suite.attrib["tests"]) > 0 and int(suite.attrib["skipped"]) == 0
-          apk, = Path("app/build/outputs/apk/release").glob("*.apk")
-          with ZipFile(apk) as archive:
-              for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
-                  assert archive.read(f"assets/{name}") == Path(name).read_bytes(), name
-              assert "lib/arm64-v8a/liblite_agentnet.so" in archive.namelist()
-
-          aapt = Path(os.environ["ANDROID_HOME"]) / "build-tools/35.0.0/aapt"
-          for variant in ("preview", "benchmark"):
-              apk, = Path(f"app/build/outputs/apk/{variant}").glob("*.apk")
-              permissions = subprocess.check_output([aapt, "dump", "permissions", apk], text=True)
-              package = f"dev.armyja.cindylite.{variant}"
-              assert permissions.splitlines()[0] == f"package: {package}", permissions
-              if variant == "benchmark":
-                  assert "android.permission.INTERNET" not in permissions
-                  assert "android.permission.CAMERA" not in permissions
-              else:
-                  assert "android.permission.INTERNET" in permissions
-          PY
+      - name: Check foreground sync, native loopback, lint, size and permissions
+        run: python3 scripts/check-android.py

@@ -76,11 +76,33 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
     private var reader: Job? = null
     private var sender: Job? = null
     private var updates: Job? = null
+    private var roomVisible = false
+    private var quietRead = false
+    private var idleChecks = 0
+    private var newestSequence: String? = null
+    private var sampleSize = 0
+    private var rosterActive = true
+    private var rosterInterrupted = false
+
+    fun rosterForeground(active: Boolean, visible: Boolean) {
+        rosterActive = active
+        if (!active) {
+            if (roster?.isActive == true || previewReads?.isActive == true) rosterInterrupted = true
+            roster?.cancel()
+            previewReads?.cancel()
+            rosterLoading = false
+        } else if (visible && rosterInterrupted) refreshRoster()
+    }
 
     fun refreshRoster() {
         if (rosterOwner != null && !api.belongsTo(rosterOwner)) clear()
+        if (!rosterActive) {
+            rosterInterrupted = true
+            return
+        }
         if (roster?.isActive == true) return
         val owner = runCatching { api.owner() }.getOrNull() ?: return
+        rosterInterrupted = false
         previewReads?.cancel()
         rosterOwner = owner
         rosterLoading = true
@@ -196,24 +218,40 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
             cursor = it.cursor
         }
         draft = drafts[item.key].orEmpty()
-        refresh()
         foreground(true)
     }
 
     fun foreground(active: Boolean) {
+        if (target == null || active == roomVisible) return
+        roomVisible = active
         updates?.cancel()
-        if (!active || target == null) return
-        updates = scope.launch {
-            while (isActive) {
-                delay(6_000L)
-                if (!sending && ready && error == null) refresh(quiet = true)
+        if (!active) {
+            // A send or an explicit page request may still finish. Stop all automatic reads.
+            if (quietRead) {
+                reader?.cancel()
+                historyBusy = false
+                loading = false
             }
+        } else if (!sending) refresh(quiet = ready)
+    }
+
+    private fun scheduleUpdate() {
+        updates?.cancel()
+        if (!roomVisible || sending || !ready || error != null) return
+        updates = scope.launch {
+            delay(if (idleChecks >= 5) 12_000L else 6_000L)
+            updates = null
+            read(older = false, quiet = true, poll = true)
         }
     }
 
-    fun refresh(older: Boolean = false, quiet: Boolean = false) {
+    fun refresh(older: Boolean = false, quiet: Boolean = false) = read(older, quiet, poll = false)
+
+    private fun read(older: Boolean, quiet: Boolean, poll: Boolean) {
         val current = target ?: return
-        if (reader?.isActive == true || older && cursor == null) return
+        if (!roomVisible || sending || reader?.isActive == true || older && cursor == null) return
+        updates?.cancel()
+        quietRead = quiet
         historyBusy = true
         if (!quiet) loading = true
         reader = scope.launch {
@@ -225,6 +263,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
                     val clear = api.clearBoundary(actor)
                     ensureActive()
                     if (clear > boundary) {
+                        idleChecks = 0
                         boundary = clear
                         messages = messages.filter { it.createdAt > clear }
                         if ((snippets[room]?.createdAt ?: 0L) <= clear) {
@@ -234,16 +273,29 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
                         pictures.remove(key(current))
                     }
                 }
+                // A sample can only prove the tip unchanged. Never merge a partial page or
+                // advance a history cursor from it. Periodically re-read older edits too.
+                if (poll && idleChecks % 5 != 0) {
+                    val sample = api.probeHistory(room)
+                    ensureActive()
+                    val tip = sample.messages.filter { boundary == 0L || it.createdAt > boundary }.map { it.message() }
+                    if (sample.newestSequence == newestSequence && sample.sampleSize == sampleSize &&
+                        tip == messages.takeLast(tip.size)) {
+                        idleChecks++
+                        return@launch
+                    }
+                }
                 val page = api.history(room, if (older) cursor else null)
                 ensureActive()
                 val visible = page.messages.filter { boundary == 0L || it.createdAt > boundary }
                 val rows = visible.map { it.message() }
+                val oldCursor = cursor
                 if (older || messages.isEmpty()) {
                     cursor = page.before.takeIf { visible.size == page.messages.size && (!older || it != cursor) }
                 }
                 // Preserve only pages older than the refreshed window. A removed message
                 // must not linger in the part of the conversation we just re-read.
-                messages = when {
+                val merged = when {
                     older -> (rows + messages).distinctBy { it.id }
                     rows.isEmpty() -> emptyList()
                     else -> {
@@ -253,8 +305,17 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
                         (kept + rows).distinctBy { it.id }
                     }
                 }
-                if (!older) snippets[room] = ChatSnippet(current.actor?.id, visible.lastOrNull(), clearedAt = boundary)
-                recent.put(key(current), messages, cursor)
+                val unchanged = messages == merged && oldCursor == cursor
+                if (!older) {
+                    idleChecks = if (poll && unchanged && newestSequence == page.newestSequence) idleChecks + 1 else 0
+                    newestSequence = page.newestSequence
+                    sampleSize = page.sampleSize
+                    if (!poll || !unchanged) snippets[room] = ChatSnippet(current.actor?.id, visible.lastOrNull(), clearedAt = boundary)
+                }
+                if (!poll || !unchanged) {
+                    messages = merged
+                    recent.put(key(current), messages, cursor)
+                }
                 ready = true
                 error = null
             } catch (e: Exception) {
@@ -269,6 +330,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
                 if (isActive) {
                     historyBusy = false
                     loading = false
+                    scheduleUpdate()
                 }
             }
         }
@@ -317,12 +379,14 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
             sendError = tr(R.string.lite_message_length)
             return
         }
+        updates?.cancel()
         reader?.cancel()
         historyBusy = false
         loading = false
         sending = true
         sendError = null
         sender = scope.launch {
+            var confirmed = false
             try {
                 val receipt = if (picture == null) api.send(room, value) else api.sendImage(room, picture, value)
                 ensureActive()
@@ -333,11 +397,16 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
                 if (draft.trim() == value) draft = ""
                 image = null
                 drafts.remove(current.key)
-                refresh(quiet = true)
+                confirmed = true
             } catch (_: Exception) {
                 ensureActive()
                 sendError = tr(R.string.lite_send_unknown)
-            } finally { if (isActive) sending = false }
+            } finally {
+                if (isActive) {
+                    sending = false
+                    if (confirmed && roomVisible) refresh(quiet = true) else scheduleUpdate()
+                }
+            }
         }
     }
 
@@ -346,6 +415,11 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
     fun close() {
         target?.let { if (draft.isNotBlank()) drafts[it.key] = draft else drafts.remove(it.key) }
         updates?.cancel()
+        roomVisible = false
+        quietRead = false
+        idleChecks = 0
+        newestSequence = null
+        sampleSize = 0
         sender?.cancel()
         reader?.cancel()
         historyBusy = false
@@ -372,6 +446,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
         previewReads?.cancel()
         snippets.clear()
         rosterOwner = null
+        rosterInterrupted = false
         rosterLoading = false
         rosterError = null
         actors = emptyList()

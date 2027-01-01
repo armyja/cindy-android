@@ -12,11 +12,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.tasks.Task
-import kotlinx.coroutines.delay
 
 // Keep the 1 Hz invalidation local to this row. Only a desktop reading supplies the rate.
 @Composable
@@ -92,12 +93,14 @@ internal fun TurnReadout(time: String, rate: Double?, modifier: Modifier = Modif
 internal fun durationLabel(start: Long, monotonic: Boolean): State<String> {
     fun elapsed() = ((if (monotonic) SystemClock.elapsedRealtime() else System.currentTimeMillis()) - start)
         .coerceAtLeast(0)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     return key(start, monotonic) {
-        produceState(initialValue = formatDuration(elapsed())) {
-            while (true) {
+        val initial = remember { formatDuration(elapsed()) }
+        produceState(initial, lifecycle) {
+            lifecycle.visibleTimer(Lifecycle.State.STARTED) {
                 val now = elapsed()
                 value = formatDuration(now)
-                delay(1000 - now % 1000)
+                1000 - now % 1000
             }
         }
     }

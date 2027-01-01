@@ -48,5 +48,14 @@ for start in range(0, len(allowed), 128):
                              *allowed[start:start + 128], no_matches_ok=True)))
 for path in sorted(suspects):
     print(f"Possible credential in {os.fsdecode(path)!r}", file=sys.stderr)
+# Keep unscoped jobs, main-thread blocking and explicit wake locks out of production Kotlin.
+kotlin = [path for path in allowed if path.startswith(b"app/src/main/java/") and path.endswith(b".kt")]
+blocked_calls = r"(Thread\.sleep|runBlocking|newWakeLock)[[:space:]]*\(|GlobalScope\.|scheduleAtFixedRate[[:space:]]*\("
+for start in range(0, len(kotlin), 128):
+    found = paths(git("grep", "--cached", "-IlzE", "-e", blocked_calls, "--",
+                      *kotlin[start:start + 128], no_matches_ok=True))
+    for path in sorted(found):
+        print(f"Check blocking or unscoped background work: {os.fsdecode(path)!r}", file=sys.stderr)
+    blocked.update(found)
 if blocked or suspects:
-    sys.exit("Remove private data from the index and check again.")
+    sys.exit("Review the flagged files and check again.")

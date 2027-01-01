@@ -17,6 +17,7 @@ class NativeEngine(seed: String, context: String, deviceId: String) : AutoClosea
     }
 
     private var handle: Long
+    private var supportsPump = true
     init {
         if (!available) throw IOException(tr(R.string.lite_agent_native))
         val options = JSONObject().put("deviceId", deviceId).put("seed", seed)
@@ -38,12 +39,29 @@ class NativeEngine(seed: String, context: String, deviceId: String) : AutoClosea
         return reply.opt("value").takeUnless { it === JSONObject.NULL }
     }
 
+    /** Bit 0 requests a poll. The remaining bits give the next transport timer in ms. */
+    @Synchronized
+    internal fun pumpHint(): Long? {
+        if (handle == 0L) throw IOException(tr(R.string.lite_agent_closed))
+        if (!supportsPump) return null
+        val result = try {
+            nativePump(handle)
+        } catch (_: UnsatisfiedLinkError) {
+            // Older host libraries only have the JSON command bridge.
+            supportsPump = false
+            return null
+        }
+        if (result < 0L) throw IOException(tr(R.string.lite_agent_no_reply))
+        return result
+    }
+
     @Synchronized
     override fun close() {
         if (handle != 0L) nativeDestroy(handle)
         handle = 0L
     }
     private external fun nativeCreate(options: ByteArray): Long
+    private external fun nativePump(handle: Long): Long
     private external fun nativeCommand(handle: Long, input: ByteArray): ByteArray?
     private external fun nativeDestroy(handle: Long)
 }

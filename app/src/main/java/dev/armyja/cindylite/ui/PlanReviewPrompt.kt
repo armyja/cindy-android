@@ -66,11 +66,7 @@ internal fun PlanReviewPrompt(
                 confirming = false
             }
         }
-        LaunchedEffect(deadline) {
-            if (deadline == null) return@LaunchedEffect
-            while (!expiredNow()) delay((deadline - System.currentTimeMillis()).coerceIn(1L, 60_000L))
-            expired = true
-        }
+        if (!expired) ExpiryEffect(deadline) { expired = true }
         val readOnly = computerName.isBlank() || request.plan.isBlank() ||
             (!request.canAccept && !request.canRequestChanges)
         val busy = pressed || submitting

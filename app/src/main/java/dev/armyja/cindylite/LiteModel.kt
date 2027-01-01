@@ -17,6 +17,7 @@ import dev.armyja.cindylite.net.*
 import dev.armyja.cindylite.tasks.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
 import okhttp3.OkHttpClient
 import java.io.IOException
 import java.util.UUID
@@ -233,7 +234,12 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     internal var questions by mutableStateOf<QuestionState?>(null)
         private set
     private var approvalNotified = false
-    private var foreground = true
+    private var foreground by mutableStateOf(true)
+    private var sessionSubscribed by mutableStateOf(false)
+    private var listSubscribed by mutableStateOf(false)
+    private val listWindow = RefreshWindow()
+    private val historyWindow = RefreshWindow()
+    private var resumeRead = false
     private var restoreOpen = false
 
     internal var savedAccounts by mutableStateOf(emptyList<AccountChoice>())
@@ -461,7 +467,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val boards = collected
         diskWrite?.cancel()
         diskWrite = viewModelScope.launch {
-            delay(180)
+            delay(500)
             withContext(boardIo) { boardDisk.write(owner, agentNet, boards) }
         }
     }
@@ -471,8 +477,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         if (allDevices || !connected || !pc.enabled || !pc.online) return
         val authorized = computers.firstOrNull { it.id == pc.id && it.enabled && it.online } ?: return
         val current = BoardSnapshot(authorized, tasks, attention, inboxError != null).withoutPrivateRooms(buddies)
+        if (buddies.isNotEmpty() && localRoster[pc] != buddies)
+            localRoster = localRoster.filterKeys { it.id != pc.id } + (pc to buddies)
+        if (collected.firstOrNull { it.computer.id == pc.id } == current) return
         collected = collected.filterNot { it.computer.id == pc.id } + current
-        if (buddies.isNotEmpty()) localRoster = localRoster.filterKeys { it.id != pc.id } + (pc to buddies)
         saveBoards()
     }
 
@@ -1047,14 +1055,28 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun onForeground(active: Boolean) {
+        val returning = active && !foreground
         foreground = active
+        conversations.rosterForeground(active, tab == Tab.PEOPLE && page == Page.TASKS)
         conversations.foreground(active && page == Page.ROOM)
         backgroundJob?.cancel()
         if (!active) {
             // Release the desktop's edit lock before a background link can be closed.
             editJob?.cancel()
+            if (pendingRefresh?.isActive == true) {
+                pendingRefresh?.cancel()
+                resumeRead = true
+            }
             backgroundJob = viewModelScope.launch {
-                delay(15_000)
+                // Keep a brief grace period for app switches and external pickers.
+                delay(5_000)
+                if (sending || conversations.sending) delay(10_000)
+                if (!foreground) {
+                    stopUsage()
+                    devicesJob?.cancel()
+                    devicesLoading = false
+                    if (archiveLoading) cancelArchives()
+                }
                 if (!foreground && allDevices && page != Page.CHAT) {
                     if (collectionJob?.isActive == true) collectionInterrupted = true
                     collectionJob?.cancel()
@@ -1065,11 +1087,45 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     linkJob?.cancel()
                 }
             }
-        } else if (restoreOpen && computer != null) startLink()
-        else if (page == Page.CHAT) questions?.refresh()
-        else if (allDevices && page == Page.TASKS) {
-            if (collectionInterrupted || collected.isEmpty()) collectAll()
-            else if (tab == Tab.TASKS) retryAfterResume()
+        } else {
+            val missed = resumeRead
+            resumeRead = false
+            if (restoreOpen && computer != null) startLink()
+            else if (page == Page.CHAT) {
+                if (returning) questions?.refresh()
+                if (missed && !verifyingLink) {
+                    queueState?.refresh()
+                    refreshHistory(quiet = true)
+                }
+            } else if (allDevices && page == Page.TASKS) {
+                if (collectionInterrupted || collected.isEmpty()) collectAll()
+                else if (tab == Tab.TASKS) retryAfterResume()
+            } else if (missed && page == Page.TASKS && tab == Tab.TASKS) refreshList(quiet = true)
+        }
+    }
+
+    private fun fallbackMode(): RefreshMode {
+        val task = selected
+        val busy = task?.running == true || task?.needsInput == true ||
+            !queueState?.snapshot?.entries.isNullOrEmpty() || questions?.pending != null ||
+            questions?.permission != null || questions?.plan != null || questions?.setup != null
+        return refreshMode(foreground && connected && !verifyingLink, page, tab, allDevices,
+            if (page == Page.CHAT) sessionSubscribed else listSubscribed, busy)
+    }
+
+    private suspend fun reconcileVisibleScreen() {
+        observeRefreshMode(snapshotFlow { fallbackMode() }) { mode ->
+            if (mode != fallbackMode()) return@observeRefreshMode
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (page == Page.TASKS) {
+                if (listWindow.due(now, mode) && pendingRefresh?.isActive != true) refreshList(true)
+            } else if (page == Page.CHAT) {
+                if (historyWindow.due(now, mode) && pendingRefresh?.isActive != true && historyJob?.isActive != true)
+                    refreshHistory(quiet = true)
+                questions?.refresh()
+                if (selected?.running == true || !queueState?.snapshot?.entries.isNullOrEmpty())
+                    queueState?.refresh()
+            }
         }
     }
 
@@ -1082,6 +1138,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             var attempt = 0
             var force = false
             while (isActive) {
+                if (!foreground) snapshotFlow { foreground }.first { it }
                 val link = DeviceLink(http, auth.deviceId, target.id, "${Build.MODEL} · Cindy Lite")
                 var agent: AgentAccount? = null
                 try {
@@ -1105,26 +1162,21 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     workspace = WorkspaceApi(link)
                     modelApi = ModelOptions(link)
                     sessionRpc = link
+                    listSubscribed = false
+                    sessionSubscribed = false
                     if (tab == Tab.PEOPLE && !allDevices && page != Page.CHAT) loadBuddies()
                     coroutineScope {
                         launch { listen(link) }
-                        launch { optional { remote.subscribe() } }
-                        if (!allDevices) refreshList()
-                        if (page == Page.CHAT) enterChat()
-                        if (page == Page.CREATE) newTask()
-                        launch {
-                            while (isActive) {
-                                delay(if (selected?.running == true) 5_000 else 25_000)
-                                if (page == Page.TASKS) refreshList(true)
-                                if (page == Page.CHAT && !verifyingLink) {
-                                    refreshHistory(quiet = true)
-                                    questions?.refresh()
-                                    if (selected?.running == true || !queueState?.snapshot?.entries.isNullOrEmpty()) {
-                                        queueState?.refresh()
-                                    }
-                                }
+                        if (!allDevices) launch {
+                            optional {
+                                remote.subscribe()
+                                if (api === remote) listSubscribed = true
                             }
                         }
+                        if (!allDevices && page == Page.TASKS && tab == Tab.TASKS) refreshList()
+                        if (page == Page.CHAT) enterChat()
+                        if (page == Page.CREATE) newTask()
+                        launch { reconcileVisibleScreen() }
                         link.monitor()
                     }
                 } catch (e: Exception) {
@@ -1230,11 +1282,16 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             buffer?.let { live = it.toString().takeLast(100_000) }
+            if (!foreground && refresh) {
+                resumeRead = true
+                continue
+            }
+            if (page == Page.TASKS && tab != Tab.TASKS) continue
             if (terminal) pendingRefresh?.cancel()
             if (refresh && pendingRefresh?.isActive != true) pendingRefresh = viewModelScope.launch {
                 delay(if (terminal) 300 else 1_500)
                 if (page == Page.CHAT && !verifyingLink) refreshHistory(quiet = true)
-                if (page == Page.TASKS) refreshList(true)
+                if (page == Page.TASKS && tab == Tab.TASKS) refreshList(true)
             }
         }
     }
@@ -1281,6 +1338,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         if (allDevices) return
         val remote = api ?: return
         if (listJob?.isActive == true) return
+        if (!foreground) { resumeRead = true; return }
+        listWindow.started(android.os.SystemClock.elapsedRealtime())
         if (!quiet && page == Page.TASKS) loading = true
         listJob = viewModelScope.launch {
             try {
@@ -1415,13 +1474,17 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             return
         }
         subscription?.cancel()
+        sessionSubscribed = false
         subscription = viewModelScope.launch {
             for (attempt in 0..2) {
                 if (api !== remote || selected?.id != id) break
                 try {
                     remote.subscribe(id)
                     ensureActive()
-                    if (api === remote && selected?.id == id) questions?.invalidate()
+                    if (api === remote && selected?.id == id) {
+                        sessionSubscribed = true
+                        questions?.invalidate()
+                    }
                     break
                 } catch (e: Exception) {
                     ensureActive()
@@ -1452,12 +1515,14 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     fun refreshHistory(older: Boolean = false, quiet: Boolean = false) {
         val remote = api ?: return
         val id = selected?.id ?: return
+        if (!foreground) { resumeRead = true; return }
         if (historyJob?.isActive == true) {
             if (!older) historyDue = true
             return
         }
         historyDue = false
         val before = if (older) historyCursor ?: return else null
+        if (!older) historyWindow.started(android.os.SystemClock.elapsedRealtime())
         historyBusy = true
         if (!quiet) loading = true
         historyJob = viewModelScope.launch {

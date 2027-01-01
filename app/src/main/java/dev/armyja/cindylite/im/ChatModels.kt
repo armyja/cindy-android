@@ -32,7 +32,15 @@ data class ChatLine(
 )
 
 /** Messages are oldest first. The opaque decimal cursor may exceed Long.MAX_VALUE. */
-data class ChatPage(val messages: List<ChatLine>, val before: String?)
+data class ChatPage(
+    val messages: List<ChatLine>,
+    val before: String?,
+    // Include hidden rows in the sequence check, but only compare visible messages.
+    internal val newestSequence: String? = null,
+    internal val sampleSize: Int = 0
+)
+
+internal const val CHAT_PROBE_SIZE = 8
 
 internal val chatUuid = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 internal val chatCursor = Regex("[0-9]{1,30}")
@@ -61,16 +69,20 @@ internal fun JSONArray.chatPage(self: String, before: String?, roomId: String): 
     val messages = LinkedHashMap<String, ChatLine>()
     var cursor: String? = null
     var previous = before?.toBigInteger()
+    var newest: String? = null
+    var sampled = 0
     for (index in 0 until length()) {
         val row = optJSONObject(index) ?: invalidResponse()
         cursor = row.sequence()
+        if (index == 0) newest = cursor
         val number = cursor.toBigInteger()
         if (previous != null && number >= previous) invalidResponse()
         previous = number
         row.chatLine(self, roomId)?.let { messages.putIfAbsent(it.id, it) }
+        if (index < CHAT_PROBE_SIZE) sampled = messages.size
     }
     // Advance over tombstones and thread replies as well as visible messages.
-    return ChatPage(messages.values.toList().asReversed(), cursor.takeIf { length() == 100 })
+    return ChatPage(messages.values.toList().asReversed(), cursor.takeIf { length() == 100 }, newest, sampled)
 }
 
 internal fun JSONObject.checkRoom(roomId: String) {

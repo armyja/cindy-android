@@ -118,6 +118,19 @@ Gradle 会调用 [构建脚本](scripts/build-agentnet.sh)，按 [SHA-256 清单
 
 GitHub Actions 还会编译原生库、运行含 JNI 回环的单元测试、检查发布版 Lint、构建未签名的发布包、独立试用包和离线测试包，并核对许可文件与测试包权限。工作流不会发布安装包。
 
+## 能耗和性能检查
+
+已订阅的任务优先响应电脑推送。前台兜底核对在活跃会话中每 15 秒一次，空闲时每 120 秒一次。无订阅的旧电脑沿用较短的刷新周期。群聊使用小页增量检查，静默后降低频率。应用离开前台时暂停定时刷新和会话计时器，短暂保留连接以适应文件选择和切换应用。
+
+构建环境设置好主机版 JNI 库后，运行以下命令复现 CI 检查。
+
+```sh
+./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease :app:assemblePreview :app:assembleBenchmark
+python3 scripts/check-android.py
+```
+
+提交检查会拦截部分阻塞调用、全局协程和显式唤醒锁。CI 校验每类已有 Lint 警告的上限（依赖版本建议除外）、权限清单、每个 ARM64 包 8 MiB 的体积上限、许可文件和关键测试套件。测试覆盖后台停止刷新、推送降级、空闲隧道和流式排版复用。实际耗电和掉帧仍需真机验证。
+
 ## 界面翻译
 
 界面文字放在 `app/src/main/res/values/` 和 `values-en/`。添加语言时在对应 Android 资源目录补齐相同的键与格式参数，再在 `res/xml/locales_config.xml` 注册语言标签，并扩展 `LocalizationTest` 的资源检查。应用名称、协议字段和用户消息保留原文。

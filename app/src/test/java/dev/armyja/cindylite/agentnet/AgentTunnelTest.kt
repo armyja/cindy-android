@@ -3,6 +3,9 @@ package dev.armyja.cindylite.agentnet
 import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.net.LinkError
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -12,6 +15,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.Base64
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class AgentTunnelTest : LocalizedTest() {
     private val remote = AgentPeer(Computer("z", "Mac", "darwin", true, true, false),
         agentBase64(ByteArray(32) { it.toByte() }), Long.MAX_VALUE)
@@ -144,5 +148,88 @@ class AgentTunnelTest : LocalizedTest() {
         key = agentBase64(ByteArray(32))
         session("ACCESS_REVOKED") { fail() }
         assertEquals(0, writes)
+    }
+
+    @Test fun idleTurnsSkipJsonAndPendingWritesAndDelayedAcksWakeIndependently() = runTest {
+        var turns = 0
+        var packets = 0
+        var ackAt = Long.MAX_VALUE
+        var ready = 0
+        supply = { pass, events, bytes ->
+            if (pass == 2) {
+                events.put(JSONObject().put("kind", "open").put("stream", 2))
+                val push = frame("""{"v":1,"kind":"push","dst":"a","payload":{}}""")
+                bytes.chunk(2, byteArrayOf(0x44) + push)
+            }
+        }
+        val tunnel = AgentTunnel({ op, fields ->
+            if (op == "datagram") {
+                packets++
+                ackAt = testScheduler.currentTime + 2
+                null
+            } else engine(op, fields)
+        }, remote, "a", "phone", nativePump = {
+            turns++
+            when {
+                polls == 0 -> 1L
+                packets == 1 && polls == 1 -> if (testScheduler.currentTime < ackAt) 2L shl 1 else 1L
+                else -> 250L shl 1
+            }
+        })
+        val job = launch {
+            tunnel.pump({ fail() }, { incoming.add(JSONObject(it)) }) { ready++ }
+        }
+        testScheduler.runCurrent()
+        assertEquals(1, ready)
+        val baseline = turns
+        testScheduler.advanceTimeBy(1_000)
+        testScheduler.runCurrent()
+        assertEquals(4, turns - baseline)
+        assertEquals(1, polls)
+
+        testScheduler.advanceTimeBy(37)
+        val written = data.size()
+        tunnel.send("hello")
+        testScheduler.runCurrent()
+        assertEquals(written + 4 + 5, data.size())
+        assertEquals(1, polls)
+        tunnel.receive(byteArrayOf(1))
+        testScheduler.runCurrent()
+        assertEquals(1, packets)
+        testScheduler.advanceTimeBy(2)
+        assertEquals(1, polls)
+        testScheduler.runCurrent()
+        assertEquals(2, polls)
+        testScheduler.advanceTimeBy(500)
+        assertEquals(2, polls)
+        assertEquals(1, incoming.size)
+        assertEquals(1, ready)
+        job.cancelAndJoin()
+        assertThrows(LinkError::class.java) { tunnel.send("closed") }
+    }
+
+    @Test fun dialAndConnectDeadlinesShortenNativeWaitAndZeroHintsYield() = runTest {
+        var dialAt = -1L
+        var turns = 0
+        val tunnel = AgentTunnel({ op, fields ->
+            if (op == "connect") dialAt = testScheduler.currentTime
+            engine(op, fields)
+        }, remote, "zz", "phone", nativePump = {
+            // No work. The native timer is initially less than one millisecond away.
+            if (++turns == 1) 0L else 160L shl 1
+        }, nanoTime = { testScheduler.currentTime * 1_000_000L })
+        val job = launch {
+            try {
+                tunnel.pump({ fail() }, { fail() }) { fail() }
+            } catch (e: LinkError) {
+                assertEquals("TIMEOUT", e.code)
+                assertEquals(12_000L, testScheduler.currentTime)
+            }
+        }
+        testScheduler.runCurrent()
+        assertEquals(1, turns)
+        job.join()
+        assertEquals(250L, dialAt)
+        assertEquals(0, polls)
     }
 }

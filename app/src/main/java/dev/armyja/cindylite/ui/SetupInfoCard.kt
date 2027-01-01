@@ -112,9 +112,7 @@ private fun SetupFooter(
             confirming = false
         }
     }
-    LaunchedEffect(deadline) {
-        if (deadline == null) return@LaunchedEffect
-        while (!expiredNow()) delay((deadline - System.currentTimeMillis()).coerceIn(1L, 60_000L))
+    if (!expired) ExpiryEffect(deadline) {
         expired = true
         confirming = false
     }

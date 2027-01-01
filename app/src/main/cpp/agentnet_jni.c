@@ -17,6 +17,13 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static Entry *engines;
 static jlong last_id;
 
+// Callers must keep the registry locked through the operation on the engine.
+static CindyAgentNetEngine *find_engine_locked(jlong id) {
+    for (Entry *entry = engines; entry; entry = entry->next)
+        if (entry->id == id) return entry->engine;
+    return NULL;
+}
+
 static void clear_input(uint8_t *data, size_t length) {
     // A create payload can contain identity material. Support API 28, where
     // bionic does not yet expose memset_explicit.
@@ -67,6 +74,18 @@ Java_dev_armyja_cindylite_agentnet_NativeEngine_nativeCreate(
     return id;
 }
 
+JNIEXPORT jlong JNICALL
+Java_dev_armyja_cindylite_agentnet_NativeEngine_nativePump(
+        JNIEnv *env, jobject self, jlong handle) {
+    (void)env;
+    (void)self;
+    pthread_mutex_lock(&lock);
+    CindyAgentNetEngine *engine = find_engine_locked(handle);
+    int64_t result = engine ? cindy_agent_net_pump(engine) : -1;
+    pthread_mutex_unlock(&lock);
+    return (jlong)result;
+}
+
 JNIEXPORT jbyteArray JNICALL
 Java_dev_armyja_cindylite_agentnet_NativeEngine_nativeCommand(
         JNIEnv *env, jobject self, jlong handle, jbyteArray input) {
@@ -74,14 +93,9 @@ Java_dev_armyja_cindylite_agentnet_NativeEngine_nativeCommand(
     size_t length;
     uint8_t *data = read_input(env, input, &length);
     if (!data) return NULL;
-    char *result = NULL;
     pthread_mutex_lock(&lock);
-    for (Entry *entry = engines; entry; entry = entry->next) {
-        if (entry->id == handle) {
-            result = cindy_agent_net_command(entry->engine, data, length);
-            break;
-        }
-    }
+    CindyAgentNetEngine *engine = find_engine_locked(handle);
+    char *result = engine ? cindy_agent_net_command(engine, data, length) : NULL;
     pthread_mutex_unlock(&lock);
     clear_input(data, length);
     if (!result) return NULL;

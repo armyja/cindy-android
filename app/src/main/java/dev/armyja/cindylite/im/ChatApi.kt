@@ -151,13 +151,18 @@ class ChatApi internal constructor(
         }
     }
 
-    suspend fun history(roomId: String, before: String? = null): ChatPage {
+    suspend fun history(roomId: String, before: String? = null): ChatPage = readHistory(roomId, before, 100)
+
+    internal suspend fun probeHistory(roomId: String): ChatPage = readHistory(roomId, null, CHAT_PROBE_SIZE)
+
+    private suspend fun readHistory(roomId: String, before: String?, limit: Int): ChatPage {
         val owner = owner()
         if (!chatUuid.matches(roomId) || (before != null && !chatCursor.matches(before))) invalidRequest()
         return withContext(Dispatchers.IO) {
             val self = identity(owner).id
-            val path = "/conversations/$roomId/messages?limit=100" + (before?.let { "&before=$it" } ?: "")
+            val path = "/conversations/$roomId/messages?limit=$limit" + (before?.let { "&before=$it" } ?: "")
             val page = request(owner, path) as? JSONArray ?: invalidResponse()
+            if (page.length() > limit) invalidResponse()
             page.chatPage(self, before, roomId).also { checkOwner(owner) }
         }
     }
