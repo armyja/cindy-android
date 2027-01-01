@@ -13,42 +13,42 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 
 /** Scoped to one conversation pane. Observe, never consume, so links and selection still work. */
 internal class ComposerFocus {
-    private var focused = false
-    private var inside = false
+    var focused = false
+    var inside = false
+}
 
-    fun editor(): Modifier = Modifier.onFocusChanged { focused = it.hasFocus }.focusGroup()
-        .pointerInput(this) {
-            awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                inside = true
-            }
+internal fun Modifier.composerEditor(guard: ComposerFocus): Modifier = onFocusChanged { guard.focused = it.hasFocus }.focusGroup()
+    .pointerInput(guard) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            guard.inside = true
         }
+    }
 
-    @Composable
-    fun pane(): Modifier {
-        val manager = LocalFocusManager.current
-        val keyboard = LocalSoftwareKeyboardController.current
-        return Modifier.pointerInput(this, manager, keyboard) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                inside = false
-                if (!focused) return@awaitEachGesture
-                // Initial visits the parent first. The editor marks its own hit on the same pass.
-                awaitPointerEvent(PointerEventPass.Final)
-                if (inside) return@awaitEachGesture
-                while (focused) {
-                    val event = awaitPointerEvent(PointerEventPass.Final)
-                    val change = event.changes.singleOrNull() ?: break
-                    if (change.id != down.id ||
-                        change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis ||
-                        (change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
-                    if (!change.pressed) {
-                        if (focused) {
-                            manager.clearFocus()
-                            keyboard?.hide()
-                        }
-                        break
+@Composable
+internal fun Modifier.composerPane(guard: ComposerFocus): Modifier {
+    val manager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    return pointerInput(guard, manager, keyboard) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            guard.inside = false
+            if (!guard.focused) return@awaitEachGesture
+            // Initial visits the parent first. The editor marks its own hit on the same pass.
+            awaitPointerEvent(PointerEventPass.Final)
+            if (guard.inside) return@awaitEachGesture
+            while (guard.focused) {
+                val event = awaitPointerEvent(PointerEventPass.Final)
+                val change = event.changes.singleOrNull() ?: break
+                if (change.id != down.id ||
+                    change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis ||
+                    (change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                if (!change.pressed) {
+                    if (guard.focused) {
+                        manager.clearFocus()
+                        keyboard?.hide()
                     }
+                    break
                 }
             }
         }

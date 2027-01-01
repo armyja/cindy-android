@@ -300,7 +300,7 @@ internal fun WorkerPreviewScreen(
     val composerFocus = remember(preview.worker.id) { ComposerFocus() }
     CompositionLocalProvider(LocalChatVisit provides null) {
         Column(
-            Modifier.fillMaxSize().background(colors.background).then(composerFocus.pane())
+            Modifier.fillMaxSize().background(colors.background).composerPane(composerFocus)
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) {
@@ -398,7 +398,7 @@ internal fun WorkerPreviewScreen(
                 onClick = onBack,
                 modifier = Modifier.padding(start = 10.dp, top = 4.dp, bottom = 6.dp)
             )
-            if (controller != null) Column(composerFocus.editor()) { WorkerIntervention(controller, preview) }
+            if (controller != null) Column(Modifier.composerEditor(composerFocus)) { WorkerIntervention(controller, preview) }
         }
     }
 }

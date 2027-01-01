@@ -224,7 +224,7 @@ fun ChatScreen(
         entrance = null
     }
     val composerFocus = remember { ComposerFocus() }
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).then(composerFocus.pane())) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).composerPane(composerFocus)) {
         val titleRpc = taskController?.sessionRpc?.takeIf { connected && !readOnly && taskTools }
         var renaming by remember(task.id, titleRpc) { mutableStateOf(false) }
         val controller = taskController?.takeIf { taskTools && !it.readingBuddy && !it.verifyingLink }
@@ -391,7 +391,7 @@ fun ChatScreen(
                 if (motion) sends++
                 Unit
             }
-            Column(composerFocus.editor()) {
+            Column(Modifier.composerEditor(composerFocus)) {
                 if (taskTools) TaskComposer(taskController, task, draft, connected, sending, onDraft,
                     submit, { confirmStop = true })
                 else if (group?.target?.actor != null && group.editing == null) BuddyComposer(group, connected, sending, submit)

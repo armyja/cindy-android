@@ -131,6 +131,29 @@ class GroupStateTest : LocalizedTest() {
         return state
     }
 
+    @Test fun rosterSwitchKeepsPlainDraftsAndGuardsRichInputIncludingTheParentOfAThread() = runTest {
+        val state = open()
+        try {
+            state.draft = "unsent text"
+            assertFalse(state.hasTransientDraft)
+            state.close()
+            state.open(ConversationTarget(group = group))
+            settle(state)
+            assertEquals("unsent text", state.draft)
+            state.reply(requireNotNull(state.line(id(2))))
+            assertTrue(state.hasTransientDraft)
+            state.openThread(requireNotNull(state.line(id(2))))
+            settle(state)
+            assertTrue(state.hasTransientDraft)
+            assertTrue(state.closeThread())
+            settle(state)
+            state.cancelAction()
+            assertFalse(state.hasTransientDraft)
+            state.edit(requireNotNull(state.line(id(1))))
+            assertTrue(state.hasTransientDraft)
+        } finally { state.clear() }
+    }
+
     @Test fun mentionsKeepExplicitRecipientsAndReadStateIndependentlyFromSuggestions() {
         val row = line(1, peer, "@Me").put("mentions", JSONArray().put(self).put(self).put(peer).put(1))
         val parsed = requireNotNull(row.chatLine(self, room))
