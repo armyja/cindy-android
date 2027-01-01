@@ -31,6 +31,10 @@ import dev.armyja.cindylite.tr
 @Composable
 internal fun RoomHeader(state: Conversations, back: () -> Unit, refresh: () -> Unit) {
     val room = state.target ?: return
+    if (room.group != null) androidx.lifecycle.compose.LifecycleStartEffect(state, room.key) {
+        state.ensureMembers()
+        onStopOrDispose { }
+    }
     state.thread?.let {
         GroupThreadHeader(it, back, state)
         return

@@ -436,6 +436,14 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         target?.group?.id?.takeIf { roomVisible && api.belongsTo(visitOwner) }
     }
     internal val members get() = panels.members
+    internal val directory get() = panels.directory.orEmpty()
+    internal fun ensureMembers() {
+        if (panels.directory == null) loadMembers()
+    }
+    internal fun groupAvatar(id: String): String? = directory[id]?.avatar ?: actorsById[id]?.avatar
+    internal fun senderAvatar(line: ChatLine): String? =
+        if (target?.group?.id == line.roomId && line.roomId != null) groupAvatar(line.authorId) ?: line.authorAvatar
+        else null
     internal val membersLoading get() = panels.membersLoading
     internal val membersError get() = panels.membersError
     internal val threads get() = panels.threads

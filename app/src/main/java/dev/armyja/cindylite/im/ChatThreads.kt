@@ -11,7 +11,8 @@ enum class ChatThreadScope(val wire: String) { MINE("mine"), ALL("all") }
 internal fun validThreadQuery(text: String): Boolean =
     text.length <= 200 && !text.any(Char::isISOControl) && Charsets.UTF_8.newEncoder().canEncode(text)
 
-data class ChatMember(val id: String, val name: String, val kind: String, val mine: Boolean, val role: String)
+data class ChatMember(val id: String, val name: String, val kind: String, val mine: Boolean, val role: String,
+                      val avatar: String? = null)
 data class ChatThread(val root: ChatLine, val latestReply: ChatLine?, val replyCount: Int, val updatedAt: Long)
 data class ChatThreadPage(val threads: List<ChatThread>, val before: String?)
 data class ChatQuote(val messageId: String, val author: String, val excerpt: String)
@@ -28,7 +29,8 @@ internal suspend fun ChatApi.joinedMembers(owner: String, roomId: String, self: 
             if (kind != "human" && kind != "bot" && kind != "integration") continue
             val id = row.chatId("id")
             val name = (row.opt("name") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-            val member = ChatMember(id, name, kind, id == self, row.opt("role") as? String ?: "member")
+            val member = ChatMember(id, name, kind, id == self, row.opt("role") as? String ?: "member",
+                row.memberPicture())
             if (joined.put(id, member) != null) invalidResponse()
         }
         checkOwner(owner)

@@ -131,6 +131,28 @@ class GroupStateTest : LocalizedTest() {
         return state
     }
 
+    @Test fun displayDirectoryResolvesTheAuthorWithoutAddingSelfToTheComposer() = runTest {
+        val avatar = "https://oss.cindy.app/cindy/public/avatar/demo/face.png"
+        rows[1].getJSONObject("author").put("avatar", avatar)
+        val state = open()
+        try {
+            state.ensureMembers()
+            settle(state)
+            state.ensureMembers()
+            settle(state)
+            assertEquals(1, routes.count { it.endsWith("/members") })
+            assertEquals(setOf(peer, self), state.directory.keys)
+            assertEquals(peer, state.members.single().id)
+            val line = requireNotNull(state.line(id(2)))
+            assertEquals(avatar, state.senderAvatar(line))
+            assertNull(state.senderAvatar(line.copy(roomId = "unrelated")))
+            assertNull(JSONObject().put("avatar", "https://example.org/x.png").memberPicture())
+            assertEquals("🌸", JSONObject().put("avatar", "🌸").memberPicture())
+            state.close()
+            assertTrue(state.directory.isEmpty())
+        } finally { state.clear() }
+    }
+
     @Test fun groupReactionsToggleWithoutCreatingMessagesAndLoadPeopleOnlyOnDemand() = runTest {
         rows[1].put("reactions", JSONArray().put(JSONObject().put("emoji", "👍").put("me", false).put("count", 1)))
         val state = open()

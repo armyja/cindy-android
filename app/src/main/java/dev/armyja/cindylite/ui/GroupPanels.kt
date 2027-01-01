@@ -44,10 +44,9 @@ internal fun GroupMemberSuggestions(
 ) {
     val group = state.target?.group ?: return
     val members = state.members
-    val actors = state.actors
-    val avatars = remember(actors) { actors.associate { it.id to it.avatar } }
+    val avatars = remember(members, state.actors) { members.associate { it.id to state.groupAvatar(it.id) } }
     LifecycleStartEffect(state, group.id) {
-        state.loadMembers()
+        state.ensureMembers()
         onStopOrDispose { }
     }
     MemberSuggestions(members, avatars, query, state.membersLoading, state.membersError, state.canMention,
@@ -222,7 +221,7 @@ internal fun GroupThreadList(
                 })
             }
             items(threads, key = { it.root.id }) { thread ->
-                ThreadRow(thread, timestamp, term, enabled = !state.sending) {
+                ThreadRow(thread, state.senderAvatar(thread.root), timestamp, term, enabled = !state.sending) {
                     state.openThread(thread.root)
                     onDismiss?.invoke()
                 }
@@ -241,7 +240,7 @@ private fun ChatLine.preview() = previewLine(text).ifBlank {
 }
 
 @Composable
-private fun ThreadRow(thread: ChatThread, clock: DateTimeFormatter, query: String, enabled: Boolean, open: () -> Unit) {
+private fun ThreadRow(thread: ChatThread, avatar: String?, clock: DateTimeFormatter, query: String, enabled: Boolean, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val root = thread.root
     val title = remember(root, query, colors.primary) {
@@ -262,6 +261,7 @@ private fun ThreadRow(thread: ChatThread, clock: DateTimeFormatter, query: Strin
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = open)
         .heightIn(min = 54.dp).padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        BuddyAvatar(root.author.ifBlank { root.sender() }, avatar, 30.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(summary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -299,6 +299,7 @@ internal fun GroupThreadHeader(root: ChatLine, onBack: (() -> Unit)? = null, sta
             expanded = true
         }.heightIn(min = 48.dp).padding(start = if (onBack == null) 16.dp else 0.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            BuddyAvatar(root.author.ifBlank { sender }, state?.senderAvatar(root), 28.dp)
             Column(Modifier.weight(1f)) {
                 Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)

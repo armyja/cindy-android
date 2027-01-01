@@ -22,6 +22,8 @@ internal class GroupPages(
 ) {
     var members by mutableStateOf(emptyList<ChatMember>())
         private set
+    var directory by mutableStateOf<Map<String, ChatMember>?>(null)
+        private set
     var manager by mutableStateOf(false)
         private set
     var membersLoading by mutableStateOf(false)
@@ -62,10 +64,12 @@ internal class GroupPages(
                 ensureActive()
                 if (room != currentRoom()) return@launch
                 manager = rows.any { it.mine && it.role in setOf("owner", "admin") }
+                directory = rows.associateBy { it.id }
                 members = rows.filterNot { it.mine }
             } catch (e: Exception) {
                 ensureActive()
                 if (e.accessLost()) {
+                    directory = null
                     members = emptyList()
                     manager = false
                 }
@@ -275,6 +279,7 @@ internal class GroupPages(
         threadQuery = ""
         threadScope = ChatThreadScope.MINE
         before = null
+        directory = null
         members = emptyList()
         manager = false
         membersError = null

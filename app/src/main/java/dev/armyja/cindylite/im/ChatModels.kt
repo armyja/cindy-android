@@ -46,7 +46,8 @@ data class ChatLine(
     internal val imported: Boolean = false,
     internal val mentionsSelf: Boolean = false,
     internal val pictureSizes: Map<String, PictureSize> = emptyMap(),
-    val reactions: List<ChatReaction> = emptyList()
+    val reactions: List<ChatReaction> = emptyList(),
+    internal val authorAvatar: String? = null
 )
 
 /** Messages are oldest first. The opaque decimal cursor may exceed Long.MAX_VALUE. */
@@ -87,6 +88,13 @@ internal fun JSONObject.group(id: String) = ChatGroup(
 
 internal fun JSONObject.groupPicture(): String? =
     dev.armyja.cindylite.auth.publicAvatarUrl(field("avatar"))?.toString()
+
+/** Same public image hosts as the roster. A single emoji can also be an avatar. */
+internal fun JSONObject.memberPicture(): String? {
+    val avatar = field("avatar")?.trim()
+    return groupPicture() ?: dev.armyja.cindylite.auth.publicAvatarUrl(field("avatarUrl"))?.toString()
+        ?: avatar?.takeIf { it.length <= 8 && it.isNotEmpty() && it.codePointCount(0, it.length) == 1 }
+}
 
 internal fun JSONArray.chatPage(self: String, before: String?, roomId: String, threadRootId: String? = null,
                                supportsDelete: Boolean = false): ChatPage {
@@ -211,6 +219,6 @@ internal fun JSONObject.chatLine(self: String, roomId: String, threadRootId: Str
         opt("locked") == true, revision, editable, if (editable) words.joinToString("\n") else "", quote, roomId, canDelete,
         opt("origin") == "import", optJSONArray("mentions")?.let { ids ->
             (0 until ids.length()).any { ids.opt(it) == self }
-        } == true, sizes.orEmpty(), chatReactions()
+        } == true, sizes.orEmpty(), chatReactions(), author.memberPicture()
     )
 }
