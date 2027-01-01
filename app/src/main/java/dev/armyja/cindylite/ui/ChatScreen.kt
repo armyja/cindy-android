@@ -223,7 +223,8 @@ fun ChatScreen(
         ))
         entrance = null
     }
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    val composerFocus = remember { ComposerFocus() }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).then(composerFocus.pane())) {
         val titleRpc = taskController?.sessionRpc?.takeIf { connected && !readOnly && taskTools }
         var renaming by remember(task.id, titleRpc) { mutableStateOf(false) }
         val controller = taskController?.takeIf { taskTools && !it.readingBuddy && !it.verifyingLink }
@@ -390,10 +391,12 @@ fun ChatScreen(
                 if (motion) sends++
                 Unit
             }
-            if (taskTools) TaskComposer(taskController, task, draft, connected, sending, onDraft,
-                submit, { confirmStop = true })
-            else if (group?.target?.actor != null && group.editing == null) BuddyComposer(group, connected, sending, submit)
-            else Composer(draft, connected, sending, task.running, onDraft, submit, group) { confirmStop = true }
+            Column(composerFocus.editor()) {
+                if (taskTools) TaskComposer(taskController, task, draft, connected, sending, onDraft,
+                    submit, { confirmStop = true })
+                else if (group?.target?.actor != null && group.editing == null) BuddyComposer(group, connected, sending, submit)
+                else Composer(draft, connected, sending, task.running, onDraft, submit, group) { confirmStop = true }
+            }
         }
     }
     if (confirmStop) {
