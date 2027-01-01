@@ -522,6 +522,10 @@ internal fun Timeline(
     val nearEnd by remember(state, threshold) {
         derivedStateOf { state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset <= threshold }
     }
+    val atEnd by remember(state) {
+        derivedStateOf { state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0 }
+    }
+    val scrolling = state.isScrollInProgress
     var follow by remember { mutableStateOf(restored == null) }
     var pinned by remember { mutableStateOf<ToolAnchor?>(null) }
     DisposableEffect(state, reading) {
@@ -534,12 +538,12 @@ internal fun Timeline(
     }
     // The open end is item 0. Native layout keeps it pinned as a reply grows and the IME
     // changes the viewport. Stable keys hold the reader's place when older rows arrive.
-    LaunchedEffect(state, threshold) {
+    LaunchedEffect(state) {
         var wasScrolling = false
-        snapshotFlow { state.isScrollInProgress to nearEnd }.collect { (scrolling, near) ->
-            if (scrolling) pinned = null
-            if (scrolling || wasScrolling) follow = near
-            wasScrolling = scrolling
+        snapshotFlow { state.isScrollInProgress to atEnd }.collect { (moving, bottom) ->
+            if (moving) pinned = null
+            if (moving || wasScrolling) follow = bottom
+            wasScrolling = moving
         }
     }
     var detailId by remember { mutableStateOf<String?>(null) }
@@ -579,8 +583,11 @@ internal fun Timeline(
     // A delta inside the open chunk must not invalidate every lazy item and its key.
     // Keep metadata stable and observe the changing text only in the newest item.
     val layoutRows = if (segments.isEmpty()) chunks.layoutRows else stream
+    // DisposableEffect reads the previous frame; replace it only after applying changes.
+    SideEffect { chunks.presented = if (segments.isEmpty()) stream else emptyList() }
     val prose = proseMotion(stateKey, live.isEmpty(), running && connected && !loading &&
-        segments.isEmpty() && nearEnd && !state.isScrollInProgress && selection == null && detailId == null)
+        segments.isEmpty() && (scrolling || follow && atEnd) && selection == null && detailId == null,
+        scrolling)
     val newest by rememberUpdatedState(stream.firstOrNull())
     val waiting = controller == null && running && stream.isEmpty() && !loading
     val rpc = controller?.sessionRpc
@@ -698,10 +705,26 @@ internal fun Timeline(
             }
         }
     }
-    LaunchedEffect(history.firstOrNull()?.key, stream.size, waiting) {
+    // Stable keys already keep the history in place. A reader just inside a long
+    // live row needs its *top* anchored instead of the reversed list's bottom.
+    // Pin the preceding neighbor before measure, never interrupt a drag or fling.
+    if (!follow && !scrolling && !atEnd && pinned == null && anchorId == null && context == null &&
+        detailId == null && segments.isEmpty()) {
+        DisposableEffect(state, live, history.firstOrNull()?.key, waiting) {
+            val item = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == state.firstVisibleItemIndex }
+            if (item != null && !state.isScrollInProgress) {
+                val anchor = streamReadingAnchor(item.key, item.offset + item.size, chunks.presented,
+                    stream, history, waiting)
+                if (anchor != null) state.requestScrollToItem(anchor.index, anchor.offset)
+            }
+            onDispose { }
+        }
+    }
+    DisposableEffect(history.firstOrNull()?.key, stream.size, waiting) {
         if (follow && anchorId == null && context == null && pinned == null && detailId == null && !state.isScrollInProgress) {
             state.requestScrollToItem(0)
         }
+        onDispose { }
     }
     Box(modifier) {
         LazyColumn(
@@ -797,7 +820,7 @@ internal fun Timeline(
                 Text(tr(R.string.chat_no_messages), Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if (!nearEnd) {
+        if (!nearEnd || !follow && !atEnd) {
             SmallFloatingActionButton(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp + bottomInset),
                 elevation = FloatingActionButtonDefaults.elevation(
@@ -1005,6 +1028,7 @@ private fun ToolSummary(start: Long, end: Long?, active: Boolean, open: Boolean,
 // The finished parts are immutable. On append, only split the open tail again.
 // A correction, a hidden card, or a truncated window can replace the prefix.
 internal class StreamChunks {
+    var presented: List<Part> = emptyList()
     var layoutRows: List<Part> = emptyList()
         private set
     private var source = ""

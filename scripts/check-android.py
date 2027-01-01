@@ -66,6 +66,7 @@ required = {
     "dev.armyja.cindylite.ui.OwnMessageMenuTest",
     "dev.armyja.cindylite.ui.ReplyFoldTest",
     "dev.armyja.cindylite.ui.StreamPacerTest",
+    "dev.armyja.cindylite.ui.StreamGrowthTest",
     "dev.armyja.cindylite.ui.SearchContextLayoutTest",
     "dev.armyja.cindylite.ui.TaskBoardTest",
     "dev.armyja.cindylite.ui.SessionModelPickerTest",

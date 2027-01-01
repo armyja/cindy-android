@@ -28,6 +28,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
       - name: Prepare AgentNet build tools
         run: |
           rustup toolchain install 1.96.0 --profile minimal --target aarch64-linux-android
