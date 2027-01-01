@@ -18,7 +18,14 @@ internal fun ConversationLinks(vm: LiteModel, content: @Composable () -> Unit) {
             vm.notices.trySend(tr(R.string.lite_source_unavailable))
         } else path = requested
     }
-    CompositionLocalProvider(LocalTaskJump provides vm::jump, LocalOpenFolder provides open, content = content)
+    val letters = remember(vm, visit) {
+        val actions: LetterActions = { id, origin -> vm.sessionLetterAction(visit, id, origin) }
+        actions
+    }
+    CompositionLocalProvider(
+        LocalTaskJump provides vm::jump, LocalLetterActions provides letters,
+        LocalOpenFolder provides open, content = content
+    )
     val directory = path
     if (source != null && directory != null) {
         key(visit, source.id, directory) {

@@ -2,7 +2,9 @@ package dev.armyja.cindylite.im
 
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tasks.PictureSize
+import dev.armyja.cindylite.tasks.SessionOrigin
 import dev.armyja.cindylite.tasks.pictureSize
+import dev.armyja.cindylite.tasks.sessionOrigin
 import dev.armyja.cindylite.tr
 import org.json.JSONArray
 import org.json.JSONObject
@@ -49,7 +51,8 @@ data class ChatLine(
     val reactions: List<ChatReaction> = emptyList(),
     internal val authorAvatar: String? = null,
     internal val mentionIds: Set<String>? = null,
-    internal val mentionAudience: String? = null
+    internal val mentionAudience: String? = null,
+    internal val sessionOrigin: SessionOrigin? = null
 )
 
 /** Messages are oldest first. The opaque decimal cursor may exceed Long.MAX_VALUE. */
@@ -147,7 +150,9 @@ internal fun JSONObject.chatLine(self: String, roomId: String, threadRootId: Str
     val title = field("title")?.takeIf { threadRootId == null }
     title?.let { parts.add(it) }
     val revision = if (isNull("revision")) 1L else chatRevision() ?: 0L
-    val own = authorId == self && kind == "human" && revision > 0 && isNull("maskAttribution") && isNull("actingFor")
+    val sourceOrigin = optJSONObject("agentMeta")?.sessionOrigin()
+    val own = authorId == self && kind == "human" && revision > 0 && isNull("maskAttribution") &&
+        isNull("actingFor") && sourceOrigin == null
     var editable = own && blocks.length() in 1..32
     val words = ArrayList<String>()
     var quote: ChatQuote? = null
@@ -227,6 +232,6 @@ internal fun JSONObject.chatLine(self: String, roomId: String, threadRootId: Str
         media.keys.toList(), media, threadRootId, optInt("replyCount", 0).coerceAtLeast(0), title,
         opt("locked") == true, revision, editable, if (editable) words.joinToString("\n") else "", quote, roomId, canDelete,
         opt("origin") == "import", self in mentionIds.orEmpty(), sizes.orEmpty(), chatReactions(),
-        author.memberPicture(), mentionIds, field("mentionAudience")
+        author.memberPicture(), mentionIds, field("mentionAudience"), sessionOrigin = sourceOrigin
     )
 }

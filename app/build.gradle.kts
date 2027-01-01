@@ -7,6 +7,9 @@ plugins {
 android {
     namespace = "dev.armyja.cindylite"
     compileSdk = 36
+    // Match locales_config.xml. Keep the default resources and the library translations
+    // used by the app's Chinese and English UI in the single, sideloadable APK.
+    androidResources.localeFilters += setOf("zh", "zh-rCN", "en")
     sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("generated/agentnet/jniLibs"))
 
     defaultConfig {

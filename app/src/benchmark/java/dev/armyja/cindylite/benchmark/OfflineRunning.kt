@@ -28,7 +28,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.BoardSnapshot
+import dev.armyja.cindylite.tasks.OrcaTaskRunningOverlay
+import dev.armyja.cindylite.tasks.OrcaWorkerActivityEvent
+import dev.armyja.cindylite.tasks.OrcaWorkerActivityStore
 import dev.armyja.cindylite.tasks.Task
+import dev.armyja.cindylite.tasks.indexOrcaWorkers
 import dev.armyja.cindylite.ui.BoardDates
 import dev.armyja.cindylite.ui.BoardRow
 import dev.armyja.cindylite.ui.Group
@@ -43,6 +47,7 @@ import dev.armyja.cindylite.uiLanguageTag
 import java.time.LocalDate
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 
 /** --ez running true. Reuses production rows, sections and running ring motion with fictional data. */
 @Composable
@@ -53,20 +58,35 @@ internal fun OfflineRunning(checked: ((String) -> Unit)? = null) {
     val scroll = rememberLazyListState()
     val pc = remember { Computer("offline", "示例电脑", "macos", true, true, false) }
     val now = remember { System.currentTimeMillis() }
-    val tasks = remember(stopped) {
+    val tasks = remember(stopped, checked) {
+        // Start a list read before both pushes. The delayed reply has the opposite
+        // status and must not roll the Lead's ring or the ordinary task back.
+        val workers = OrcaWorkerActivityStore()
+        val activity = OrcaTaskRunningOverlay()
+        fun snapshot(active: Boolean) = indexOrcaWorkers(listOf(
+            JSONObject().put("id", "offline-lead").put("orcaRole", "lead"),
+            JSONObject().put("id", "offline-worker").put("orcaRole", "worker")
+                .put("orcaLeadSessionId", "offline-lead").put("isTurnRunning", active)
+        ), pc.id)
+        workers.updateSnapshot(pc.id, snapshot(!stopped), 1, 2)
+        val readRevision = activity.revision(pc.id)
+        workers.applyActivity(pc.id, OrcaWorkerActivityEvent("offline-worker", stopped), 3)
+        workers.applyActivity(pc.id, OrcaWorkerActivityEvent("offline-worker", !stopped), 5)
+        activity.record(pc.id, "offline-running", !stopped, null, now - 20_000)
+        workers.updateSnapshot(pc.id, snapshot(stopped), 4, 6)
         val examples = listOf(
             // Pinned Lead: Lead itself is idle, but its Worker is running; appears in both groups.
             Task(
                 id = "offline-lead", title = "Lead · 置顶且成员运行中", workingDir = null,
                 agent = "codex", model = "离线样本", updatedAt = now - 45_000, running = false,
                 preview = "等待两位成员汇总结果", pinnedAt = now - 10_000,
-                orcaRole = "lead", workerRunning = !stopped
+                orcaRole = "lead"
             ),
             // Ordinary running task.
             Task(
                 id = "offline-running", title = "普通运行中任务", workingDir = null,
                 agent = "claude-code", model = "离线样本", updatedAt = now - 20_000,
-                running = !stopped, preview = "正在检查测试与日志", buddyId = "sample", buddyName = "小安"
+                running = stopped, preview = "正在检查测试与日志", buddyId = "sample", buddyName = "小安"
             ),
             // Static row without activity.
             Task(
@@ -75,7 +95,8 @@ internal fun OfflineRunning(checked: ((String) -> Unit)? = null) {
                 running = false, preview = "上次对话已完成"
             )
         )
-        if (checked == null) examples else examples + List(44) { examples.last().copy(id = "idle-$it") }
+        val live = workers.applyTasks(pc.id, activity.overlay(pc.id, examples, readRevision))
+        if (checked == null) live else live + List(44) { live.last().copy(id = "idle-$it") }
     }
     val board = remember(tasks) { BoardSnapshot(pc, tasks, emptyList()) }
     val entries = remember(board) { boardEntries(listOf(board)) }

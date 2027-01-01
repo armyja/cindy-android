@@ -1,0 +1,12 @@
+<resources>
+    <string name="letter_buddy">来自伙伴「%1$s」</string>
+    <string name="letter_task">来自任务「%1$s」</string>
+    <string name="letter_other_buddy">来自其他伙伴</string>
+    <string name="letter_other_task">来自其他任务</string>
+    <string name="letter_open_task">打开任务</string>
+    <string name="letter_open_buddy">打开伙伴</string>
+    <string name="letter_unavailable">无法定位</string>
+    <string name="letter_info">查看来源标识</string>
+    <string name="letter_buddy_id">伙伴 ID　%1$s</string>
+    <string name="letter_session_id">会话 ID　%1$s</string>
+</resources>

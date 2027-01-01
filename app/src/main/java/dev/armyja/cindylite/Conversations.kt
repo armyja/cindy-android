@@ -3,6 +3,9 @@ package dev.armyja.cindylite
 import androidx.compose.runtime.*
 import dev.armyja.cindylite.im.*
 import dev.armyja.cindylite.tasks.Message
+import dev.armyja.cindylite.tasks.MirrorSessionMessage
+import dev.armyja.cindylite.tasks.SessionOrigin
+import dev.armyja.cindylite.tasks.trustedMirrorSessionMessage
 import dev.armyja.cindylite.tasks.TaskChange
 import dev.armyja.cindylite.tasks.BuddyReadCache
 import dev.armyja.cindylite.tasks.RecentHistory
@@ -490,9 +493,25 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
 
     internal fun line(id: String): ChatLine? = lines[id] ?: thread?.takeIf { it.id == id }
 
+    private fun ChatLine.mirrorSession(): MirrorSessionMessage? {
+        val currentRoom = this@Conversations.roomId ?: return null
+        val current = target ?: return null
+        if (current.actor == null || current.group != null || this.roomId != currentRoom) return null
+        return trustedMirrorSessionMessage(
+            text = text,
+            imported = imported,
+            mine = mine,
+            kind = kind,
+            direct = true
+        )
+    }
+
+    private fun ChatLine.displaySessionOrigin(): SessionOrigin? =
+        sessionOrigin ?: mirrorSession()?.origin
+
     internal fun canQuoteOwn(id: String) = roomVisible && ready && target?.actor != null &&
         !sending && editing == null && api.belongsTo(visitOwner) && roomId != null &&
-        lines[id]?.let { it.mine && it.roomId == roomId } == true
+        lines[id]?.let { it.mine && it.roomId == roomId && it.displaySessionOrigin() == null } == true
 
     internal fun canReact(row: ChatLine): Boolean {
         val group = target?.group ?: return false
@@ -528,12 +547,13 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
             row.roomId == group.id && line(row.id) == row
     }
 
-    internal fun canEdit(row: ChatLine) = canReply(row) && !readOnly && row.mine && row.editable && row.id != thread?.id
+    internal fun canEdit(row: ChatLine) = canReply(row) && !readOnly && row.mine && row.editable &&
+        row.id != thread?.id && row.displaySessionOrigin() == null
 
     internal fun canDelete(row: ChatLine): Boolean {
         val group = target?.group ?: return false
         return activeGroup && ready && !group.archived && editing == null && row.canDelete &&
-            row.roomId == group.id && line(row.id) == row &&
+            row.roomId == group.id && line(row.id) == row && row.displaySessionOrigin() == null &&
             (row.threadRootId == thread?.id || row.id == thread?.id)
     }
 
@@ -1207,9 +1227,27 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         }
     }
 
-    private fun ChatLine.message() = Message(id, if (mine) "user" else "assistant", text, createdAt,
-        author = if (mine) null else author.ifBlank { target?.name ?: tr(R.string.lite_buddy) },
-        imageIds = imageIds, mediaLabels = mediaLabels, pictureSizes = pictureSizes)
+    private fun ChatLine.message(): Message {
+        val mirror = if (sessionOrigin == null) mirrorSession() else null
+        val origin = sessionOrigin ?: mirror?.origin
+        return Message(
+            id,
+            when {
+                origin != null -> "session"
+                mine -> "user"
+                else -> "assistant"
+            },
+            mirror?.text ?: text,
+            createdAt,
+            author = if (origin != null) null
+                else if (mine) null
+                else author.ifBlank { target?.name ?: tr(R.string.lite_buddy) },
+            imageIds = imageIds,
+            mediaLabels = mediaLabels,
+            pictureSizes = pictureSizes,
+            sessionOrigin = origin
+        )
+    }
 
     internal fun previewSize(id: String) = target?.takeIf { api.belongsTo(visitOwner) }?.let {
         val room = key(it)

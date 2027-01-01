@@ -28,7 +28,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -76,6 +78,17 @@ internal fun ModelComposer(
         .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM) }
     val voiceAvailable = remember(ctx) { dictation.resolveActivity(ctx.packageManager) != null }
     val sendable = editable && connected && !sending && (draft.isNotBlank() || files.isNotEmpty())
+    val fieldStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 21.sp,
+        letterSpacing = 0.sp, color = colors.onSurface)
+    val resizeSpec = rememberComposerResizeSpec(
+        lineHeight = fieldStyle.lineHeight,
+        verticalPadding = 16.dp,
+        minimumRowHeight = 40.dp
+    )
+    var resizeReset by remember { mutableIntStateOf(0) }
+    var toolbarHeightPx by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val toolbarHeight = if (toolbarHeightPx > 0) with(density) { toolbarHeightPx.toDp() } else 48.dp
     val border by animateColorAsState(if (focus) colors.primary.copy(alpha = .62f) else colors.outlineVariant,
         if (LocalMotion.current) tween(130) else snap(), label = "Composer")
     Surface(modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
@@ -92,22 +105,30 @@ internal fun ModelComposer(
                         null, Modifier.size(16.dp)) },
                     trailingIcon = { Icon(Icons.Rounded.Close, tr(R.string.chat_remove_attachment), Modifier.size(16.dp)) })
             }
-            Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-                val style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 21.sp,
-                    letterSpacing = 0.sp, color = colors.onSurface)
-                BasicTextField(editor.value, { editor.edit(it, mentions, onDraft) },
-                    Modifier.weight(1f).onFocusChanged { focus = it.isFocused }, enabled = editable,
-                    visualTransformation = editor.transformation(colors.primary),
-                    textStyle = style, maxLines = 5, cursorBrush = SolidColor(colors.primary),
-                    decorationBox = { field ->
-                        Box(Modifier.fillMaxWidth().padding(start = 12.dp, top = 11.dp, end = 8.dp, bottom = 5.dp)) {
-                            if (draft.isEmpty()) Text(placeholder,
-                                style = style, color = colors.onSurfaceVariant)
-                            field()
-                        }
-                    })
+            ResizableComposerInput(
+                spec = resizeSpec,
+                draft = draft,
+                sending = sending,
+                resetTick = resizeReset,
+                fixedChromeHeight = toolbarHeight,
+                modifier = Modifier.fillMaxWidth()
+            ) { field ->
+                Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+                    BasicTextField(editor.value, { editor.edit(it, mentions, onDraft) },
+                        Modifier.weight(1f).then(field.modifier).onFocusChanged { focus = it.isFocused }, enabled = editable,
+                        visualTransformation = editor.transformation(colors.primary),
+                        textStyle = fieldStyle, maxLines = field.maxLines, cursorBrush = SolidColor(colors.primary),
+                        decorationBox = { fieldContent ->
+                            Box(Modifier.fillMaxWidth().padding(start = 12.dp, top = 11.dp, end = 8.dp, bottom = 5.dp)) {
+                                if (draft.isEmpty()) Text(placeholder,
+                                    style = fieldStyle, color = colors.onSurfaceVariant)
+                                fieldContent()
+                            }
+                        })
+                }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().onSizeChanged { toolbarHeightPx = it.height },
+                verticalAlignment = Alignment.CenterVertically) {
                 add()
                 Row(Modifier.weight(1f).wrapContentWidth(Alignment.Start).clip(CircleShape)
                     .clickable(enabled = showModels != null && !sending) { showModels?.invoke() }
@@ -128,7 +149,10 @@ internal fun ModelComposer(
                     enabled = editable && !sending) {
                     Icon(Icons.Rounded.MicNone, tr(R.string.chat_voice_input), Modifier.size(22.dp))
                 }
-                FilledIconButton(submit, enabled = sendable, modifier = Modifier.size(40.dp),
+                FilledIconButton(onClick = {
+                    resizeReset++
+                    submit()
+                }, enabled = sendable, modifier = Modifier.size(40.dp),
                     colors = sendButtonColors()) {
                     if (sending) CircularProgressIndicator(Modifier.size(16.dp).semantics {
                         if (busyLabel != null) contentDescription = busyLabel

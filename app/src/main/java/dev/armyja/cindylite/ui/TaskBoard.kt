@@ -207,6 +207,14 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
     val scope = if (all) "all" else vm.computer?.let { "device/${it.id}" } ?: "none"
     var status by rememberSaveable(scope) { mutableStateOf<Group?>(null) }
     val archived = status == Group.ARCHIVED
+    // The tablet can keep the live board on screen beside a chat. Archived results
+    // are a separate list and should never keep live-board validation running.
+    if (!archived && (vm.page == Page.TASKS || detail)) {
+        DisposableEffect(vm) {
+            vm.setTaskBoardVisible(true)
+            onDispose { vm.setTaskBoardVisible(false) }
+        }
+    }
     val boards = if (archived) vm.archivedBoards else vm.boards
     // Creating a new task still targets a live, authorized computer, even while viewing archives.
     val destinations = if (archived && all) vm.boards else boards

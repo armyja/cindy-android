@@ -107,6 +107,7 @@ class ChatBenchmarkActivity : ComponentActivity() {
                         else if (intent.getBooleanExtra("picker", false)) OfflineModelPicker()
                         else if (intent.getBooleanExtra("composer", false)) OfflineComposer()
                         else if (intent.getBooleanExtra("automation", false)) OfflineAutomation()
+                        else if (intent.getBooleanExtra("letters", false)) OfflineLetters()
                         else if (intent.getBooleanExtra("filters", false)) OfflineFilters()
                         else if (intent.getBooleanExtra("cache", false)) OfflineCache(intent.getBooleanExtra("seed", false))
                         else if (intent.getBooleanExtra("pictures", false)) OfflinePictures()

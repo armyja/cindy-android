@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
@@ -445,30 +446,161 @@ internal fun ReplyPreview(source: String) {
     }
 }
 
+/** Shared paragraph metrics for every Markdown body and its Worker-card preview. */
+internal val MarkdownBodyTextStyle = TextStyle(
+    fontSize = 15.sp,
+    lineHeight = 22.sp,
+    letterSpacing = 0.sp,
+    fontWeight = FontWeight.Normal,
+    fontStyle = FontStyle.Normal
+)
+
+/** Shared vertical gap between Markdown blocks; never applied above the first block. */
+internal val MarkdownBlockSpacing = 5.dp
+
+@Composable
+private fun MarkdownCodeBlock(value: String, lang: String, maxLines: Int = Int.MAX_VALUE) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth()
+        .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp)).padding(10.dp)) {
+        if (lang.isNotBlank()) Text(lang, color = colors.primary, style = MaterialTheme.typography.labelSmall)
+        Text(value, Modifier.horizontalScroll(rememberScrollState()),
+            fontFamily = FontFamily.Monospace,
+            fontSize = 13.sp, lineHeight = 19.sp, color = colors.onSurface,
+            maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 @Composable
 internal fun MarkdownBody(source: String, startsInCode: Boolean, error: Boolean, motion: ProseMotion? = null) {
     val blocks = remember(source, startsInCode) { markdownBlocks(source, startsInCode) }
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MarkdownBlockSpacing)) {
         for (block in blocks) when (block) {
             is Block.Prose -> {
                 val paragraph = styledText(block.value, false)
                 if (motion != null && !error && block === blocks.last()) key(block.offset) {
                     SmoothProse(paragraph, motion)
                 } else InlineLinkTargets(paragraph) {
-                    Text(paragraph, color = if (error) colors.error else colors.onSurface,
-                        fontSize = 15.sp, lineHeight = 22.sp, letterSpacing = 0.sp)
+                    Text(paragraph, style = MarkdownBodyTextStyle.copy(
+                        color = if (error) colors.error else colors.onSurface
+                    ))
                 }
             }
             is Block.Grid -> Box {
                 MarkdownTable(block.columns, block.rows, block.align)
             }
-            is Block.Code -> Column(Modifier.fillMaxWidth()
-                .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp)).padding(10.dp)) {
-                if (block.lang.isNotBlank()) Text(block.lang, color = colors.primary, style = MaterialTheme.typography.labelSmall)
-                Text(block.value, Modifier.horizontalScroll(rememberScrollState()),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp, lineHeight = 19.sp, color = colors.onSurface)
+            is Block.Code -> MarkdownCodeBlock(block.value, block.lang)
+        }
+    }
+}
+
+private sealed interface PreviewPrepared {
+    data class Prose(val text: AnnotatedString) : PreviewPrepared
+    data class Code(val value: String, val lang: String) : PreviewPrepared
+    data class Grid(val columns: List<String>, val rows: List<List<String>>, val align: List<TextAlign>) : PreviewPrepared
+}
+
+private sealed interface PreviewShown {
+    data class Prose(val text: AnnotatedString, val maxLines: Int) : PreviewShown
+    data class Code(val value: String, val lang: String, val maxLines: Int) : PreviewShown
+    data class Grid(val columns: List<String>, val rows: List<List<String>>, val align: List<TextAlign>) : PreviewShown
+}
+
+private data class PreviewPlan(val shown: List<PreviewShown>, val overflow: Boolean)
+
+private fun previewPlan(
+    blocks: List<PreviewPrepared>,
+    measurer: TextMeasurer,
+    constraints: Constraints,
+    maxLines: Int,
+    truncated: Boolean
+): PreviewPlan {
+    var remaining = maxLines.coerceAtLeast(1)
+    var overflow = truncated
+    val shown = ArrayList<PreviewShown>(blocks.size)
+    for (block in blocks) {
+        if (remaining <= 0) {
+            overflow = true
+            break
+        }
+        when (block) {
+            is PreviewPrepared.Prose -> {
+                val layout = measurer.measure(
+                    text = block.text,
+                    style = MarkdownBodyTextStyle,
+                    overflow = TextOverflow.Ellipsis,
+                    maxLines = remaining,
+                    constraints = constraints
+                )
+                val lines = layout.lineCount.coerceAtLeast(1)
+                val allowed = minOf(remaining, lines)
+                shown += PreviewShown.Prose(block.text, allowed)
+                remaining -= allowed
+                if (layout.hasVisualOverflow) {
+                    overflow = true
+                    remaining = 0
+                }
+            }
+            is PreviewPrepared.Code -> {
+                val lines = block.value.lines().size.coerceAtLeast(1)
+                val allowed = minOf(remaining, lines)
+                shown += PreviewShown.Code(block.value, block.lang, allowed)
+                remaining -= allowed
+                if (lines > allowed) overflow = true
+            }
+            is PreviewPrepared.Grid -> {
+                val headerLines = 1
+                val allowedRows = minOf(block.rows.size, (remaining - headerLines).coerceAtLeast(0))
+                shown += PreviewShown.Grid(block.columns, block.rows.take(allowedRows), block.align)
+                remaining -= headerLines + allowedRows
+                if (allowedRows < block.rows.size) overflow = true
+            }
+        }
+    }
+    return PreviewPlan(shown, overflow)
+}
+
+/**
+ * Collapsed Markdown preview using the exact paragraph block model and inline spans as
+ * [MarkdownBody], but parsing only a bounded leading slice and measuring/composing only the
+ * blocks needed for [maxLines]. Links, selection and body tap handling remain in the caller.
+ */
+@Composable
+internal fun MarkdownPreviewBody(
+    source: String,
+    startsInCode: Boolean,
+    maxLines: Int,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    onOverflowChange: (Boolean) -> Unit
+) {
+    val slice = remember(source, startsInCode) { markdownPreviewSlice(source, startsInCode) }
+    val blocks = remember(slice, startsInCode) { markdownBlocks(slice.text, startsInCode) }
+    val measurer = rememberTextMeasurer()
+    val prepared = ArrayList<PreviewPrepared>(blocks.size)
+    for (block in blocks) {
+        when (block) {
+            is Block.Prose -> prepared += PreviewPrepared.Prose(styledText(block.value, false))
+            is Block.Code -> prepared += PreviewPrepared.Code(block.value, block.lang)
+            is Block.Grid -> prepared += PreviewPrepared.Grid(block.columns, block.rows, block.align)
+        }
+    }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val widthPx = constraints.maxWidth
+        val measureConstraints = if (constraints.hasBoundedWidth) Constraints(maxWidth = widthPx) else Constraints()
+        val plan = remember(prepared, measurer, measureConstraints, maxLines, slice.truncated) {
+            previewPlan(prepared, measurer, measureConstraints, maxLines, slice.truncated)
+        }
+        SideEffect { onOverflowChange(plan.overflow) }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MarkdownBlockSpacing)) {
+            for (item in plan.shown) when (item) {
+                is PreviewShown.Prose -> InlineLinkTargets(item.text) {
+                    Text(item.text, style = MarkdownBodyTextStyle.copy(color = color),
+                        maxLines = item.maxLines, overflow = TextOverflow.Ellipsis)
+                }
+                is PreviewShown.Code -> MarkdownCodeBlock(item.value, item.lang, item.maxLines)
+                is PreviewShown.Grid -> MarkdownTable(item.columns, item.rows, item.align)
             }
         }
     }

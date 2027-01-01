@@ -258,4 +258,112 @@ class OrcaLeadRunningTest : LocalizedTest() {
         assertNull(parseOrcaWorkerActivity("plain"))
     }
 
+    @Test fun aRoundTripDuringAReadKeepsTheNewestWorkerEventUntilTheNextFreshRead() {
+        val lead = row("lead", role = "lead", device = "mac")
+        fun snapshot(active: Boolean) = indexOrcaWorkers(rows(lead,
+            row("worker", role = "worker", device = "mac", leadSessionId = "lead", isTurnRunning = active)
+        ), "mac")
+        for (initial in listOf(false, true)) {
+            val store = OrcaWorkerActivityStore()
+            store.updateSnapshot("mac", snapshot(initial), 1, 2)
+            assertTrue(store.applyActivity("mac", OrcaWorkerActivityEvent("worker", !initial), 3))
+            // A read starts at 4, then the worker switches back before the response.
+            assertTrue(store.applyActivity("mac", OrcaWorkerActivityEvent("worker", initial), 5))
+            store.updateSnapshot("mac", snapshot(!initial), 4, 6)
+            assertEquals(initial, store.activeLeadKeys().isNotEmpty())
+            store.updateSnapshot("mac", snapshot(!initial), 7, 8)
+            assertEquals(!initial, store.activeLeadKeys().isNotEmpty())
+        }
+    }
+
+    @Test fun pendingActivityBeforeFirstSnapshotIsBoundedBySnapshotStart() {
+        val lead = JSONObject().put("id", "lead").put("status", "active").put("orcaRole", "lead")
+            .put("deviceLinkDeviceId", "mac")
+        val worker = JSONObject().put("id", "worker").put("status", "active").put("orcaRole", "worker")
+            .put("deviceLinkDeviceId", "mac").put("orcaLeadSessionId", "lead")
+            .put("activeTurnStartedAt", 1)
+        val task = Task("lead", "Lead", null, "codex", "model", 1, false, "", orcaRole = "lead")
+        val store = OrcaWorkerActivityStore()
+        assertFalse(store.hasSnapshot("mac"))
+        assertEquals(
+            OrcaWorkerActivityResult.NEEDS_SNAPSHOT,
+            store.applyActivityResult("mac", OrcaWorkerActivityEvent("worker", false), 15)
+        )
+        // The event arrived after this read began, so it overrides the stale running snapshot.
+        store.updateSnapshot("mac", indexOrcaWorkers(rows(lead, worker), "mac"), 10, 20)
+        assertTrue(store.hasSnapshot("mac"))
+        assertFalse(store.applyTasks("mac", listOf(task)).single().workerRunning)
+
+        // An event older than the read began is not allowed to override the fresh snapshot.
+        store.clearDevice("mac")
+        store.applyActivityResult("mac", OrcaWorkerActivityEvent("worker", false), 5)
+        store.updateSnapshot("mac", indexOrcaWorkers(rows(lead, worker), "mac"), 10, 20)
+        assertTrue(store.applyTasks("mac", listOf(task)).single().workerRunning)
+
+        // An event older than the snapshot read is ignored even if it disagrees with the snapshot.
+        val stoppedWorker = JSONObject(worker.toString()).put("lastTurnEndedAt", 2)
+        store.clearDevice("mac")
+        store.applyActivityResult("mac", OrcaWorkerActivityEvent("worker", true), 15)
+        store.updateSnapshot("mac", indexOrcaWorkers(rows(lead, stoppedWorker), "mac"), 20, 30)
+        assertFalse(store.applyTasks("mac", listOf(task)).single().workerRunning)
+    }
+
+    @Test fun unindexedWorkerActivityWaitsForNextSnapshotAndOtherTasksDoNotNeedOne() {
+        val lead = JSONObject().put("id", "lead").put("status", "active").put("orcaRole", "lead")
+            .put("deviceLinkDeviceId", "mac")
+        val oldWorker = JSONObject().put("id", "w1").put("status", "active").put("orcaRole", "worker")
+            .put("deviceLinkDeviceId", "mac").put("orcaLeadSessionId", "lead")
+            .put("activeTurnStartedAt", 1)
+        val newWorker = JSONObject().put("id", "w2").put("status", "active").put("orcaRole", "worker")
+            .put("deviceLinkDeviceId", "mac").put("orcaLeadSessionId", "lead")
+        val task = Task("lead", "Lead", null, "codex", "model", 1, false, "", orcaRole = "lead")
+        val store = OrcaWorkerActivityStore()
+        store.updateSnapshot("mac", indexOrcaWorkers(rows(lead, oldWorker), "mac"), 0, 10)
+        assertTrue(store.applyTasks("mac", listOf(task)).single().workerRunning)
+        // Another ordinary task's activity is not buffered or treated as a worker event.
+        assertEquals(
+            OrcaWorkerActivityResult.UNCHANGED,
+            store.applyActivityResult("mac", OrcaWorkerActivityEvent("ordinary", false), 15)
+        )
+        // New worker activity before the worker is indexed arrives while this read is running.
+        assertEquals(
+            OrcaWorkerActivityResult.UNCHANGED,
+            store.applyActivityResult("mac", OrcaWorkerActivityEvent("w2", true), 25)
+        )
+        store.updateSnapshot("mac", indexOrcaWorkers(rows(lead, oldWorker, newWorker), "mac"), 20, 30)
+        // One worker stopping still leaves the newly active worker keeping the Lead active.
+        assertEquals(
+            OrcaWorkerActivityResult.UNCHANGED,
+            store.applyActivityResult("mac", OrcaWorkerActivityEvent("w1", false), 28)
+        )
+        assertTrue(store.applyTasks("mac", listOf(task)).single().workerRunning)
+        // The last worker stopping clears the Lead.
+        assertEquals(
+            OrcaWorkerActivityResult.CHANGED,
+            store.applyActivityResult("mac", OrcaWorkerActivityEvent("w2", false), 31)
+        )
+        assertFalse(store.applyTasks("mac", listOf(task)).single().workerRunning)
+    }
+
+    @Test fun pendingSnapshotBucketsStayPerDeviceAndBounded() {
+        val lead = JSONObject().put("id", "lead").put("status", "active").put("orcaRole", "lead")
+            .put("deviceLinkDeviceId", "mac")
+        val worker = JSONObject().put("id", "w").put("status", "active").put("orcaRole", "worker")
+            .put("deviceLinkDeviceId", "mac").put("orcaLeadSessionId", "lead")
+            .put("activeTurnStartedAt", 1)
+        val task = Task("lead", "Lead", null, "codex", "model", 1, false, "", orcaRole = "lead")
+        val store = OrcaWorkerActivityStore()
+        store.applyActivityResult("mac", OrcaWorkerActivityEvent("w", false), 5)
+        store.applyActivityResult("win", OrcaWorkerActivityEvent("w", false), 5)
+        store.updateSnapshot("mac", indexOrcaWorkers(rows(lead, worker), "mac"), 0, 10)
+        assertFalse(store.applyTasks("mac", listOf(task)).single().workerRunning)
+        assertFalse(store.hasSnapshot("win"))
+        // Pending map is bounded; old sessions are evicted without affecting snapshots.
+        for (i in 0 until 600) {
+            store.applyActivityResult("mac", OrcaWorkerActivityEvent("unknown-$i", true), 100L + i)
+        }
+        store.updateSnapshot("mac", indexOrcaWorkers(rows(lead, worker), "mac"), 100, 1000)
+        assertTrue(store.applyTasks("mac", listOf(task)).single().workerRunning)
+    }
+
 }

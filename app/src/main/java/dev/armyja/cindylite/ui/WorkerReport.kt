@@ -63,7 +63,7 @@ internal fun isCollapsibleReportRole(role: String): Boolean = role == "worker" |
 /** Resolve a search-targeted report/Lead message without ever promoting ordinary user text. */
 internal fun workerReportRevealId(row: Message?, searchQuery: String?): String? {
     if (row == null || searchQuery.isNullOrBlank() ||
-        (!isCollapsibleReportRole(row.role) && row.automation == null)) return null
+        (!isCollapsibleReportRole(row.role) && row.automation == null && row.sessionOrigin == null)) return null
     return row.id.takeIf { row.text.contains(searchQuery, ignoreCase = true) }
 }
 
@@ -191,9 +191,7 @@ internal fun WorkerReportPart(
         Instant.ofEpochMilli(part.createdAt).atZone(ZoneId.systemDefault()).format(reportTimeFormat)
     } else null
     fun snapshot() = MessageSelection(part.fullText, rowId = null, clientId = part.client, whole = true)
-    val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
-        fontSize = 15.sp, lineHeight = 21.sp, letterSpacing = 0.sp
-    )
+    val startsInCode = part.reportParts.firstOrNull()?.startsInCode == true
     Surface(
         modifier = Modifier.fillMaxWidth().padding(bottom = if (part.last) 5.dp else 0.dp),
         color = colors.surfaceContainerLow,
@@ -215,19 +213,23 @@ internal fun WorkerReportPart(
                     }
         ) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(if (automation == null) Icons.Rounded.Groups else Icons.Rounded.Schedule,
-                        null, Modifier.size(15.dp), tint = bar)
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        author,
-                        Modifier.weight(1f),
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = bar
-                    )
+                    if (part.sessionOrigin != null) {
+                        SessionLetterHeading(part.sessionOrigin, reportId, bar, Modifier.weight(1f))
+                    } else {
+                        Icon(if (automation == null) Icons.Rounded.Groups else Icons.Rounded.Schedule,
+                            null, Modifier.size(15.dp), tint = bar)
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            author,
+                            Modifier.weight(1f),
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = bar
+                        )
+                    }
                     if (stamp != null) {
                         Spacer(Modifier.width(6.dp))
                         Text(
@@ -274,28 +276,19 @@ internal fun WorkerReportPart(
                 ) {
                     SelectableMessage(controller, ::snapshot, showSelection) {
                         if (expanded) {
-                            val fragments = remember(part.fullText, part.reportParts) {
-                                workerReportFragments(part.fullText, part.reportParts)
-                            }
-                            Column(Modifier.fillMaxWidth()) {
-                                for (fragment in fragments) {
-                                    if (fragment.text.isNotEmpty())
-                                        MarkdownBody(fragment.text, fragment.startsInCode, false)
-                                }
-                            }
+                            // Split fragments are already reconstructed into fullText; render one
+                            // Markdown column so fragment boundaries never add block spacing.
+                            MarkdownBody(part.fullText, startsInCode, false)
                         } else {
-                            Text(
-                                part.fullText,
-                                modifier = Modifier.fillMaxWidth(),
-                                style = bodyStyle,
-                                color = colors.onSurface,
+                            MarkdownPreviewBody(
+                                source = part.fullText,
+                                startsInCode = startsInCode,
                                 maxLines = WORKER_REPORT_PREVIEW_LINES,
-                                overflow = TextOverflow.Ellipsis,
-                                onTextLayout = { layout ->
-                                    overflow = layout.hasVisualOverflow ||
-                                        layout.lineCount > WORKER_REPORT_PREVIEW_LINES
-                                }
-                            )
+                                modifier = Modifier.fillMaxWidth(),
+                                color = colors.onSurface
+                            ) { value ->
+                                if (overflow != value) overflow = value
+                            }
                         }
                     }
                 }

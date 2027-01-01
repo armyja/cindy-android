@@ -879,7 +879,8 @@ internal data class Part(
     val automation: dev.armyja.cindylite.tasks.AutomationOrigin? = null,
     val dispatch: WorkerDispatch? = null, val fold: ReplyFold? = null,
     val pictureSizes: Map<String, dev.armyja.cindylite.tasks.PictureSize> = emptyMap(),
-    val ownTaskInput: Boolean = false
+    val ownTaskInput: Boolean = false,
+    val sessionOrigin: dev.armyja.cindylite.tasks.SessionOrigin? = null
 )
 
 // The timeline is reversed. Prefer the earliest chunk containing the literal
@@ -936,13 +937,15 @@ internal fun historyParts(
             if (fold != null) {
                 if (fold.open) rowParts.forEach { add(it.copy(fold = fold)) }
                 else add(rowParts.first().copy(last = true, fold = fold))
-            } else if ((isCollapsibleReportRole(row.role) || row.automation != null) && rowParts.isNotEmpty()) {
+            } else if ((isCollapsibleReportRole(row.role) || row.automation != null || row.sessionOrigin != null) &&
+                rowParts.isNotEmpty()) {
                 // One logical report owns every split fragment so collapse can never leak later pieces.
                 val first = rowParts.first()
                 val full = first.fullText.ifEmpty { row.text }
                 add(first.copy(
                     role = if (row.automation != null) "automation" else row.role,
                     automation = row.automation,
+                    sessionOrigin = row.sessionOrigin,
                     text = full,
                     fullText = full,
                     first = true,
@@ -1120,10 +1123,11 @@ internal fun MutableList<Part>.splitMessage(
 ) {
     var start = resume?.offset ?: 0
     if (start == 0 && text.isBlank()) {
-        if (message.imageIds.isNotEmpty()) {
+        if (message.imageIds.isNotEmpty() || message.sessionOrigin != null) {
             add(Part(message.id + "/0", message.role, message.createdAt, "", "", true, true, false, 0,
                 author = message.author, cloudImages = message.imageIds, mediaLabels = message.mediaLabels,
-                pictureSizes = message.pictureSizes, ownTaskInput = message.canFork))
+                pictureSizes = message.pictureSizes, ownTaskInput = message.canFork,
+                sessionOrigin = message.sessionOrigin))
         }
         return
     }
@@ -1154,7 +1158,8 @@ internal fun MutableList<Part>.splitMessage(
             fragment, if (!streaming) text else "",
             start == 0, next == text.length, insideCode, start, message.author, message.tool,
             client = message.clientId, cloudImages = message.imageIds, mediaLabels = message.mediaLabels,
-            pictureSizes = message.pictureSizes, ownTaskInput = message.canFork))
+            pictureSizes = message.pictureSizes, ownTaskInput = message.canFork,
+            sessionOrigin = message.sessionOrigin))
         if (next < text.length && fragment.contains(fence)) {
             for (line in fragment.lineSequence()) if (line.isFence()) insideCode = !insideCode
         }
@@ -1162,11 +1167,20 @@ internal fun MutableList<Part>.splitMessage(
     }
 }
 
-private val visibleRoles = setOf("user", "assistant", "system", "error", "worker", "lead")
+private val visibleRoles = setOf("user", "assistant", "system", "error", "worker", "lead", "session")
 private const val fence = "```"
 private fun String.isFence(): Boolean = trimStart().startsWith(fence)
 
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
+
+@Composable
+private fun MessageMedia(part: Part, room: dev.armyja.cindylite.Conversations, user: Boolean) {
+    key(room.target?.key) {
+        CloudMedia(part.cloudImages, part.mediaLabels, room.ready, user, sizeOf = {
+            part.pictureSizes[it] ?: room.previewSize(it)
+        }, load = room::preview)
+    }
+}
 
 @Composable
 internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (MessageSelection, Revision?) -> Unit,
@@ -1184,10 +1198,14 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
     val colors = MaterialTheme.colorScheme
     val user = part.role == "user"
     val error = part.role == "error"
-    if ((isCollapsibleReportRole(part.role) || part.automation != null) && part.reportParts.isNotEmpty()) {
+    if ((isCollapsibleReportRole(part.role) || part.automation != null || part.sessionOrigin != null) &&
+        part.reportParts.isNotEmpty()) {
         val reportId = part.key.substringBeforeLast('/')
-        WorkerReportPart(part, reportOverrides, reportSearchQuery, reportRevealId == reportId,
-            onReportExpanded ?: { _, _ -> }, showSelection, controller, openAutomation)
+        Column {
+            WorkerReportPart(part, reportOverrides, reportSearchQuery, reportRevealId == reportId,
+                onReportExpanded ?: { _, _ -> }, showSelection, controller, openAutomation)
+            if (room != null && part.cloudImages.isNotEmpty()) MessageMedia(part, room, user = false)
+        }
         return
     }
     if (part.role == "system") {
@@ -1203,6 +1221,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
         user -> tr(R.string.chat_me)
         error -> tr(R.string.chat_failed)
         liveCopy != null -> room?.target?.actor?.name ?: tr(R.string.chat_replying)
+        part.sessionOrigin != null -> part.sessionOrigin.letterLabel()
         part.author != null -> part.author
         part.role == "lead" -> tr(R.string.orca_sender_lead)
         part.role == "worker" -> tr(R.string.orca_sender_worker)
@@ -1284,11 +1303,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                         for (file in local) if (file.isImagePreview()) AttachmentPreview(file)
                     }
                 }
-                if (room != null && part.cloudImages.isNotEmpty()) key(room.target?.key) {
-                    CloudMedia(part.cloudImages, part.mediaLabels, room.ready, user, sizeOf = {
-                        part.pictureSizes[it] ?: room.previewSize(it)
-                    }, load = room::preview)
-                }
+                if (room != null && part.cloudImages.isNotEmpty()) MessageMedia(part, room, user)
             }
             if (part.text.isBlank() && part.cloudImages.isNotEmpty()) return@Column
             if (part.card != null) {
@@ -1383,46 +1398,63 @@ private fun Composer(
     val inputStyle = MaterialTheme.typography.bodyLarge.copy(
         fontSize = 15.sp, lineHeight = 22.sp, letterSpacing = 0.sp, color = colors.onSurface
     )
+    val resizeSpec = rememberComposerResizeSpec(
+        lineHeight = inputStyle.lineHeight,
+        verticalPadding = 20.dp,
+        minimumRowHeight = 48.dp
+    )
+    var resizeReset by remember { mutableIntStateOf(0) }
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         color = colors.surfaceContainerHigh,
         shape = RoundedCornerShape(24.dp),
         border = BorderStroke(1.dp, border)
     ) {
-        Row(Modifier.padding(start = if (inGroup && editing == null) 2.dp else 14.dp, end = 1.dp),
-            verticalAlignment = Alignment.Bottom) {
-            if (group != null && editing == null) GroupMediaPicker(group)
-            BasicTextField(
-                value = editor.value,
-                readOnly = sending && inGroup,
-                onValueChange = { editor.change(it, group, onDraft) },
-                visualTransformation = editor.transformation(colors.primary),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus).onFocusChanged { focused = it.isFocused },
-                maxLines = 5,
-                textStyle = inputStyle,
-                cursorBrush = SolidColor(colors.primary),
-                decorationBox = { input ->
-                    Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
-                        if (draft.isEmpty()) {
-                            Text(if (running) tr(R.string.chat_follow_up) else tr(R.string.chat_prompt),
-                                style = inputStyle, color = colors.onSurfaceVariant)
+        ResizableComposerInput(
+            spec = resizeSpec,
+            draft = draft,
+            sending = sending,
+            resetTick = resizeReset,
+            modifier = Modifier.fillMaxWidth()
+        ) { field ->
+            Row(Modifier.fillMaxWidth().padding(start = if (inGroup && editing == null) 2.dp else 14.dp, end = 1.dp),
+                verticalAlignment = Alignment.Bottom) {
+                if (group != null && editing == null) GroupMediaPicker(group)
+                BasicTextField(
+                    value = editor.value,
+                    readOnly = sending && inGroup,
+                    onValueChange = { editor.change(it, group, onDraft) },
+                    visualTransformation = editor.transformation(colors.primary),
+                    modifier = Modifier.weight(1f).then(field.modifier).focusRequester(focus).onFocusChanged { focused = it.isFocused },
+                    maxLines = field.maxLines,
+                    textStyle = inputStyle,
+                    cursorBrush = SolidColor(colors.primary),
+                    decorationBox = { input ->
+                        Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
+                            if (draft.isEmpty()) {
+                                Text(if (running) tr(R.string.chat_follow_up) else tr(R.string.chat_prompt),
+                                    style = inputStyle, color = colors.onSurfaceVariant)
+                            }
+                            input()
                         }
-                        input()
+                    }
+                )
+                if (running) {
+                    IconButton(onClick = onStop, enabled = connected && !sending) {
+                        Icon(Icons.Rounded.Stop, tr(R.string.chat_stop), tint = colors.error)
                     }
                 }
-            )
-            if (running) {
-                IconButton(onClick = onStop, enabled = connected && !sending) {
-                    Icon(Icons.Rounded.Stop, tr(R.string.chat_stop), tint = colors.error)
+                FilledIconButton(onClick = {
+                    resizeReset++
+                    onSend()
+                }, enabled = canSend,
+                    modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale },
+                    colors = sendButtonColors()) {
+                    if (sending && motion) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else if (sending) Icon(Icons.Rounded.MoreHoriz, tr(R.string.chat_sending))
+                    else if (editing != null) Icon(Icons.Rounded.Check, tr(R.string.group_save))
+                    else Icon(Icons.Rounded.ArrowUpward, tr(R.string.chat_send))
                 }
-            }
-            FilledIconButton(onClick = onSend, enabled = canSend,
-                modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale },
-                colors = sendButtonColors()) {
-                if (sending && motion) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                else if (sending) Icon(Icons.Rounded.MoreHoriz, tr(R.string.chat_sending))
-                else if (editing != null) Icon(Icons.Rounded.Check, tr(R.string.group_save))
-                else Icon(Icons.Rounded.ArrowUpward, tr(R.string.chat_send))
             }
         }
     }

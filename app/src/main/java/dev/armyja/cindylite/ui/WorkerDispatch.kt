@@ -113,8 +113,8 @@ internal fun WorkerDispatchPart(
     val showToggle = workerCardCanToggle(overflow, overrides[cardId])
     val toggleLabel = tr(if (expanded) R.string.worker_report_collapse else R.string.worker_report_expand)
     fun snapshot() = MessageSelection(body, rowId = null, clientId = part.client, whole = true)
-    val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
-        fontSize = 15.sp, lineHeight = 21.sp, letterSpacing = 0.sp
+    val bodyStyle = MarkdownBodyTextStyle.copy(
+        color = if (hasBody) colors.onSurface else colors.onSurfaceVariant
     )
     Surface(
         modifier = Modifier.fillMaxWidth().padding(bottom = if (part.last) 5.dp else 0.dp)
@@ -187,18 +187,28 @@ internal fun WorkerDispatchPart(
                 SelectableMessage(controller, ::snapshot, showSelection) {
                     if (expanded) {
                         if (hasBody) MarkdownBody(body, false, false)
-                        else Text(body, style = bodyStyle, color = colors.onSurfaceVariant)
+                        else Text(body, style = bodyStyle)
+                    } else if (hasBody) {
+                        MarkdownPreviewBody(
+                            source = body,
+                            startsInCode = false,
+                            maxLines = WORKER_REPORT_PREVIEW_LINES,
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.onSurface
+                        ) { value ->
+                            if (overflow != value) overflow = value
+                        }
                     } else {
                         Text(
                             body,
                             modifier = Modifier.fillMaxWidth(),
                             style = bodyStyle,
-                            color = if (hasBody) colors.onSurface else colors.onSurfaceVariant,
                             maxLines = WORKER_REPORT_PREVIEW_LINES,
                             overflow = TextOverflow.Ellipsis,
                             onTextLayout = { layout ->
-                                overflow = layout.hasVisualOverflow ||
+                                val value = layout.hasVisualOverflow ||
                                     layout.lineCount > WORKER_REPORT_PREVIEW_LINES
+                                if (overflow != value) overflow = value
                             }
                         )
                     }

@@ -80,7 +80,8 @@ data class Message(
     val deliveredFiles: List<DeliveredFile> = emptyList(),
     val orcaSenderSessionId: String? = null,
     val pictureSizes: Map<String, PictureSize> = emptyMap(),
-    val automation: AutomationOrigin? = null
+    val automation: AutomationOrigin? = null,
+    val sessionOrigin: SessionOrigin? = null
 )
 
 // JSONObject.optString may return the literal string "null" for a JSON null on Android.
@@ -167,6 +168,7 @@ internal fun JSONObject.message(): Message? {
     val images = if (role == "assistant") assistantImages(content) else emptyList()
     val orca = if (role == "user") orcaMessage(meta, extractText(content)) else null
     val automation = if (role == "user" && orca == null) meta?.optJSONObject("origin")?.automationOrigin() else null
+    val sessionOrigin = if (role == "user" && orca == null && automation == null) meta?.sessionOrigin() else null
     val body = (if (orca != null) orca.body else when (role) {
         "user", "assistant" -> extractText(content)
         "tool_use" -> tool?.let { tr(R.string.lite_tool_prefix, it.name.take(80)) }
@@ -180,11 +182,12 @@ internal fun JSONObject.message(): Message? {
     })?.takeIf { it.isNotBlank() } ?: if (images.isNotEmpty()) "" else return null
     val displayRole = when {
         orca != null -> orca.role
+        sessionOrigin != null -> "session"
         role == "user" || role == "assistant" || role == "error" -> role
         else -> "system"
     }
     val client = string("clientId").orEmpty()
-    val own = automation == null && orca == null && role == "user" && client.isNotBlank() && !id.startsWith("pending/") &&
+    val own = automation == null && orca == null && sessionOrigin == null && role == "user" && client.isNotBlank() && !id.startsWith("pending/") &&
         !client.startsWith("question-reply:") && !client.startsWith("remote-exec-bg:") &&
         !client.startsWith("plugin-task:") && !client.startsWith("input-handoff-result:") &&
         !client.startsWith("bot-authorization-resume:") &&
@@ -196,7 +199,7 @@ internal fun JSONObject.message(): Message? {
     return Message(id, displayRole, buddies?.first ?: body, millis("createdAt") ?: 0, client, author = orca?.author, tool = tool,
         taskImages = images, pictureSizes = pictureSizes(content, images),
         canFork = own, canEdit = own && buddies == null && (fields == null || fields.isPlainInput()),
-        orcaSenderSessionId = orca?.senderSessionId, automation = automation)
+        orcaSenderSessionId = orca?.senderSessionId, automation = automation, sessionOrigin = sessionOrigin)
 }
 
 // A user row may also be automation, a forwarded instruction or another member.
