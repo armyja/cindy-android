@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.activity.compose.*
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
@@ -42,10 +43,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            LiteTheme(vm.dark, vm.animate, vm.fontStep) {
-                val darkMode = vm.dark
-                LaunchedEffect(darkMode) {
-                    val style = if (darkMode) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)
+            val dark = resolveDarkTheme(vm.themeMode, isSystemInDarkTheme())
+            LiteTheme(dark, vm.animate, vm.fontStep) {
+                LaunchedEffect(dark) {
+                    val style = if (dark) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)
                     enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
                 }
                 val scope = rememberCoroutineScope()

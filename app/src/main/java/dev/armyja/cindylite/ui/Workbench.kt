@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -48,6 +49,7 @@ import dev.armyja.cindylite.ImageCache
 import dev.armyja.cindylite.Page
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.Tab
+import dev.armyja.cindylite.ThemeMode
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.BuddyModelTarget
 import dev.armyja.cindylite.tasks.CloudPartner
@@ -278,6 +280,42 @@ private fun Settings(vm: LiteModel, back: () -> Unit) {
             Text(tr(R.string.wb_settings), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         }
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+            Label(tr(R.string.wb_appearance))
+            Surface(shape = tile) {
+                Column {
+                    SettingsChoiceRow(
+                        Icons.Rounded.DarkMode,
+                        tr(R.string.wb_theme),
+                        listOf(
+                            SettingsChoice(ThemeMode.SYSTEM, tr(R.string.wb_theme_system)),
+                            SettingsChoice(ThemeMode.LIGHT, tr(R.string.wb_theme_light)),
+                            SettingsChoice(ThemeMode.DARK, tr(R.string.wb_theme_dark))
+                        ),
+                        vm.themeMode,
+                        vm::chooseTheme
+                    )
+                    SettingsDivider()
+                    FontScalePreference(vm.fontStep, vm::setFontSize)
+                    SettingsDivider()
+                    SettingsChoiceRow(
+                        Icons.AutoMirrored.Rounded.ViewList,
+                        tr(R.string.wb_density),
+                        listOf(
+                            SettingsChoice(true, tr(R.string.wb_density_compact)),
+                            SettingsChoice(false, tr(R.string.wb_density_standard))
+                        ),
+                        vm.compact,
+                        vm::density
+                    )
+                    SettingsDivider()
+                    Preference(Icons.Rounded.Animation, tr(R.string.wb_motion), vm.animate, vm::motion)
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        SettingsDivider()
+                        Preference(Icons.Rounded.BlurOn, tr(R.string.wb_glass), vm.frosted, vm::frost)
+                    }
+                }
+            }
+            Surface(Modifier.padding(top = 10.dp), shape = tile) { LanguagePreference() }
             if (BuildConfig.BUILD_TYPE == "release") {
                 Label(tr(R.string.wb_about))
                 Surface(shape = tile) { UpdatePreference(vm.releases) }
@@ -291,6 +329,7 @@ private fun Settings(vm: LiteModel, back: () -> Unit) {
                     }) {
                         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.onSurfaceVariant)
                     }
+                    SettingsDivider()
                     Line(Icons.Rounded.SwapHoriz, tr(R.string.wb_connection_type), "", { picker = true }) {
                         Text(if (vm.encrypted) "AgentNet" else "Device Link",
                             color = c.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
@@ -301,18 +340,6 @@ private fun Settings(vm: LiteModel, back: () -> Unit) {
             NewTaskPermissionPreference(vm)
             NoticeSettings(vm)
             ImageCacheSetting(vm.imageCache)
-            Label(tr(R.string.wb_appearance))
-            Surface(shape = tile) {
-                Column {
-                    FontScalePreference(vm.fontStep, vm::setFontSize)
-                    Preference(Icons.Rounded.DarkMode, tr(R.string.wb_dark_mode), vm.dark, vm::theme)
-                    Preference(Icons.AutoMirrored.Rounded.ViewList, tr(R.string.wb_compact_list), vm.compact, vm::density)
-                    if (Build.VERSION.SDK_INT >= 31) Preference(Icons.Rounded.BlurOn, tr(R.string.wb_glass), vm.frosted, vm::frost)
-                    Preference(Icons.Rounded.Animation, tr(R.string.wb_motion), vm.animate, vm::motion)
-                    HorizontalDivider(Modifier.padding(start = 48.dp), color = c.outlineVariant)
-                    LanguagePreference()
-                }
-            }
         }
     }
     if (picker) LiteModalBottomSheet(onDismissRequest = { picker = false }, containerColor = c.surface) {
@@ -620,5 +647,23 @@ private fun Profile(vm: LiteModel, automations: () -> Unit, plugins: () -> Unit,
 
 @Composable
 private fun Preference(icon: ImageVector, label: String, value: Boolean, change: (Boolean) -> Unit) {
-    Line(icon, label, "", { change(!value) }) { Switch(value, onCheckedChange = null) }
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth()
+            .toggleable(value = value, role = Role.Switch, onValueChange = change)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, Modifier.size(21.dp), tint = colors.onSurfaceVariant)
+        Text(
+            label,
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2
+        )
+        Switch(checked = value, onCheckedChange = null)
+    }
 }

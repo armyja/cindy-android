@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -40,6 +41,7 @@ internal fun FontScalePreference(value: Int, change: (Int) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { pending = current }
+        .semantics(mergeDescendants = true) {}
         .heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Rounded.FormatSize, null, Modifier.size(21.dp), tint = colors.onSurfaceVariant)

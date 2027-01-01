@@ -18,9 +18,14 @@
     <string name="wb_connections">Connections</string>
     <string name="wb_connect">Connect</string>
     <string name="wb_connection_type">Connection type</string>
-    <string name="wb_appearance">Appearance and controls</string>
-    <string name="wb_dark_mode">Dark mode</string>
-    <string name="wb_compact_list">Compact task list</string>
+    <string name="wb_appearance">Appearance</string>
+    <string name="wb_theme">Theme</string>
+    <string name="wb_theme_system">System</string>
+    <string name="wb_theme_light">Light</string>
+    <string name="wb_theme_dark">Dark</string>
+    <string name="wb_density">List density</string>
+    <string name="wb_density_compact">Compact</string>
+    <string name="wb_density_standard">Standard</string>
     <string name="wb_motion">Transitions</string>
     <string name="wb_agentnet_description">Default. Uses device certificates and an end-to-end encrypted relay.</string>
     <string name="wb_device_link_description">Compatibility mode. Uses TLS only.</string>

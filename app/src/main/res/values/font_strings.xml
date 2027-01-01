@@ -1,8 +1,8 @@
 <resources>
-    <string name="font_title">字体大小</string>
+    <string name="font_title">文字大小</string>
     <string name="font_small">小</string>
     <string name="font_smaller">稍小</string>
-    <string name="font_system">跟随系统</string>
+    <string name="font_system">标准</string>
     <string name="font_larger">稍大</string>
     <string name="font_large">大</string>
     <string name="font_sample">今天的任务已完成。</string>

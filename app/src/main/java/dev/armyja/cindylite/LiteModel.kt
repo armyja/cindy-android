@@ -52,7 +52,13 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     var encrypted by mutableStateOf(prefs.getBoolean("agentnet", true))
         private set
     var tab by mutableStateOf(Tab.TASKS)
-    var dark by mutableStateOf(prefs.getBoolean("dark", true))
+    private val legacyDark: Boolean? = runCatching {
+        if (prefs.contains("dark")) prefs.getBoolean("dark", false) else null
+    }.getOrNull()
+    var themeMode by mutableStateOf(parseThemeMode(
+        runCatching { prefs.getString("themeMode", null) }.getOrNull(),
+        legacyDark
+    ))
         private set
     var compact by mutableStateOf(prefs.getBoolean("compact", true))
         private set
@@ -68,7 +74,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     var animate by mutableStateOf(prefs.getBoolean("animate", true))
         private set
 
-    fun theme(value: Boolean) { dark = value; prefs.edit().putBoolean("dark", value).apply() }
+    fun chooseTheme(value: ThemeMode) {
+        themeMode = value
+        prefs.edit().putString("themeMode", value.name).apply()
+    }
     fun density(value: Boolean) { compact = value; prefs.edit().putBoolean("compact", value).apply() }
     fun frost(value: Boolean) { frosted = value; prefs.edit().putBoolean("frostedDock", value).apply() }
     fun motion(value: Boolean) { animate = value; prefs.edit().putBoolean("animate", value).apply() }

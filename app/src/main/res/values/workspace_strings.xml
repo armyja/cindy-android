@@ -18,9 +18,14 @@
     <string name="wb_connections">连接</string>
     <string name="wb_connect">连接</string>
     <string name="wb_connection_type">连接方式</string>
-    <string name="wb_appearance">外观与交互</string>
-    <string name="wb_dark_mode">深色外观</string>
-    <string name="wb_compact_list">紧凑任务列表</string>
+    <string name="wb_appearance">外观</string>
+    <string name="wb_theme">主题</string>
+    <string name="wb_theme_system">跟随系统</string>
+    <string name="wb_theme_light">浅色</string>
+    <string name="wb_theme_dark">深色</string>
+    <string name="wb_density">列表密度</string>
+    <string name="wb_density_compact">紧凑</string>
+    <string name="wb_density_standard">标准</string>
     <string name="wb_motion">切换动效</string>
     <string name="wb_agentnet_description">默认方式，使用设备证书和端到端加密中继</string>
     <string name="wb_device_link_description">兼容连接，仅使用 TLS 加密</string>

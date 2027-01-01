@@ -1,8 +1,8 @@
 <resources>
-    <string name="font_title">Font size</string>
+    <string name="font_title">Text size</string>
     <string name="font_small">Smallest</string>
     <string name="font_smaller">Smaller</string>
-    <string name="font_system">System</string>
+    <string name="font_system">Standard</string>
     <string name="font_larger">Larger</string>
     <string name="font_large">Largest</string>
     <string name="font_sample">Today’s tasks are complete.</string>

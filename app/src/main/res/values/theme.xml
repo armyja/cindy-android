@@ -1,10 +1,10 @@
 <resources>
     <string name="app_name" translatable="false">Cindy Lite</string>
     <color name="portrait_backdrop">#4123B5</color>
-    <color name="ink">#0C0D10</color>
+    <color name="launch_background">#F7F8FA</color>
     <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">#017D62</item>
-        <item name="android:windowBackground">@color/ink</item>
+        <item name="android:windowBackground">@color/launch_background</item>
     </style>
 </resources>
