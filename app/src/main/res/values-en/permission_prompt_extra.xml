@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="permission_session_allow">Allow for this session</string>
+    <string name="permission_session_review_title">Confirm session permission scope</string>
+    <string name="permission_session_scope_title">Session permissions</string>
+    <string name="permission_session_confirm_hint">Review the scope above. It applies only to this task session and is not saved as a lasting rule.</string>
+    <string name="permission_session_confirm">Confirm session allowance</string>
+    <string name="permission_review_link">View approval details link</string>
+    <string name="permission_review_link_invalid">The link in this request is invalid and cannot be opened.</string>
+    <string name="permission_review_link_failed">Could not open this link. Try again later.</string>
+    <string name="permission_link_confirm_title">Open external link?</string>
+    <string name="permission_link_confirm_body">Opening the link in your browser won’t approve this request.</string>
+    <string name="permission_link_open">Open link</string>
+    <string name="permission_link_cancel">Cancel</string>
+    <string name="permission_install_summary">Install summary</string>
+    <string name="permission_install_details">View source and version details</string>
+    <string name="permission_install_collapse">Hide install details</string>
+    <string name="permission_avatar_title">Group avatar preview</string>
+    <string name="permission_avatar_loading">Validating and loading avatar preview…</string>
+    <string name="permission_avatar_loading_short">Loading avatar</string>
+    <string name="permission_avatar_failed">A valid avatar preview could not be shown, so this request cannot be allowed. You can still deny it.</string>
+    <string name="permission_avatar_failed_short">Preview unavailable</string>
+    <string name="permission_avatar_required_hint">The avatar must load as a valid preview before this request can be allowed.</string>
+</resources>

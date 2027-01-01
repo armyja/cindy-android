@@ -365,24 +365,11 @@ fun ChatScreen(
             )
         } else {
             if (taskController != null) {
-                if (!covered) taskController.questions?.let { state ->
-                    val approval = state.permission?.takeIf { it.sessionId == task.id }
-                    val plan = state.plan?.takeIf { it.sessionId == task.id }
-                    val question = state.pending?.takeIf { it.sessionId == task.id }
-                    val setup = state.setup?.takeIf { it.sessionId == task.id }
-                    if (approval != null) PermissionPrompt(approval, deviceName, connected && !sending,
-                        state.submitting, taskController::decidePermission, state.permissionError)
-                    // A modal authorization temporarily covers the form. Its in-memory draft stays mounted.
-                    if (plan != null) PlanReviewPrompt(plan, deviceName, connected && !sending,
-                        state.submitting, taskController::reviewPlan, state.planError, visible = approval == null)
-                    if (question != null) QuestionPrompt(question, connected && !sending, state.submitting,
-                        taskController::answerQuestion, state::begin, state.error, visible = approval == null && plan == null)
-                    if (approval == null && plan == null && question == null) {
-                        if (setup != null) SetupInfoCard(setup, deviceName,
-                            connected && !sending && !task.archived && controller != null,
-                            state.submitting, taskController::actOnSetup, state.setupError)
-                        else if (state.desktopOnly) PermissionDesktopHint(deviceName, state.desktopTitle)
-                    }
+                taskController.questions?.let { state ->
+                    SessionInteractions(
+                        state, task.id, deviceName, connected && !sending && !task.archived,
+                        allowSetup = controller != null, visible = !covered
+                    ) { action -> taskController.submitInteraction(state, action) }
                 }
                 QueuePanel(task.id, entries, !connected || sending, taskController::steer,
                     taskController::cancelQueued, queue?.running ?: task.running, queue?.paused == true,

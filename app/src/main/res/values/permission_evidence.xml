@@ -1,0 +1,18 @@
+<resources>
+    <string name="permission_group_avatar_action">更换群头像</string>
+    <string name="permission_link_action">审核外部链接</string>
+    <string name="permission_install_action">安装或更新插件</string>
+    <string name="permission_evidence_session_unavailable">此请求不提供本会话允许，请在电脑上核对。</string>
+    <string name="permission_evidence_scope_session_approval">本任务会话内允许 %1$s</string>
+    <string name="permission_evidence_scope_edit_folder">修改「%1$s」中的文件</string>
+    <string name="permission_evidence_scope_access_folder">访问「%1$s」中的文件（修改按当前权限）</string>
+    <string name="permission_evidence_origin_market">官方插件市场</string>
+    <string name="permission_evidence_origin_custom_market">自定义市场</string>
+    <string name="permission_evidence_origin_local_file">本地文件</string>
+    <string name="permission_evidence_origin_forge">Forge 本地开发</string>
+    <string name="permission_evidence_install_summary_install">安装插件 %1$s %2$s · 来源：%3$s</string>
+    <string name="permission_evidence_install_summary_update">更新插件 %1$s %2$s · 来源：%3$s</string>
+    <string name="permission_evidence_install_summary_repository">仓库 %1$s</string>
+    <string name="permission_evidence_install_summary_local">本地来源</string>
+    <string name="permission_evidence_install_summary_source_changed">来源已变更</string>
+</resources>

@@ -7,6 +7,39 @@ from xml.etree import ElementTree
 ROOT = Path(__file__).resolve().parents[1]
 REVIEW = ROOT / "scripts/lint-reviewed.txt"
 REVIEWABLE = {"ChromeOsAbiSupport", "DiscouragedApi", "UnusedAttribute", "UseKtx", "VectorPath"}
+DETECTOR = "dev.armyja.lint.LiteDetectorTest"
+REQUIRED_DETECTOR_TESTS = {
+    "testBoundedWorkRejectsCallsButNotStringsOrNamesakes",
+    "testWebViewSettingsCheckTheArgumentAndReceiver",
+    "testDecisionsRequireAScopedHandlerEvenWithAConstantChannel",
+    "testConfirmationWritesStayInTheReviewedMethodIncludingConcreteLinks",
+    "testScopeAndBlockingAreResolvedAgainstCoroutines",
+}
+
+
+def verify_detector_tests(directory):
+    """Keep each critical check covered when unrelated tests are added."""
+    report = directory / f"TEST-{DETECTOR}.xml"
+    try:
+        root = ElementTree.parse(report).getroot()
+    except (OSError, ElementTree.ParseError) as error:
+        raise ValueError(f"Cannot read detector test report: {report}") from error
+    cases = root.findall("testcase")
+    if (root.tag != "testsuite" or root.get("name") != DETECTOR or
+            root.get("tests") != str(len(cases)) or
+            any(root.get(k) != "0" for k in ("skipped", "failures", "errors"))):
+        raise ValueError("Invalid or incomplete Lint detector test suite")
+    names = set()
+    for case in cases:
+        name = case.get("name")
+        if (case.get("classname") != DETECTOR or not name or name in names or
+                any(case.find(k) is not None for k in ("skipped", "failure", "error"))):
+            raise ValueError(f"Invalid Lint detector test: {name}")
+        names.add(name)
+    missing = REQUIRED_DETECTOR_TESTS - names
+    if missing:
+        raise ValueError("Missing Lint detector tests: " + ", ".join(sorted(missing)))
+    return len(names)
 
 
 def warning_key(issue):

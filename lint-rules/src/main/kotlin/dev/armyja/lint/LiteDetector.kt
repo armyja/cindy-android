@@ -13,7 +13,7 @@ import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiMethod
 import org.jetbrains.uast.UCallExpression
-import org.jetbrains.uast.UClass
+import org.jetbrains.uast.UMethod
 import org.jetbrains.uast.UReferenceExpression
 
 /** Check resolved API owners, not names in strings, comments or unrelated classes. */
@@ -36,8 +36,15 @@ class LiteDetector : Detector(), SourceCodeScanner {
             Category.SECURITY, 10, Severity.ERROR, implementation
         )
         private const val TASKS = "dev.armyja.cindylite.tasks."
-        private val approvalHandlers = setOf("TaskQuestions", "TaskPermissions", "PlanReviews", "SetupInteractions")
-            .mapTo(mutableSetOf()) { TASKS + it }
+        // Grant access to the reviewed write methods only. A second helper in
+        // the same class must not silently gain permission to resolve a card.
+        private val approvalHandlers = mapOf(
+            TASKS + "TaskQuestions" to "resolve",
+            TASKS + "TaskPermissions" to "decide",
+            TASKS + "PlanReviews" to "decide",
+            TASKS + "SetupInteractions" to "decide",
+            TASKS + "ConfirmationInteractions" to "decide"
+        )
     }
 
     override fun getApplicableReferenceNames() = listOf("GlobalScope")
@@ -80,11 +87,13 @@ class LiteDetector : Detector(), SourceCodeScanner {
         }
         if (unsafe) report(WEBVIEW, "Do not weaken WebView isolation via ${method.name}")
 
-        if (method.name == "invoke" && owner == TASKS + "TaskRpc" &&
-            firstArgument() == "maker:resolve-interaction" &&
-            generateSequence(node.uastParent) { it.uastParent }
-                .filterIsInstance<UClass>().none { it.qualifiedName in approvalHandlers }
-        ) {
+        if (method.name != "invoke") return
+        val receiver = method.containingClass ?: return
+        if (owner != TASKS + "TaskRpc" &&
+            !context.evaluator.implementsInterface(receiver, TASKS + "TaskRpc", false)) return
+        if (firstArgument() != "maker:resolve-interaction") return
+        val caller = generateSequence(node.uastParent) { it.uastParent }.filterIsInstance<UMethod>().firstOrNull()
+        if (caller == null || approvalHandlers[caller.containingClass?.qualifiedName] != caller.name) {
             report(APPROVAL, "Resolve through the scoped interaction handler")
         }
     }

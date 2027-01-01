@@ -43,13 +43,35 @@ class LiteDetectorTest : LintDetectorTest() {
             }
             const val CHANNEL = "maker:" + "resolve-interaction"
             class TaskPermissions {
-                suspend fun safe(rpc: TaskRpc) = rpc.invoke(CHANNEL, "verified")
+                suspend fun decide(rpc: TaskRpc) = rpc.invoke(CHANNEL, "verified")
             }
             suspend fun show(rpc: TaskRpc) {
                 rpc.invoke("maker:get-pending-interactions", "read")
                 rpc.invoke(CHANNEL, "unverified")
             }
         """)).testModes(TestMode.DEFAULT).run().expectErrorCount(1)
+    }
+
+    fun testConfirmationWritesStayInTheReviewedMethodIncludingConcreteLinks() {
+        lint().files(kotlin("""
+            package dev.armyja.cindylite.tasks
+            fun interface TaskRpc {
+                suspend fun invoke(channel: String, args: Any): Any?
+            }
+            class Link : TaskRpc {
+                override suspend fun invoke(channel: String, args: Any): Any? = null
+            }
+            class Unrelated { fun invoke(channel: String, args: Any) {} }
+            const val RESOLVE = "maker:resolve-interaction"
+            class ConfirmationInteractions {
+                suspend fun decide(rpc: TaskRpc) = rpc.invoke(RESOLVE, "verified")
+                suspend fun snapshot(rpc: TaskRpc) = rpc.invoke(RESOLVE, "unsafe")
+            }
+            suspend fun bypass(link: Link) {
+                link.invoke(RESOLVE, "unsafe")
+                Unrelated().invoke(RESOLVE, "not an RPC")
+            }
+        """)).testModes(TestMode.DEFAULT).run().expectErrorCount(2)
     }
 
     fun testScopeAndBlockingAreResolvedAgainstCoroutines() {

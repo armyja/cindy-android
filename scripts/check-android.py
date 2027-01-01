@@ -8,7 +8,7 @@ import sys
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
-from android_lint import verify_lint
+from android_lint import verify_detector_tests, verify_lint
 
 os.chdir(Path(__file__).resolve().parents[1])
 build = Path("app/build")
@@ -24,6 +24,10 @@ def require(ok, reason):
 required = {
     "dev.armyja.cindylite.ForegroundSyncTest",
     "dev.armyja.cindylite.QuestionStateTest",
+    "dev.armyja.cindylite.WorkerInteractionsTest",
+    "dev.armyja.cindylite.tasks.ConfirmationInteractionsTest",
+    "dev.armyja.cindylite.tasks.TaskPermissionsEvidenceTest",
+    "dev.armyja.cindylite.ui.PermissionPromptTest",
     "dev.armyja.cindylite.tasks.TaskPermissionsTest",
     "dev.armyja.cindylite.tasks.TaskQuestionsTest",
     "dev.armyja.cindylite.tasks.PlanReviewTest",
@@ -214,14 +218,10 @@ if options.self_test:
 if options.only in (None, "lint"):
     try:
         reviewed = verify_lint(build / "reports/lint-results-release.xml")
+        detectors = verify_detector_tests(Path("lint-rules/build/test-results/test"))
     except ValueError as error:
         sys.exit(str(error))
-    detector = "dev.armyja.lint.LiteDetectorTest"
-    suite = ElementTree.parse(f"lint-rules/build/test-results/test/TEST-{detector}.xml").getroot()
-    require(suite.get("name") == detector and int(suite.get("tests", "0")) >= 4 and
-            all(suite.get(k) == "0" for k in ("skipped", "failures", "errors")),
-            "Lint detector tests are missing, skipped or failed")
-    print(f"Lint passed with {reviewed} reviewed warnings and {suite.get('tests')} detector tests")
+    print(f"Lint passed with {reviewed} reviewed warnings and {detectors} detector tests")
 if options.only in (None, "tests"):
     total, suites = verify_test_suites(build / "test-results/testDebugUnitTest", test_source_root, required)
     print(f"{total} tests, {len(suites)} suites passed")

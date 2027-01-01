@@ -122,6 +122,7 @@ class ChatBenchmarkActivity : ComponentActivity() {
                         else if (intent.getBooleanExtra("files", false)) OfflineFiles()
                         else if (intent.getBooleanExtra("cards", false)) OfflineCards()
                         else if (intent.getBooleanExtra("plan", false)) OfflineApproval(plan = true)
+                        else if (intent.getBooleanExtra("interactions", false)) OfflineInteractions()
                         else if (intent.getBooleanExtra("approval", false)) OfflineApproval()
                         else if (intent.getBooleanExtra("setup", false)) OfflineSetup()
                         else if (intent.getBooleanExtra("folder", false)) OfflineFolder()

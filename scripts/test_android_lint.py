@@ -3,7 +3,48 @@ from tempfile import TemporaryDirectory
 import unittest
 from xml.etree import ElementTree as Xml
 
-from android_lint import ROOT, verify_lint, warning_key
+from android_lint import (DETECTOR, REQUIRED_DETECTOR_TESTS, ROOT, verify_detector_tests,
+                          verify_lint, warning_key)
+
+
+class DetectorCoverageTest(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.suite = Xml.Element("testsuite", name=DETECTOR, skipped="0", failures="0", errors="0")
+        for name in sorted(REQUIRED_DETECTOR_TESTS):
+            Xml.SubElement(self.suite, "testcase", classname=DETECTOR, name=name)
+
+    def verify(self):
+        self.suite.set("tests", str(len(self.suite)))
+        Xml.ElementTree(self.suite).write(self.root / f"TEST-{DETECTOR}.xml")
+        return verify_detector_tests(self.root)
+
+    def test_can_add_tests(self):
+        Xml.SubElement(self.suite, "testcase", classname=DETECTOR, name="testExtra")
+        self.assertEqual(len(REQUIRED_DETECTOR_TESTS) + 1, self.verify())
+
+    def test_same_count_cannot_mask_a_lost_check(self):
+        self.suite[0].set("name", "testUnrelated")
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            self.verify()
+
+    def test_duplicate_or_wrong_class_is_invalid(self):
+        extra = Xml.SubElement(self.suite, "testcase", classname=DETECTOR, name=self.suite[0].get("name"))
+        with self.assertRaisesRegex(ValueError, "Invalid"):
+            self.verify()
+        extra.set("name", "testExtra")
+        extra.set("classname", "OtherTest")
+        with self.assertRaisesRegex(ValueError, "Invalid"):
+            self.verify()
+
+    def test_suite_totals_cannot_hide_a_skipped_or_failing_case(self):
+        for reason in ("skipped", "failure", "error"):
+            item = Xml.SubElement(self.suite[0], reason)
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, "Invalid"):
+                self.verify()
+            self.suite[0].remove(item)
 
 
 class LintReviewTest(unittest.TestCase):

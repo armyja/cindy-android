@@ -49,6 +49,7 @@ import dev.armyja.cindylite.tasks.TeamApi
 import dev.armyja.cindylite.tasks.WorkerMember
 import dev.armyja.cindylite.tasks.WorkerPreview
 import dev.armyja.cindylite.tasks.WorkerTarget
+import dev.armyja.cindylite.tasks.executionSessionId
 import dev.armyja.cindylite.tasks.resolveOrcaSenders
 import dev.armyja.cindylite.tasks.visibleWorkerHistory
 import dev.armyja.cindylite.tr
@@ -386,6 +387,21 @@ internal fun WorkerPreviewScreen(
                             Text(tr(R.string.worker_retry))
                         }
                     }
+                }
+            }
+            if (controller != null && issue == null && preview.connected && !preview.suspended) {
+                val state = controller.workerQuestions
+                val session = preview.target.executionSessionId()
+                val host = when (val target = preview.target) {
+                    is WorkerTarget.Local -> controller.computer
+                    is WorkerTarget.Remote -> controller.computers.singleOrNull { it.id == target.deviceId && it.online }
+                    is WorkerTarget.Unavailable -> null
+                }
+                if (state != null && session != null && host != null && host.enabled) {
+                    SessionInteractions(
+                        state, session, host.name, controller.connected && !controller.sending,
+                        allowSetup = true
+                    ) { action -> controller.submitInteraction(state, action) }
                 }
             }
             WorkerStrip(

@@ -1,6 +1,8 @@
 package dev.armyja.cindylite.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -29,9 +32,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tasks.PermissionChoice
 import dev.armyja.cindylite.tasks.PermissionSummary
 import dev.armyja.cindylite.tasks.TaskPermission
+import dev.armyja.cindylite.tasks.isKnownSpecialPermission
 import dev.armyja.cindylite.tasks.reviewSummary
+import dev.armyja.cindylite.tasks.validatedPermissionReviewUrl as permissionReviewUrl
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.uiLanguageTag
 import kotlinx.coroutines.delay
@@ -43,7 +49,7 @@ internal fun PermissionPrompt(
     computerName: String,
     enabled: Boolean,
     submitting: Boolean,
-    onDecision: (TaskPermission, Boolean) -> Unit,
+    onDecision: (TaskPermission, PermissionChoice) -> Unit,
     error: String? = null,
 ) {
     if (computerName.isBlank()) {
@@ -52,8 +58,21 @@ internal fun PermissionPrompt(
     }
     key(request, computerName) {
         val summary = remember(uiLanguageTag()) { request.reviewSummary() }
+        val avatar = rememberPermissionAvatarPreview(request)
+        val avatarRequired = permissionAvatarRequired(request)
+        val avatarReady = !avatarRequired || avatar is PermissionAvatarPreview.Ready
+        val reviewUrl = remember(request.reviewUrl) { permissionReviewUrl(request.reviewUrl) }
+        val malformedReviewUrl = !request.reviewUrl.isNullOrBlank() && reviewUrl == null
+        val sessionScopes = remember(request.sessionScope, request.highRisk, request.risk) {
+            permissionSessionScope(request)
+        }
+        val installSummary = remember(request.toolName, request.installSummary) { permissionInstallSummary(request) }
+        val browser = LocalUriHandler.current
         var expanded by remember { mutableStateOf(true) }
-        var confirming by remember { mutableStateOf(false) }
+        var confirmChoice by remember { mutableStateOf<PermissionChoice?>(null) }
+        var linkConfirm by remember { mutableStateOf<String?>(null) }
+        var linkFailed by remember { mutableStateOf(false) }
+        var installExpanded by remember { mutableStateOf(false) }
         var resumed by remember { mutableStateOf(false) }
         var pressed by remember(enabled, submitting, error) { mutableStateOf(false) }
         val deadline = request.expiresAt
@@ -64,42 +83,61 @@ internal fun PermissionPrompt(
             if (timedOut()) expired = true
             onPauseOrDispose {
                 resumed = false
-                confirming = false
+                confirmChoice = null
+                linkConfirm = null
+                linkFailed = false
             }
         }
         if (!expired) ExpiryEffect(deadline) { expired = true }
         val busy = submitting || pressed
         val ready = resumed && enabled && !busy && !expired
         val risky = request.highRisk || !request.risk.isNullOrBlank()
-        val stageTwo = confirming && ready
-        var armed by remember(stageTwo) { mutableStateOf(false) }
-        LaunchedEffect(stageTwo) {
-            if (stageTwo) {
+        val stage = if (ready) confirmChoice else null
+        val stageActive = stage != null
+        var armed by remember(stage) { mutableStateOf(false) }
+        LaunchedEffect(stage) {
+            if (stage != null) {
                 delay(android.view.ViewConfiguration.getDoubleTapTimeout().toLong())
                 armed = true
             }
         }
-        LaunchedEffect(ready) { if (!ready) confirming = false }
+        LaunchedEffect(ready, reviewUrl) {
+            if (!ready) {
+                confirmChoice = null
+                linkConfirm = null
+            }
+            if (reviewUrl == null) linkConfirm = null
+        }
+        LaunchedEffect(sessionScopes) {
+            if (sessionScopes == null && confirmChoice == PermissionChoice.SESSION) confirmChoice = null
+        }
+        LaunchedEffect(expired) {
+            if (expired) {
+                confirmChoice = null
+                linkConfirm = null
+            }
+        }
         val colors = MaterialTheme.colorScheme
         val accent = if (risky) colors.error else colors.primary
         val icon = if (risky) Icons.Rounded.WarningAmber else Icons.Rounded.Shield
         val title = tr(when {
             expired -> R.string.permission_expired
             busy -> R.string.permission_submitting
-            stageTwo -> R.string.permission_confirm
+            stage == PermissionChoice.SESSION -> R.string.permission_session_review_title
+            stage == PermissionChoice.ONCE -> R.string.permission_confirm
             risky -> R.string.permission_high_risk
             else -> R.string.permission_title
         })
         fun collapse() {
-            confirming = false
+            confirmChoice = null
             expanded = false
         }
-        fun submit(allow: Boolean) {
-            if (!ready || !resumed || pressed || timedOut()) return
-            if (allow && risky && (!stageTwo || !confirming || !armed)) return
+        fun submit(choice: PermissionChoice) {
+            if (!resumed || pressed || timedOut()) return
+            if (!permissionChoiceReady(request, choice, ready, avatarReady, stage, armed)) return
             pressed = true
-            confirming = false
-            onDecision(request, allow)
+            confirmChoice = null
+            onDecision(request, choice)
         }
 
         Surface(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
@@ -112,11 +150,17 @@ internal fun PermissionPrompt(
                 Text(title, style = MaterialTheme.typography.labelLarge, color = accent)
                 Text(summary.action, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (avatarRequired && !avatarReady) {
+                    Text(tr(if (avatar is PermissionAvatarPreview.Failed) R.string.permission_avatar_failed_short
+                        else R.string.permission_avatar_loading_short),
+                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp))
             }
         }
         if (expanded) LiteDialog(
-            onDismissRequest = { if (stageTwo) confirming = false else collapse() },
+            onDismissRequest = { if (stageActive) confirmChoice = null else collapse() },
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
             Surface(Modifier.safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp)
@@ -132,10 +176,12 @@ internal fun PermissionPrompt(
                         }
                     }
                     // A second review begins at the top. No action is placed over unreviewed input.
-                    key(stageTwo) {
+                    key(stage) {
                         val chunks = remember(request.input) {
                             request.input.split('\n').chunked(48).map { it.joinToString("\n") }
                         }
+                        val showRawArguments = !avatarRequired &&
+                            (installSummary == null || installExpanded)
                         LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(),
                             contentPadding = PaddingValues(bottom = 8.dp)) {
                             item {
@@ -143,60 +189,155 @@ internal fun PermissionPrompt(
                                 request.description?.takeIf(String::isNotBlank)?.let {
                                     Evidence(R.string.permission_reason, it)
                                 }
+                                if (reviewUrl != null) {
+                                    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(
+                                            onClick = {
+                                                if (!timedOut() &&
+                                                    permissionReviewLinkOpenAllowed(request, reviewUrl, ready, expired)) {
+                                                    linkFailed = false
+                                                    linkConfirm = reviewUrl
+                                                }
+                                            },
+                                            enabled = permissionReviewLinkOpenAllowed(request, reviewUrl, ready, expired),
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                            contentPadding = PaddingValues(horizontal = 4.dp)
+                                        ) { Text(tr(R.string.permission_review_link)) }
+                                        Box(Modifier.weight(1f)) {
+                                            SelectionContainer {
+                                                Text(reviewUrl, Modifier.fillMaxWidth(), maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                    }
+                                }
+                                if (malformedReviewUrl) {
+                                    Text(tr(R.string.permission_review_link_invalid),
+                                        style = MaterialTheme.typography.bodySmall, color = colors.error)
+                                }
+                                if (linkFailed) {
+                                    Text(tr(R.string.permission_review_link_failed),
+                                        style = MaterialTheme.typography.bodySmall, color = colors.error)
+                                }
+                                if (installSummary != null) {
+                                    Evidence(R.string.permission_install_summary, installSummary)
+                                    TextButton(
+                                        onClick = { installExpanded = !installExpanded },
+                                        enabled = !busy && !expired,
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text(tr(if (installExpanded) R.string.permission_install_collapse
+                                            else R.string.permission_install_details))
+                                    }
+                                }
+                                if (avatarRequired) {
+                                    PermissionAvatarEvidence(avatar, request.description,
+                                        Modifier.padding(bottom = 8.dp))
+                                }
+                                sessionScopes?.let {
+                                    PermissionSessionScopeEvidence(it)
+                                }
                                 if (risky) Evidence(R.string.permission_risk,
                                     request.risk?.takeIf(String::isNotBlank) ?: tr(R.string.permission_risk_fallback),
                                     warning = true)
-                                Text(tr(R.string.permission_arguments), Modifier.padding(bottom = 5.dp),
-                                    style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                                if (showRawArguments) {
+                                    Text(tr(R.string.permission_arguments), Modifier.padding(bottom = 5.dp),
+                                        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                                }
                             }
-                            items(chunks) { part ->
-                                Surface(color = colors.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-                                    SelectionContainer {
-                                        Text(part, Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily = FontFamily.Monospace, textDirection = TextDirection.Ltr))
+                            if (showRawArguments) {
+                                items(chunks) { part ->
+                                    Surface(color = colors.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+                                        SelectionContainer {
+                                            Text(part, Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontFamily = FontFamily.Monospace, textDirection = TextDirection.Ltr))
+                                        }
                                     }
                                 }
                             }
                             item {
+                                val avatarFailed = avatarRequired && avatar is PermissionAvatarPreview.Failed
                                 val message = when {
                                     expired -> tr(R.string.permission_expired_hint)
                                     busy -> tr(R.string.permission_submitting)
                                     !enabled -> tr(R.string.permission_unavailable)
                                     !error.isNullOrBlank() -> error
-                                    stageTwo -> tr(R.string.permission_confirm_hint)
+                                    avatarRequired && avatar is PermissionAvatarPreview.Loading ->
+                                        tr(R.string.permission_avatar_loading)
+                                    avatarRequired && !avatarReady -> tr(R.string.permission_avatar_required_hint)
+                                    stage == PermissionChoice.SESSION -> tr(R.string.permission_session_confirm_hint)
+                                    stage == PermissionChoice.ONCE -> tr(R.string.permission_confirm_hint)
                                     else -> tr(R.string.permission_once_hint)
                                 }
                                 Text(message, Modifier.padding(vertical = 10.dp).semantics {
                                     liveRegion = LiveRegionMode.Polite
                                 }, style = MaterialTheme.typography.bodySmall,
-                                    color = if (stageTwo || !error.isNullOrBlank()) colors.error else colors.onSurfaceVariant)
-                                if (!expired) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    val action = Modifier.weight(1f).heightIn(min = 48.dp)
-                                    val padding = PaddingValues(10.dp)
-                                    if (stageTwo) {
-                                        // A second tap in the initial allow position goes back, never approves.
-                                        Button(onClick = { submit(true) }, enabled = armed, modifier = action, contentPadding = padding,
-                                            colors = ButtonDefaults.buttonColors(containerColor = colors.error,
-                                                contentColor = colors.onError)) {
-                                            Text(tr(R.string.permission_confirm_once))
-                                        }
-                                        OutlinedButton(onClick = { confirming = false }, modifier = action,
-                                            contentPadding = padding) {
-                                            Text(tr(R.string.permission_review))
-                                        }
-                                    } else {
-                                        OutlinedButton(onClick = { submit(false) }, enabled = ready,
-                                            modifier = action, contentPadding = padding) {
-                                            Text(tr(R.string.permission_deny))
-                                        }
-                                        Button(onClick = {
-                                            if (risky) {
-                                                if (ready && !pressed && !timedOut()) confirming = true
-                                            } else submit(true)
-                                        }, enabled = ready, modifier = action, contentPadding = padding) {
-                                            Text(tr(R.string.permission_allow_once))
+                                    color = if (!error.isNullOrBlank() || avatarFailed ||
+                                        (stage != null && stage != PermissionChoice.SESSION)) colors.error
+                                    else colors.onSurfaceVariant)
+                                if (!expired) {
+                                    Column(Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        val action = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                        val padding = PaddingValues(10.dp)
+                                        when (stage) {
+                                            PermissionChoice.SESSION -> {
+                                                Button(onClick = { submit(PermissionChoice.SESSION) },
+                                                    enabled = permissionChoiceReady(request, PermissionChoice.SESSION,
+                                                        ready, avatarReady, stage, armed),
+                                                    modifier = action, contentPadding = padding) {
+                                                    Text(tr(R.string.permission_session_confirm))
+                                                }
+                                                OutlinedButton(onClick = { confirmChoice = null },
+                                                    enabled = ready, modifier = action, contentPadding = padding) {
+                                                    Text(tr(R.string.permission_review))
+                                                }
+                                                OutlinedButton(onClick = { submit(PermissionChoice.DENY) },
+                                                    enabled = ready, modifier = action, contentPadding = padding) {
+                                                    Text(tr(R.string.permission_deny))
+                                                }
+                                            }
+                                            PermissionChoice.ONCE -> {
+                                                // A second tap in the initial allow position goes back, never approves.
+                                                Button(onClick = { submit(PermissionChoice.ONCE) },
+                                                    enabled = permissionChoiceReady(request, PermissionChoice.ONCE,
+                                                        ready, avatarReady, stage, armed),
+                                                    modifier = action, contentPadding = padding,
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = colors.error, contentColor = colors.onError)) {
+                                                    Text(tr(R.string.permission_confirm_once))
+                                                }
+                                                OutlinedButton(onClick = { confirmChoice = null },
+                                                    enabled = ready, modifier = action, contentPadding = padding) {
+                                                    Text(tr(R.string.permission_review))
+                                                }
+                                            }
+                                            else -> {
+                                                val allowEnabled = ready && avatarReady
+                                                Button(onClick = {
+                                                    if (allowEnabled) {
+                                                        if (risky) confirmChoice = PermissionChoice.ONCE
+                                                        else submit(PermissionChoice.ONCE)
+                                                    }
+                                                }, enabled = allowEnabled, modifier = action, contentPadding = padding) {
+                                                    Text(tr(R.string.permission_allow_once))
+                                                }
+                                                if (sessionScopes != null) {
+                                                    OutlinedButton(onClick = {
+                                                        if (allowEnabled) confirmChoice = PermissionChoice.SESSION
+                                                    }, enabled = allowEnabled, modifier = action, contentPadding = padding) {
+                                                        Text(tr(R.string.permission_session_allow))
+                                                    }
+                                                }
+                                                OutlinedButton(onClick = { submit(PermissionChoice.DENY) },
+                                                    enabled = ready, modifier = action, contentPadding = padding) {
+                                                    Text(tr(R.string.permission_deny))
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -205,6 +346,46 @@ internal fun PermissionPrompt(
                     }
                 }
             }
+        }
+        linkConfirm?.let { url ->
+            LiteAlertDialog(
+                onDismissRequest = { linkConfirm = null },
+                title = { Text(tr(R.string.permission_link_confirm_title)) },
+                text = {
+                    Column(
+                        Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(tr(R.string.permission_link_confirm_body))
+                        SelectionContainer {
+                            Text(url, style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace, textDirection = TextDirection.Ltr))
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { linkConfirm = null }) {
+                        Text(tr(R.string.permission_link_cancel))
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val allowed = !timedOut() && url == reviewUrl &&
+                            permissionReviewLinkOpenAllowed(request, url, ready, expired)
+                        linkConfirm = null
+                        if (allowed) {
+                            val safe = permissionReviewUrl(url)
+                            if (safe == null) linkFailed = true
+                            else try {
+                                browser.openUri(safe)
+                                linkFailed = false
+                            } catch (_: Exception) {
+                                linkFailed = true
+                            }
+                        }
+                    }) { Text(tr(R.string.permission_link_open)) }
+                }
+            )
         }
     }
 }
@@ -217,7 +398,8 @@ private fun ActionSummary(summary: PermissionSummary, toolName: String, computer
         color = colors.surfaceContainerLow) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("${summary.action} · $toolName", style = typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            val title = if (isKnownSpecialPermission(toolName)) summary.action else "${summary.action} · $toolName"
+            Text(title, style = typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Computer, tr(R.string.permission_computer), Modifier.size(16.dp), colors.onSurfaceVariant)
                 Text(computerName, style = typography.bodySmall, color = colors.onSurfaceVariant)

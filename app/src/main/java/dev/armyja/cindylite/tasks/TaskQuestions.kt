@@ -72,7 +72,11 @@ internal data class QuestionBatch(
 }
 
 /** One instance per open session on a particular desktop connection. Never replay a write. */
-internal class TaskQuestions(private val rpc: TaskRpc, private val current: () -> Boolean) {
+internal class TaskQuestions(
+    private val rpc: TaskRpc,
+    private val deviceId: String? = null,
+    private val current: () -> Boolean
+) {
     private val lock = Mutex()
     private var session: String? = null
     private var pending = emptyMap<String, QuestionBatch>()
@@ -119,7 +123,12 @@ internal class TaskQuestions(private val rpc: TaskRpc, private val current: () -
         if (batch.expired()) staleQuestion()
         val receipt = rpc.invoke("maker:resolve-interaction", args) as? JSONObject
         checkCurrent(batch.sessionId)
-        when (receipt?.opt("accepted")) {
+        if (receipt == null || !receipt.interactionScope(batch.sessionId, deviceId, batch.requestId) ||
+            receipt.has("ok") && receipt.opt("ok") != true || !receipt.isNull("error") ||
+            receipt.has("kind") && receipt.opt("kind") != "ask_user_question") {
+            throw QuestionIssue(tr(R.string.question_api_unconfirmed))
+        }
+        when (receipt.opt("accepted")) {
             true -> Unit
             false -> throw QuestionIssue(tr(R.string.question_api_rejected))
             else -> throw QuestionIssue(tr(R.string.question_api_unconfirmed))
@@ -161,7 +170,7 @@ internal class TaskQuestions(private val rpc: TaskRpc, private val current: () -
                 continue
             }
             if (id in settled) continue
-            val candidate = parseBatch(item, request, sessionId, id) ?: continue
+            val candidate = parseBatch(item, request, sessionId, deviceId, id) ?: continue
             val prior = pending[id]
             // Reuse a card only while continuously pending on this instance. The opaque origin
             // prevents a card from another desktop or an earlier session being submitted here.
@@ -193,13 +202,35 @@ private fun QuestionBatch.decision(answers: Map<String, QuestionAnswer>): JSONOb
     return questionDecision(encoded).apply { if (skipped.length() > 0) put("skippedKeys", skipped) }
 }
 
-private fun parseBatch(item: JSONObject, request: JSONObject, sessionId: String, id: String): QuestionBatch? {
+private val interactionDeviceKeys = listOf(
+    "deviceId", "agentDeviceId", "targetDeviceId", "sourceDeviceId", "controllerDeviceId"
+)
+
+internal fun JSONObject.interactionScope(session: String, device: String?, id: String? = null): Boolean =
+    (!has("sessionId") || opt("sessionId") == session) &&
+        (id == null || !has("requestId") || opt("requestId") == id) &&
+        interactionDeviceKeys.all { isNull(it) || device != null && opt(it) == device }
+
+private val questionDeadlineKeys = listOf("expiresAt", "expiresAtMs", "deadlineAt", "deadlineAtMs", "timeoutDeadlineAt")
+private val questionBlockers = listOf("resolved", "dismissed", "withdrawn", "expired", "retainedDraft",
+    "terminal", "cancelled", "canceled", "disabled", "readOnly", "desktopOnly", "localOnly")
+
+private fun parseBatch(item: JSONObject, request: JSONObject, sessionId: String, deviceId: String?, id: String): QuestionBatch? {
     if (request.string("kind") != "ask_user_question") return null
-    for (obj in listOf(item, request)) {
-        if (obj.has("sessionId") && obj.opt("sessionId") != sessionId) return null
-        if (obj.privateField() || obj.string("withdrawalReason") != null ||
-            listOf("resolved", "dismissed", "withdrawn", "expired", "retainedDraft").any { obj.opt(it) == true }
-        ) return null
+    val metadata = request.optJSONObject("metadata")
+    if (!request.isNull("metadata") && metadata == null) return null
+    var deadline: Long? = null
+    for (obj in listOfNotNull(item, request, metadata)) {
+        if (!obj.interactionScope(sessionId, deviceId, id) || obj.privateField() ||
+            !obj.isNull("withdrawalReason") || !obj.isNull("decision") || !obj.isNull("resolvedAt") ||
+            !obj.isNull("dismissedAt") || obj.has("status") && obj.opt("status") != "pending" ||
+            obj.has("canResolve") && obj.opt("canResolve") != true ||
+            questionBlockers.any { !obj.isNull(it) && obj.opt(it) != false }) return null
+        for (field in questionDeadlineKeys) {
+            if (obj.isNull(field)) continue
+            val value = obj.millis(field) ?: return null
+            deadline = minOf(deadline ?: value, value)
+        }
     }
     if (request.string("delivery") !in listOf(null, "sync", "async")) return null
     val raw = request.optJSONArray("questions") ?: return null
@@ -211,7 +242,7 @@ private fun parseBatch(item: JSONObject, request: JSONObject, sessionId: String,
         nonBlocking = request.opt("isBlocking") == false,
         persistId = item.string("persistId"),
         toolUseId = request.string("toolUseId"),
-        expiresAt = request.millis("expiresAtMs") ?: request.millis("expiresAt")
+        expiresAt = deadline
     ).takeUnless { it.expired() }
 }
 
