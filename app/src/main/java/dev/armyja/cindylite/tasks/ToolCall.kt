@@ -51,7 +51,7 @@ internal fun JSONObject.toolCall(preview: Boolean = true): ToolCall? {
     )
 }
 
-private fun JSONObject.toolResult(preview: Boolean = true): ToolResult? {
+internal fun JSONObject.toolResult(preview: Boolean = true): ToolResult? {
     if (string("role") != "tool_result" || !topLevel()) return null
     val meta = optJSONObject("agentMeta")
     val text = opt("content").body()
@@ -67,7 +67,7 @@ private fun JSONObject.toolResult(preview: Boolean = true): ToolResult? {
 }
 
 /** Results may arrive out of order. Only legacy pairs with neither ID use immediate adjacency. */
-internal fun visibleMessages(rows: List<JSONObject>): List<Message> {
+internal fun visibleMessages(rows: List<JSONObject>, decode: (JSONObject) -> Message? = { it.message() }): List<Message> {
     val owner = mutableMapOf<String, Int>()
     val results = mutableMapOf<Int, JSONObject>()
     val ambiguous = hashSetOf<String>()
@@ -80,7 +80,7 @@ internal fun visibleMessages(rows: List<JSONObject>): List<Message> {
         }
     }
     return rows.mapIndexedNotNull { index, row ->
-        val message = row.message() ?: return@mapIndexedNotNull null
+        val message = decode(row) ?: return@mapIndexedNotNull null
         val call = message.tool ?: return@mapIndexedNotNull message
         val output = if (call.useId != null) results[index]
             else rows.getOrNull(index + 1)?.takeIf { it.useId() == null }

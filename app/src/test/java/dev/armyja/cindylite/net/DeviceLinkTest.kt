@@ -3,6 +3,7 @@ package dev.armyja.cindylite.net
 import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.im.CompanionActor
 import dev.armyja.cindylite.im.streamCompanion
+import dev.armyja.cindylite.tasks.TaskApi
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import okhttp3.OkHttpClient
@@ -74,7 +75,7 @@ class DeviceLinkTest : LocalizedTest() {
         assertTrue(remote.send(message.toString()))
     }
 
-    private suspend fun connect() = coroutineScope {
+    private suspend fun connect(accept: String = "{}") = coroutineScope {
         val opening = async { link.connect("token") }
         val hello = next("hello").getJSONObject("payload")
         assertEquals("测试手机", hello.getString("deviceName"))
@@ -90,8 +91,26 @@ class DeviceLinkTest : LocalizedTest() {
         val capabilities = offer.getJSONArray("capabilities")
         assertTrue((0 until capabilities.length()).any { capabilities.getString(it) == "maker-event-batch-v1" })
         assertTrue(open.getString("id").isNotBlank())
-        send(fromComputer("link-accept", "{}", open.getString("id")))
+        send(fromComputer("link-accept", accept, open.getString("id")))
         opening.await()
+    }
+
+    @Test fun historyUsesTheOfferAndRetiresOnlyUnsupportedChannelsOnThisLink() = session {
+        assertFalse(canReadHistoryView(null))
+        assertFalse(canReadHistoryView(JSONArray().put("compact-message-history-v1")))
+        assertTrue(canReadHistoryView(JSONArray().put("transport-ack-v2")))
+        assertTrue(canReadHistoryView(JSONArray()))
+        connect("""{"capabilities":["history-view-v1"]}""")
+        assertTrue(link.offersHistoryView())
+        val read = async { TaskApi(link).history("session") }
+        val view = next("invoke")
+        assertEquals("local-db:messages:view", view.getJSONObject("payload").getString("channel"))
+        send(fromComputer("invoke-result", """{"ok":false,"error":{"code":"CHANNEL_NOT_ALLOWED"}}""", view.getString("id")))
+        val retry = next("invoke")
+        assertEquals("local-db:messages:list", retry.getJSONObject("payload").getString("channel"))
+        send(fromComputer("invoke-result", """{"ok":true,"result":[]}""", retry.getString("id")))
+        assertTrue(read.await().messages.isEmpty())
+        assertFalse(link.offersHistoryView())
     }
 
     @Test fun handshakeUsesBearerAndClosingIsIdempotent() = session {

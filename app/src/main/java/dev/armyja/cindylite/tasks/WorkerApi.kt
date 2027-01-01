@@ -283,5 +283,6 @@ data class WorkerPreview(
     val subscribed: Boolean = false,
     val executionModel: String? = null,
     val executionEffort: String? = null,
-    val executionProvider: String? = null
+    val executionProvider: String? = null,
+    val failedBefore: String? = null
 )

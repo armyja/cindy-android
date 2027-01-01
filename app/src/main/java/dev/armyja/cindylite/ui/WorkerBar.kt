@@ -374,7 +374,9 @@ internal fun WorkerPreviewScreen(
                     liveMessageId = preview.liveId,
                     stateKey = preview.leadSessionId + "/" + preview.worker.id,
                     workers = table,
-                    workerTimeline = true
+                    workerTimeline = true,
+                    olderFailed = preview.cursor != null && preview.cursor == preview.failedBefore,
+                    workReader = controller?.historyWorkReader(preview.token)
                 )
                 if (issue != null) {
                     Row(

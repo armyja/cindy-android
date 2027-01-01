@@ -33,6 +33,22 @@ data class Computer(val id: String, val name: String, val platform: String,
                     val online: Boolean, val enabled: Boolean, val busy: Boolean)
 data class Push(val channel: String, val data: Any?)
 class LoginRequired : IOException(tr(R.string.lite_login_required))
+// Some peers with the newer transport do not advertise individual read channels.
+// A missing offer and older, nonempty capability sets predate the view reader.
+internal fun canReadHistoryView(offer: JSONArray?): Boolean = offer != null &&
+    (offer.length() == 0 || (0 until offer.length()).any {
+        offer.opt(it) == "history-view-v1" || offer.opt(it) == "transport-ack-v2"
+    })
+
+internal fun LinkError.historyViewUnavailable(): Boolean = when (code) {
+    "CHANNEL_NOT_ALLOWED", "DEVICE_LINK_CHANNEL_NOT_ALLOWED", "UNSUPPORTED_CAPABILITY" -> true
+    "IPC_ERROR" -> message.orEmpty().let {
+        it.contains("No handler", ignoreCase = true) || it.contains("not registered", ignoreCase = true) ||
+            it.contains("[CHANNEL_NOT_ALLOWED]") || it.contains("[UNSUPPORTED_CAPABILITY]")
+    }
+    else -> false
+}
+
 class LinkError(val code: String, detail: String = "") : IOException(when (code) {
     "RELAY_UNAVAILABLE" -> tr(R.string.lite_agent_relay)
     "DEVICE_OFFLINE" -> tr(R.string.lite_offline)
@@ -169,10 +185,14 @@ class DeviceLink(
         deadline(15_000) { hello.await() }
     }
 
+    @Volatile private var historyView = false
+    override fun offersHistoryView() = historyView
+
     private suspend fun openPeer() {
         val offer = JSONObject().put("controllerName", name).put("protocolVersion", 1)
             .put("appVersion", VERSION).put("capabilities", JSONArray(TaskApi.capabilities))
-        exchange("link-open", "link-accept", offer)
+        val accepted = exchange("link-open", "link-accept", offer)
+        historyView = canReadHistoryView(accepted.optJSONArray("capabilities"))
         linked = true
         if (closed.get()) {
             linked = false
@@ -287,7 +307,15 @@ class DeviceLink(
         if (channel == "device-link:subscribe") subscribed = true
         val payload = JSONObject().put("channel", channel).put("args", args)
             .put("transfer", JSONObject().put("gzip", 1))
-        val reply = exchange("invoke", "invoke-result", payload)
+        val reply = try {
+            exchange("invoke", "invoke-result", payload)
+        } catch (e: LinkError) {
+            if (channel == "local-db:messages:view" && e.historyViewUnavailable() &&
+                e.code != "UNSUPPORTED_CAPABILITY" && !e.message.orEmpty().contains("[UNSUPPORTED_CAPABILITY]")) {
+                historyView = false
+            }
+            throw e
+        }
         val encoded = reply.optJSONObject("transfer")?.optString("gzipBase64").orEmpty()
         val value = if (encoded.isBlank()) reply.opt("result") else decodeResult(encoded)
         value.takeUnless { it === JSONObject.NULL }
@@ -310,7 +338,7 @@ class DeviceLink(
             write(frame(kind).put("id", id).put("dst", peer).put("payload", body))
             val timeout = when (body.optString("channel")) {
                 BUDDY_HAND_OVER -> 7 * 60_000L
-                "maker:regenerate-title" -> 30_000L
+                "maker:regenerate-title", "local-db:messages:view", "local-db:messages:work-details" -> 30_000L
                 "maker:session:enable-orca", "maker:worker:create" -> 120_000L
                 "maker:worker:dispatch-ui-assignment" -> 65_000L
                 else -> 25_000L

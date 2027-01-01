@@ -49,25 +49,27 @@ internal class ToolMarks(messages: List<Message>, start: Int, end: Int) {
 }
 
 @Composable
-internal fun ToolMarksBar(marks: ToolMarks, active: Boolean, modifier: Modifier) {
+internal fun ToolMarksBar(marks: ToolMarks?, active: Boolean, modifier: Modifier, count: Int = marks?.size ?: 0) {
+    if (count < 1) return
     val colors = MaterialTheme.colorScheme
     val light = colors.background.luminance() > .5f
     val success = colors.onSurfaceVariant
     val failed = if (light) Color(0xFFC62828) else Color(0xFFFF7272)
     val pending = colors.outline
-    val description = tr(if (active) R.string.tool_marks_running else R.string.tool_marks_result,
+    val description = if (marks == null) tr(R.string.history_work_count, count)
+    else tr(if (active) R.string.tool_marks_running else R.string.tool_marks_result,
         marks.size, marks.size - marks.pending - marks.failures, marks.failures, marks.pending)
     Canvas(modifier.height(14.dp).semantics { stateDescription = description }) {
-        val columns = minOf(marks.size, (size.width.toInt() / 2).coerceAtLeast(1))
+        val columns = minOf(count, (size.width.toInt() / 2).coerceAtLeast(1))
         val pitch = minOf(4.dp.toPx(), size.width / columns)
         val width = minOf(2.dp.toPx(), pitch / 2).roundToInt().coerceAtLeast(1).toFloat()
         val half = 5.dp.toPx()
         for (column in 0 until columns) {
-            val outcome = marks.outcome(column, columns)
+            val outcome = marks?.outcome(column, columns)
             val color = when (outcome) {
                 ToolOutcome.SUCCESS -> success
                 ToolOutcome.FAILURE -> failed
-                ToolOutcome.PENDING -> pending
+                ToolOutcome.PENDING, null -> pending
             }
             // Keep the same pixel bounds for all outcomes, even in dense runs.
             val x = ((column + .5f) * pitch - width / 2).roundToInt() + width / 2

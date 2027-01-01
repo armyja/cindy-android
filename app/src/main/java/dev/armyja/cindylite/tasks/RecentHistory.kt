@@ -49,6 +49,7 @@ internal class RecentHistory(private val budget: Int = 1_200_000) {
     }
 
     private fun Message.charCount() = text.length + tool?.input.orEmpty().length + tool?.result?.text.orEmpty().length +
+        (work?.retainedChars ?: 0) +
         taskImages.sumOf { it.length } + imageIds.sumOf { it.length } +
         deliveredFiles.sumOf { it.url.length + it.name.length + it.title.orEmpty().length }
 
@@ -83,7 +84,7 @@ internal fun WorkerPreview.mergeWorkerPage(
     val fresh = if (clearedAt == 0L) page.messages else page.messages.filter { it.createdAt > clearedAt }
     if (before != null) {
         val combined = prependHistory(fresh, existing)
-        val next = page.before?.takeIf { it != before && (fresh.isEmpty() || combined.size > existing.size) }
+        val next = page.before?.takeIf { it != before }
         return RecentHistory.Window(combined, next, clearedAt)
     }
     val overlap = existing.indexOfFirst { it.id == fresh.firstOrNull()?.id }

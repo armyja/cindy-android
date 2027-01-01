@@ -20,7 +20,9 @@ data class TaskChange(
     val workerChanged: Boolean = false,
     val tokenSpeed: TokenSpeedReport? = null,
     val outputTokens: Long? = null,
-    val generationDurationMs: Double? = null
+    val generationDurationMs: Double? = null,
+    val historyOnly: Boolean = false,
+    val workPatch: WorkPatch? = null
 )
 
 data class HostTurn(val runtime: String, val sequence: Long)
@@ -377,6 +379,8 @@ object TaskPush {
         if (channel == "local-db:sessions:created") return listOf(TaskChange(null))
         if (id == null) return emptyList()
         val change = when (channel) {
+            "maker:history-view-changed" -> TaskChange(id, historyOnly = true)
+            "maker:history-work-patch" -> TaskChange(id, historyOnly = true, workPatch = obj.workPatch(id))
             "maker:event:batch" -> {
                 return obj.optJSONArray("events")?.objects()
                     ?.filter { it.string("sessionId") == id }

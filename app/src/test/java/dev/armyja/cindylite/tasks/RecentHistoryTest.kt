@@ -72,6 +72,9 @@ class RecentHistoryTest : LocalizedTest() {
         assertTrue(extended.mergeWorkerPage(TaskApi.HistoryPage(emptyList(), null), null, 0).rows.isEmpty())
         assertNull(extended.mergeWorkerPage(page.copy(before = null), "cursor", 0).cursor)
         assertNull(extended.mergeWorkerPage(page.copy(before = "cursor"), "cursor", 0).cursor)
+        val overlapOnly = extended.mergeWorkerPage(page.copy(before = "older"), "cursor", 0)
+        assertEquals("older", overlapOnly.cursor)
+        assertSame(extended.messages, overlapOnly.rows)
     }
 
     @Test fun missingOrRevokedMembersLoseTheirSnapshotButTemporaryTimeoutsCanRetry() = runTest {

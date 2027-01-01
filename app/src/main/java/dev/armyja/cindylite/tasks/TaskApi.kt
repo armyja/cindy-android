@@ -3,7 +3,6 @@ package dev.armyja.cindylite.tasks
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.uiLanguageTag
-import dev.armyja.cindylite.net.LinkError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -15,6 +14,9 @@ import java.util.UUID
 /** One transport per selected computer. Implementations unwrap remote errors before returning. */
 fun interface TaskRpc {
     suspend fun invoke(channel: String, args: JSONArray): Any?
+
+    /** The peer offer belongs to this connection, never to an account or a session id. */
+    fun offersHistoryView(): Boolean = false
 }
 
 private fun args(vararg values: Any) = JSONArray().apply { values.forEach { put(it) } }
@@ -34,8 +36,6 @@ class TaskApi(private val rpc: TaskRpc) {
             "tool-result-event-text-optional-v1", "tool-use-event-input-optional-v1",
             "orca-worker-activity-v1"
         )
-        private const val PAGE_SIZE = 48
-        private const val OLDER_PAGE_SIZE = 20
     }
 
     internal data class TaskPage(val tasks: List<Task>, val workers: OrcaWorkerSnapshot)
@@ -110,44 +110,10 @@ class TaskApi(private val rpc: TaskRpc) {
         val hasOlder get() = before != null
     }
 
-    /** The database cursor is the row ID, not the client-provided message ID. */
+    private val historyReader = TaskHistoryReader(rpc)
+
     suspend fun history(sessionId: String, before: String? = null): HistoryPage =
-        withContext(Dispatchers.Default) {
-            var cursor = before
-            // The newest page is also the reconnect overlap window. Limit older, speculative
-            // reads separately so a long tool payload has fewer round-trips before it fits.
-            var limit = if (before == null) PAGE_SIZE else OLDER_PAGE_SIZE
-            val seen = mutableSetOf<String>()
-            before?.let(seen::add)
-            while (seen.size < 5) {
-                val opts = JSONObject().put("limit", limit).put("before", cursor)
-                val rows = try {
-                    rpc.invoke("local-db:messages:list", args(sessionId, opts)) as? JSONArray
-                        ?: throw IOException(tr(R.string.task_conversation_unreadable))
-                } catch (e: LinkError) {
-                    if (limit <= 1 || e.code != "PAYLOAD_TOO_LARGE") throw e
-                    limit = if (before != null && limit <= 5) 1 else limit / 2
-                    continue
-                }
-                // Host sends newest first, including internal rows. Preserve insertion order
-                // for equally-timed messages by reversing rather than sorting by timestamp.
-                val page = rows.objects().filter {
-                    it.string("sessionId") == sessionId && it.string("id") != null
-                }.toList()
-                if (page.any { it.string("id") in seen }) return@withContext HistoryPage(emptyList(), null)
-                val visible = rpc.restoreDeliveries(sessionId, page, visibleMessages(page.asReversed()), cursor != null)
-                val trimmed = page.firstOrNull()?.optJSONObject("agentMeta")
-                    ?.optBoolean("remoteRowsTrimmed") == true
-                val more = trimmed || rows.length() >= limit
-                // Cursor through raw database rows, including invisible tool results and metadata.
-                val next = page.lastOrNull()?.string("id")?.takeIf { more }
-                if (visible.isNotEmpty() || next == null) return@withContext HistoryPage(visible, next)
-                cursor = next
-                seen.add(next)
-            }
-            // Yield between batches of hidden pages without declaring the conversation exhausted.
-            HistoryPage(emptyList(), cursor)
-        }
+        historyReader.read(sessionId, before)
 
     suspend fun toolDetails(sessionId: String, call: ToolCall): ToolCall =
         rpc.readToolDetails(sessionId, call)

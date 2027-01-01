@@ -64,6 +64,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import dev.armyja.cindylite.tasks.Message
+import dev.armyja.cindylite.tasks.HistoryWork
+import dev.armyja.cindylite.tasks.WorkReader
 import dev.armyja.cindylite.tasks.removeAssistantImageMarkup
 import kotlinx.coroutines.flow.StateFlow
 import dev.armyja.cindylite.tasks.CardSegment
@@ -232,6 +234,14 @@ fun ChatScreen(
         var renaming by remember(task.id, titleRpc) { mutableStateOf(false) }
         val controller = taskController?.takeIf { taskTools && !it.readingBuddy && !it.verifyingLink }
         var details by remember(task.id, controller?.computer?.id) { mutableStateOf(false) }
+        val indexRpc = controller?.sessionRpc?.takeIf { connected && !covered }
+        var indexOpen by remember(task.id, indexRpc, controller?.visit, task.clearedAt) { mutableStateOf(false) }
+        if (indexOpen && indexRpc != null) {
+            HistoryIndexSheet(task, indexRpc, messages, { indexOpen = false }) { clientId ->
+                indexOpen = false
+                controller.focusHistoryTurn(task.id, indexRpc, clientId)
+            }
+        }
         val rename: (() -> Unit)? = if (titleRpc == null) null else ({ renaming = true })
         if (group != null) RoomHeader(group, onBack, onRefresh)
         else ChatHeader(task, deviceName, onBack, { details = true }, rename)
@@ -252,6 +262,7 @@ fun ChatScreen(
                 }
                 val active = controller?.takeUnless { task.archived }
                 TaskOptionsSheet(task, deviceName, connected, { details = false },
+                    onHistory = if (indexRpc != null) ({ indexOpen = true }) else null,
                     onRename = rename,
                     onPin = active?.let { { it.pinFromMenu(task) } },
                     onArchive = controller?.let { vm -> {
@@ -474,7 +485,9 @@ internal fun Timeline(
     controller: dev.armyja.cindylite.LiteModel?, cursor: String?, historyBusy: Boolean, failed: Boolean,
     room: dev.armyja.cindylite.Conversations?, liveCard: StateFlow<String?>?, liveMessageId: String?,
     stateKey: String = "", workers: List<WorkerMember> = emptyList(), bottomInset: Dp = 0.dp,
-    replyWidth: Dp = 0.dp, workerTimeline: Boolean = false
+    replyWidth: Dp = 0.dp, workerTimeline: Boolean = false,
+    olderFailed: Boolean = controller?.olderReadFailed == true,
+    workReader: WorkReader? = controller?.historyWorkReader()
 ) {
     val reading = LocalChatVisit.current?.reading
     var expanded by remember(stateKey) { mutableStateOf(reading?.expanded.orEmpty()) }
@@ -501,10 +514,11 @@ internal fun Timeline(
         (replyWidth / 15.sp.toDp() * 2).toInt().coerceIn(20, 240)
     }
     val groupChat = room?.target?.group != null
-    val history = remember(messages, expanded, projection, workers, columns, target?.id, groupChat, room) {
+    val projected = remember(messages, expanded, projection, workers, columns, target?.id, groupChat, room) {
         projection.project(messages, expanded, workers, if (groupChat) 0 else columns,
             target?.id, chatColumns = if (room != null) columns else 0)
     }
+    val history = key(stateKey, controller?.visit, controller?.sessionRpc) { expandedWorkRows(projected, expanded) }
     // Keep an active transfer alive when its row scrolls off screen.
     val transfers = if (controller != null && remember(history) { history.any { it.delivery != null } }) {
         key(controller.visit) { rememberFileTransfers(controller) }
@@ -551,9 +565,17 @@ internal fun Timeline(
         }
     }
     if (detailId != null) {
-        val call = messages.firstOrNull { it.id == detailId }?.tool
-        if (call != null) ToolDetailSheet(call, controller, connected) { detailId = null }
-        else LaunchedEffect(Unit) { detailId = null }
+        val entry = history.firstOrNull { it.key == detailId }
+        val call = entry?.tool
+        if (call != null) {
+            val work = entry.work
+            val read: (suspend (ToolCall) -> ToolCall)? = when {
+                work != null && workReader != null -> { current -> workReader.details(work, current) }
+                controller != null && work == null -> controller::toolDetails
+                else -> null
+            }
+            ToolDetailSheet(call, read, connected) { detailId = null }
+        } else LaunchedEffect(Unit) { detailId = null }
     }
     val chunks = remember { StreamChunks() }
     val cardCache = remember { CardLayoutCache() }
@@ -675,9 +697,9 @@ internal fun Timeline(
     }
     // Each successful page advances the database cursor, even for a page of hidden tools.
     // One read per cursor. No layout barrier between pages, no automatic retry on failure.
-    if (hasOlder && connected && LocalLifecycleOwner.current.lifecycle.currentStateAsState().value
+    if (hasOlder && connected && !LocalConversationCovered.current && LocalLifecycleOwner.current.lifecycle.currentStateAsState().value
             .isAtLeast(Lifecycle.State.STARTED)) {
-        val blocked by rememberUpdatedState(historyBusy || loading || failed || room?.sending == true)
+        val blocked by rememberUpdatedState(historyBusy || loading || failed || olderFailed || room?.sending == true)
         val contentCount by rememberUpdatedState(history.size + layoutRows.size + if (waiting) 1 else 0)
         val loadPage by rememberUpdatedState(onOlder)
         LaunchedEffect(state, stateKey, cursor) {
@@ -779,19 +801,22 @@ internal fun Timeline(
                                 controller.taskPicture(row.pictureOwner, url, thumbnail)
                             }
                         }
-                    } else if (marks != null) {
+                    } else if (row.loadWork != null) {
+                        WorkPageSlot(row.loadWork, workReader, connected)
+                    } else if (marks != null || row.work != null && row.tool == null) {
                         val open = row.key in expanded
-                        ToolSummary(row.createdAt, row.workEnd, running && row.atTail && layoutRows.isEmpty(), open, marks) {
+                        val active = running && (row.work?.streaming ?: (row.atTail && layoutRows.isEmpty()))
+                        ToolSummary(row.createdAt, row.workEnd, active, open, marks, row.work?.count) {
                             val header = state.layoutInfo.visibleItemsInfo.firstOrNull { info -> info.key == "history/" + row.key }
                             follow = false
                             pinned = header?.let { info ->
-                                ToolAnchor(if (open) marks.closedKey else row.key, info.offset)
+                                ToolAnchor(if (open && marks != null && row.work == null) marks.closedKey else row.key, info.offset)
                             }
                             expanded = if (open) expanded - row.key else expanded + row.key
                         }
                     } else if (row.tool != null) {
                         ToolEntry(row.tool, running && row.atTail && row.tool.result == null && layoutRows.isEmpty()) {
-                            detailId = row.tool.rowId
+                            detailId = row.key
                         }
                     } else if (row.dispatch != null) {
                         WorkerDispatchPart(row, row.dispatch!!, reportOverrides, searchQuery,
@@ -808,7 +833,7 @@ internal fun Timeline(
                 }
             }
             if (hasOlder) item(key = "older") {
-                if (failed && connected && !historyBusy) {
+                if ((failed || olderFailed) && connected && !historyBusy) {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         TextButton(onClick = onOlder) { Text(tr(R.string.chat_retry_older)) }
                     }
@@ -861,7 +886,8 @@ internal data class Part(
     val dispatch: WorkerDispatch? = null, val fold: ReplyFold? = null,
     val pictureSizes: Map<String, dev.armyja.cindylite.tasks.PictureSize> = emptyMap(),
     val ownTaskInput: Boolean = false,
-    val sessionOrigin: dev.armyja.cindylite.tasks.SessionOrigin? = null
+    val sessionOrigin: dev.armyja.cindylite.tasks.SessionOrigin? = null,
+    val work: HistoryWork? = null, val loadWork: WorkPages? = null
 )
 
 // The timeline is reversed. Prefer the earliest chunk containing the literal
@@ -905,6 +931,13 @@ internal fun historyParts(
     while (next < messages.size) {
         val start = next
         val row = messages[next++]
+        if (row.work != null) {
+            val work = row.work
+            add(Part("work/" + work.firstId, "tools", work.start, "", "", true, true, false, 0,
+                workEnd = work.end.takeIf { it > 0L }, work = work))
+            gallery(row)
+            continue
+        }
         if (row.isTool()) {
             while (next < messages.size && messages[next].isTool()) next++
         }
@@ -1002,7 +1035,7 @@ internal fun timelinePictures(rows: List<Message>): Map<String, List<String>> {
         }
         for (i in start until end) {
             val row = rows[i]
-            if (row.tool != null && row.taskImages.isNotEmpty()) {
+            if ((row.tool != null || row.work != null) && row.taskImages.isNotEmpty()) {
                 val remaining = row.taskImages.filter { it !in inAnswer && emitted.add(it) }
                 if (remaining.isNotEmpty()) byRow[row.id] = remaining
             }
@@ -1013,7 +1046,8 @@ internal fun timelinePictures(rows: List<Message>): Map<String, List<String>> {
 }
 
 @Composable
-private fun ToolSummary(start: Long, end: Long?, active: Boolean, open: Boolean, marks: ToolMarks, toggle: () -> Unit) {
+private fun ToolSummary(start: Long, end: Long?, active: Boolean, open: Boolean, marks: ToolMarks?,
+                        count: Int?, toggle: () -> Unit) {
     val label = when {
         active && start > 0 -> tr(R.string.chat_working_time, durationLabel(start, monotonic = false).value)
         active -> tr(R.string.chat_working)
@@ -1032,7 +1066,7 @@ private fun ToolSummary(start: Long, end: Long?, active: Boolean, open: Boolean,
         Spacer(Modifier.width(4.dp))
         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null,
             Modifier.size(17.dp).graphicsLayer { rotationZ = angle }, tint = color)
-        ToolMarksBar(marks, active, Modifier.weight(1f).padding(start = 6.dp))
+        ToolMarksBar(marks, active, Modifier.weight(1f).padding(start = 6.dp), count ?: marks?.size ?: 0)
     }
 }
 

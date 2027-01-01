@@ -51,7 +51,7 @@ internal fun TaskOptionsSheet(
     onPin: (() -> Unit)? = null, onArchive: (() -> Unit)? = null, onDelete: (() -> Unit)? = null,
     archived: Boolean = task.archived, link: String? = null, usage: UsageSource? = null,
     model: ModelOption? = null, busy: Boolean = false, archiveWarning: Boolean = true,
-    quotaLoading: Boolean = false
+    quotaLoading: Boolean = false, onHistory: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -92,6 +92,9 @@ internal fun TaskOptionsSheet(
             }
             if (task.model.isNotBlank() || task.agent.isNotBlank() || onModel != null || model != null || usage != null) {
                 ModelDetails(task, model, usage, quotaLoading, enabled) { page = TaskSheetPage.INFO }
+            }
+            if (onHistory != null) {
+                MenuLine(Icons.Rounded.History, tr(R.string.history_index), connected) { choose(onHistory) }
             }
             if (validLink != null) {
                 MenuLine(Icons.Rounded.Link, tr(R.string.menu_copy_link), true) {

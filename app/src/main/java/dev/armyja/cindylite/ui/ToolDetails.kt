@@ -27,7 +27,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
-import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.tasks.ToolCall
 import dev.armyja.cindylite.tasks.ToolKind
 import dev.armyja.cindylite.tasks.label
@@ -76,7 +75,7 @@ internal fun ToolEntry(call: ToolCall, active: Boolean, open: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ToolDetailSheet(call: ToolCall, vm: LiteModel?, connected: Boolean, close: () -> Unit) {
+internal fun ToolDetailSheet(call: ToolCall, read: (suspend (ToolCall) -> ToolCall)?, connected: Boolean, close: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     var attempt by remember { mutableIntStateOf(0) }
     var detail by remember(call) { mutableStateOf(call) }
@@ -85,11 +84,11 @@ internal fun ToolDetailSheet(call: ToolCall, vm: LiteModel?, connected: Boolean,
     LaunchedEffect(call, attempt, connected) {
         failed = false
         reading = false
-        if (vm == null || !connected) return@LaunchedEffect
+        if (read == null || !connected) return@LaunchedEffect
         if (call.inputPartial || call.input == null || call.result?.partial != false || call.result.text == null) {
             reading = true
             try {
-                detail = vm.toolDetails(call)
+                detail = read(call)
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
                 failed = true
@@ -112,7 +111,7 @@ internal fun ToolDetailSheet(call: ToolCall, vm: LiteModel?, connected: Boolean,
             Spacer(Modifier.width(10.dp))
             Text(call.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (vm != null && connected && !reading && (failed || output == null))
+            if (read != null && connected && !reading && (failed || output == null))
                 IconButton({ attempt++ }) { Icon(Icons.Rounded.Refresh, tr(R.string.chat_tool_refresh)) }
             IconButton(close) { Icon(Icons.Rounded.Close, tr(R.string.chat_tool_close)) }
         }

@@ -62,7 +62,7 @@ private fun JSONArray.contextWindow(taskId: String, clientId: String, radius: In
 private fun JSONObject.contextMessage(matched: Boolean): ContextMessage? {
     if (!isNull("rewindAt") || !isNull("deletedAt") || !isNull("hiddenAt") || optBoolean("deleted")) return null
     when (string("role")) {
-        "user", "assistant", "error" -> Unit
+        "user", "assistant", "error", "ask_user" -> Unit
         else -> return null
     }
     val message = message() ?: return null

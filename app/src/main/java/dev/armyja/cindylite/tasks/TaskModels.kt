@@ -81,7 +81,8 @@ data class Message(
     val orcaSenderSessionId: String? = null,
     val pictureSizes: Map<String, PictureSize> = emptyMap(),
     val automation: AutomationOrigin? = null,
-    val sessionOrigin: SessionOrigin? = null
+    val sessionOrigin: SessionOrigin? = null,
+    val work: HistoryWork? = null
 )
 
 // JSONObject.optString may return the literal string "null" for a JSON null on Android.
