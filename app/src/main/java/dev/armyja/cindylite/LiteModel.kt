@@ -922,7 +922,13 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private val links = PeerLinks<Peer> { it.link.isOpen }
+    private val links = PeerLinks<Peer>(
+        uplink = { if (foreground && !signingOut && encrypted) it.link.uplink else null },
+        park = { it.link.park() },
+        resume = { it.link.resume() },
+        retire = { try { it.link.retire() } finally { it.close() } },
+        usable = { it.link.isOpen }
+    )
 
     private suspend fun <T> withPeer(
         pc: Computer, initial: AgentAccount? = null, force: Boolean = false, block: suspend (DeviceLink) -> T

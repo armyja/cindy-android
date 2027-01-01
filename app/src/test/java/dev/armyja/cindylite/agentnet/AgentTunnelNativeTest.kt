@@ -1,6 +1,8 @@
 package dev.armyja.cindylite.agentnet
 
 import dev.armyja.cindylite.net.Computer
+import dev.armyja.cindylite.net.LinkError
+import dev.armyja.cindylite.LocalizedTest
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import org.json.JSONObject
@@ -10,7 +12,7 @@ import org.junit.Test
 import java.security.SecureRandom
 
 /** Run with the host build of liblite_agentnet on java.library.path. No network or real account. */
-class AgentTunnelNativeTest {
+class AgentTunnelNativeTest : LocalizedTest() {
     private fun engine(id: String) = NativeEngine(
         agentBase64(ByteArray(32).also(SecureRandom()::nextBytes)), "loopback", id
     )
@@ -30,6 +32,44 @@ class AgentTunnelNativeTest {
                 val hint = checkNotNull(engine.pumpHint()) { "Rebuild the host JNI library with nativePump" }
                 assertEquals(0L, hint and 1L)
                 assertTrue((hint ushr 1) in 1L..250L)
+            }
+        }
+    }
+
+    @Test fun normalReleaseSendsNativeCloseWhileTheRelayPortIsStillAttached() {
+        assumeTrue("Host JNI library required", NativeEngine.available)
+        engine("a").use { one ->
+            engine("b").use { two ->
+                val phone = AgentTunnel(one, peer(two), "a", "phone")
+                val pc = AgentTunnel(two, peer(one), "b", "desktop")
+                val atPhone = CompletableDeferred<Unit>()
+                val atPc = CompletableDeferred<Unit>()
+                val disconnected = CompletableDeferred<String>()
+                runBlocking {
+                    withTimeout(10_000) {
+                        val local = launch(Dispatchers.Default) {
+                            phone.pump(pc::receive, { atPhone.complete(Unit) }, {})
+                        }
+                        val remote = launch(Dispatchers.Default) {
+                            try {
+                                pc.pump(phone::receive, { atPc.complete(Unit) }, {})
+                            } catch (e: LinkError) {
+                                disconnected.complete(e.code)
+                            }
+                        }
+                        try {
+                            atPhone.await()
+                            atPc.await()
+                            phone.requestClose()
+                            local.cancelAndJoin()
+                            // Lost close packets used to leave the peer waiting for the 30 s deadline.
+                            assertEquals("NOT_CONNECTED", withTimeout(2_500) { disconnected.await() })
+                        } finally {
+                            local.cancel()
+                            remote.cancel()
+                        }
+                    }
+                }
             }
         }
     }

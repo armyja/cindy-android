@@ -93,6 +93,24 @@ class DeviceLink(
     internal val isOpen get() = linked && !closed.get()
 
     @Volatile private var relay: AgentRelay? = null
+    @Volatile private var subscribed = false
+    @Volatile private var parked = false
+    internal val uplink: Any? get() = relay?.uplink
+
+    // Only a short-lived, unsubscribed request may leave its port on the shared relay.
+    // Never keep a session's push queue or a pending RPC alive for a later visitor.
+    internal fun park(): Boolean = synchronized(events) {
+        if (uplink == null || !isOpen || subscribed || pending.isNotEmpty()) return false
+        parked = true
+        while (events.tryReceive().isSuccess) { /* discard unclaimed pushes */ }
+        true
+    }
+
+    internal fun resume() { parked = false }
+
+    internal suspend fun retire() {
+        if (isOpen) relay?.retire()
+    }
     private var modeSigner: NativeEngine? = null
 
     suspend fun connectEncrypted(account: AgentAccount) = withContext(Dispatchers.IO) {
@@ -136,6 +154,7 @@ class DeviceLink(
     }
 
     suspend fun monitor(): Nothing {
+        subscribed = true
         if (relay != null) throw ended.await()
         while (true) {
             val failure = withTimeoutOrNull(15_000) { ended.await() }
@@ -193,7 +212,9 @@ class DeviceLink(
                             "revoked" -> "ACCESS_REVOKED"
                             else -> "NOT_CONNECTED"
                         }))
-                        "push" -> if (linked) events.trySend(Push(body.optString("channel"), body.opt("payload")))
+                        "push" -> synchronized(events) {
+                            if (linked && !parked) events.trySend(Push(body.optString("channel"), body.opt("payload")))
+                        }
                     }
                 }
             }
@@ -230,7 +251,8 @@ class DeviceLink(
     }
 
     override suspend fun invoke(channel: String, args: JSONArray): Any? = withContext(Dispatchers.IO) {
-        if (!linked) throw LinkError("LINK_NOT_OPEN")
+        if (!linked || parked) throw LinkError("LINK_NOT_OPEN")
+        if (channel == "device-link:subscribe") subscribed = true
         val payload = JSONObject().put("channel", channel).put("args", args)
             .put("transfer", JSONObject().put("gzip", 1))
         val reply = exchange("invoke", "invoke-result", payload)

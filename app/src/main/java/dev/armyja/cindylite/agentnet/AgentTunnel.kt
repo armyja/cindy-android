@@ -49,6 +49,9 @@ internal class AgentTunnel(
     private var dataStream: Long? = null
     private var active: Long? = null
     private var dialed: Long? = null
+    @Volatile private var closing = false
+
+    fun requestClose() { closing = true }
 
     /** The relay listener has already checked the sender. Lost datagrams are retransmitted. */
     fun receive(datagram: ByteArray) {
@@ -130,6 +133,21 @@ internal class AgentTunnel(
                 if (timeout > 0) withTimeoutOrNull(timeout) { wake.receive() }
             }
         } finally {
+            // Only the pump owns the native engine. Do not flush abandoned application
+            // writes, retry RPCs or wait for a remote ACK during teardown.
+            if (closing) active?.let { id ->
+                try {
+                    command("poll", JSONObject()) // discard any stashed work first
+                    if (command("close", JSONObject().put("id", id)) == true) {
+                        val final = command("poll", JSONObject()) as JSONObject
+                        final.getJSONArray("packets").each { packet ->
+                            if (packet.getInt("link") == RELAY) onDatagram(decoder.decode(packet.getString("data")))
+                        }
+                    }
+                } catch (_: Exception) {
+                    // A failed or no longer authorized uplink cannot carry a close.
+                }
+            }
             synchronized(writes) {
                 dataStream = null
                 writes.clear()

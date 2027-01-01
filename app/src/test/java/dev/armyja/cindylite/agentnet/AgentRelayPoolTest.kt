@@ -76,6 +76,8 @@ class AgentRelayPoolTest : LocalizedTest() {
         val wire = sockets.single()
         wire.receive(a.id, "before hello")
         wire.hello()
+        assertNotNull(a.port.uplink)
+        assertSame(a.port.uplink, b.port.uplink)
         wire.receive(a.id, "one")
         wire.receive(b.id, "two")
         wire.receive("other", "ignore")
@@ -135,6 +137,19 @@ class AgentRelayPoolTest : LocalizedTest() {
         assertTrue(wire.stopped)
         assertFalse(b.port.ready)
         assertEquals(listOf("presence"), wire.commands)
+    }
+
+    @Test fun newSocketWithSameIdentityHasADifferentGeneration() {
+        val first = Peer("pc")
+        attach(first)
+        sockets.single().hello()
+        val generation = requireNotNull(first.port.uplink)
+        pool.detach(scope, first.port)
+        val replacement = Peer("pc")
+        attach(replacement)
+        sockets.last().hello()
+        assertNotSame(generation, requireNotNull(replacement.port.uplink))
+        pool.detach(scope, replacement.port)
     }
 
     @Test fun duplicatePeerAndLateCloseCannotReplaceTheCurrentChannel() {

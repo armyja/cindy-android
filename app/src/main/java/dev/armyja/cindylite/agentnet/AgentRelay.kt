@@ -28,6 +28,7 @@ internal class AgentRelay(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val closed = AtomicBoolean()
     private val tunnel = AgentTunnel(account.engine, peer, account.deviceId, name)
+    val uplink: Any? get() = if (port.ready) port.uplink else null
     @Volatile private var expires = minOf(account.expiresAt, peer.expiresAt)
 
     private fun checkCurrent() {
@@ -70,6 +71,14 @@ internal class AgentRelay(
         tunnel.send(frame)
     }
 
+    /** A normal release can send the native close before the port and engine go away.
+     * Failure/revocation uses close() directly and never sends more packets. */
+    suspend fun retire() {
+        if (!port.ready || closed.get()) return
+        tunnel.requestClose()
+        scope.coroutineContext.job.cancelAndJoin()
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         scope.cancel()
@@ -94,6 +103,7 @@ internal class RelayPort(
     val fail: (Throwable) -> Unit
 ) {
     @Volatile var ready = false
+    @Volatile var uplink: Any? = null
 }
 
 internal class AgentRelayPool(
@@ -134,6 +144,7 @@ internal class AgentRelayPool(
         private val expires: Long
     ) : WebSocketListener() {
         val ports = ConcurrentHashMap<String, RelayPort>()
+        private val generation = Any()
         lateinit var socket: WebSocket
         private val scope = CoroutineScope(SupervisorJob() + dispatcher)
         private var hello: JSONObject? = null
@@ -166,6 +177,7 @@ internal class AgentRelayPool(
                 }
                 synchronized(links) {
                     if (ports[port.id] !== port) return
+                    port.uplink = generation
                     port.ready = true
                 }
                 port.start { packet ->
