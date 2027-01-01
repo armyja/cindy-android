@@ -437,6 +437,22 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         observe(key, next)
     }
     private fun keyFor(id: String) = RecentHistory.Key(auth.accountId.orEmpty(), computer?.id.orEmpty(), id)
+
+    /** Only the visible row observes a live preview. No list sorting, storage or RPC on a text delta. */
+    internal fun taskPreview(source: String, task: Task): String {
+        val current = selected?.takeIf {
+            source == computer?.id && it.id == task.id && it.clearedAt == task.clearedAt && page == Page.CHAT
+        }
+        val key = RecentHistory.Key(auth.accountId.orEmpty(), source, task.id)
+        return previews.displayed(key, current ?: task)
+    }
+
+    internal fun buddyPreview(row: RosterBuddy): String {
+        val current = selected ?: return row.detail
+        if (!readingBuddy || page != Page.CHAT || row.computer?.id != computer?.id ||
+            row.buddy?.sessionId != current.id) return row.detail
+        return previews.displayed(keyFor(current.id), current).ifBlank { row.detail }
+    }
     private val drafts = mutableMapOf<RecentHistory.Key, String>()
     private val taskTags = mutableStateMapOf<RecentHistory.Key, List<BuddyReference>>()
     private val plugins = mutableMapOf<RecentHistory.Key, ComposerPlugin>()
@@ -1042,6 +1058,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         val snapshotAt = android.os.SystemClock.elapsedRealtime()
                         beginBoardRead(pc.id)
                         val liveRevision = taskRunningOverlay.revision(pc.id)
+                        val previewEpoch = previews.epoch
                         val taskPage = TaskApi(link, pc.id).page()
                         val now = android.os.SystemClock.elapsedRealtime()
                         workerActivity.updateSnapshot(pc.id, taskPage.workers, snapshotAt, now)
@@ -1049,7 +1066,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                             taskRunningOverlay.overlay(pc.id, taskPage.tasks, liveRevision)).map {
                             val key = RecentHistory.Key(owner.orEmpty(), pc.id, it.id)
                             observe(key, it)
-                            previews.resolve(key, it)
+                            previews.resolve(key, it, readEpoch = previewEpoch)
                         }
                         val old = collected.firstOrNull { it.computer.id == pc.id }
                         val previous = old?.tasks.orEmpty().associateBy { it.id }
@@ -1236,7 +1253,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         }
         val listed = (if (hit.task.archived) archivedBoards else boards).singleOrNull { it.computer.id == target.id }
             ?.tasks?.singleOrNull { it.id == id }
-        selected?.let { publishTask(previews.resolve(keyFor(it.id), it, messages, live)) }
+        selected?.let { publishTask(previews.resolve(keyFor(it.id), it, messages, live, readEpoch = 0)) }
         if (allDevices) {
             collectionInterrupted = collectionJob?.isActive == true
             devicesJob?.cancel()
@@ -1710,7 +1727,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val target = computers.singleOrNull { it.id == pc.id && it.enabled && it.online } ?: return
         val next = (if (task.archived) archivedBoards else boards).singleOrNull { it.computer.id == pc.id }
             ?.tasks?.singleOrNull { it.id == task.id } ?: return
-        publishTask(previews.resolve(keyFor(current.id), current, messages, live))
+        publishTask(previews.resolve(keyFor(current.id), current, messages, live, readEpoch = 0))
         depart(target)
         enterTask(next, false, ChatVisit())
         if (!connected) startLink()
@@ -2031,6 +2048,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             var listRefresh = false
             var terminal = false
             var buffer: StringBuilder? = null
+            if (sessionRpc !== link || computer?.id != sourceDeviceId) return
+            val previewEvents = mutableListOf<TaskChange>()
             val workerOpen = workerPreview?.takeIf { workerPreviewCurrent(it.token, it) }
             val localWorkerTarget = (workerOpen?.target as? WorkerTarget.Local)
                 ?.sessionId?.takeIf { workerTargetRpc === link }
@@ -2045,6 +2064,11 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     applyWorkerChanges(workerOpen.token, listOf(change), link, localWorkerTarget)
                     continue
                 }
+                val inChat = page == Page.CHAT && change.sessionId == selected?.id
+                if (!inChat && change.sessionId != null && (change.previewRow != null ||
+                        change.previewTool != null || change.text != null || change.workPatch != null)) {
+                    previewEvents += change
+                }
                 change.running?.let { running ->
                     change.sessionId?.let { taskId ->
                         applyLiveRunning(sourceDeviceId, taskId, running, change.startedAt)
@@ -2055,7 +2079,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     if (change.historyOnly) {
                         if (openingHistory?.receive(change) == true) continue
                         val patched = if (historyBusy) null else change.workPatch?.let(messages::applyWorkPatch)
-                        if (patched == null) historyRefresh = true else messages = patched
+                        if (patched == null) historyRefresh = true else {
+                            messages = patched
+                            if (patched.lastOrNull()?.work == change.workPatch?.work) previewEvents += change
+                        }
                         continue
                     }
                     if (change.hostTurn != null) {
@@ -2095,6 +2122,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                             reading.speed = reading.tracker.update(change)
                         }
                     }
+                    if (change.previewRow != null || change.previewTool != null || change.text != null)
+                        previewEvents += change
                     change.text?.let { text ->
                         val stream = buffer ?: StringBuilder(live).also { buffer = it }
                         if (!change.append || change.messageId != null && liveId != change.messageId) stream.clear()
@@ -2110,6 +2139,14 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 if (listSurface) listRefresh = true
             }
             buffer?.let { live = it.toString().takeLast(100_000) }
+            if (foreground && !signingOut && sessionRpc === link && computer?.id == sourceDeviceId) {
+                for ((id, events) in previewEvents.groupBy { it.sessionId }) {
+                    val current = selected?.takeIf { it.id == id && page == Page.CHAT }
+                    val target = current ?: (if (allDevices) collected.firstOrNull { it.computer.id == sourceDeviceId }
+                        ?.tasks.orEmpty() else tasks).firstOrNull { it.id == id } ?: continue
+                    previews.push(keyFor(target.id), target, events, if (current != null && buffer != null) live else null)
+                }
+            }
             if (!foreground && (historyRefresh || listRefresh)) {
                 resumeRead = true
                 continue
@@ -2278,6 +2315,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 val readRevision = taskRunningOverlay.revision(source)
                 val snapshotAt = android.os.SystemClock.elapsedRealtime()
                 val boardRead = beginBoardRead(source)
+                val previewEpoch = previews.epoch
                 val taskPage = remote.page()
                 val now = android.os.SystemClock.elapsedRealtime()
                 ensureActive()
@@ -2287,7 +2325,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         !foreground || page != Page.CHAT || !connected || readingBuddy)) return@launch
                 workerActivity.updateSnapshot(source, taskPage.workers, snapshotAt, now)
                 val list = workerActivity.applyTasks(source,
-                    taskRunningOverlay.overlay(source, taskPage.tasks, readRevision))
+                    taskRunningOverlay.overlay(source, taskPage.tasks, readRevision)).map {
+                    previews.resolve(keyFor(it.id), it, readEpoch = previewEpoch, selected = it.id == selected?.id)
+                }
                 taskRunningOverlay.pruneThrough(source, readRevision)
                 if (all) {
                     val current = computers.firstOrNull { it.id == source } ?: return@launch
@@ -2304,11 +2344,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 val previous = tasks.associateBy { it.id }
-                val fresh = list.map {
+                tasks = list.map {
                     if (it.id != selected?.id) observe(keyFor(it.id), it)
-                    previews.resolve(keyFor(it.id), it)
+                    it.withCachedBuddy(previous[it.id])
                 }
-                tasks = fresh.map { it.withCachedBuddy(previous[it.id]) }
                 refreshSelectedWorkerFlag(source)
                 cacheCurrent()
                 val space = workspace
@@ -2321,7 +2360,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                             if (workspace !== space) return@optional
                             buddies = buddyPositions.local(auth.accountId, computer?.id, peers.withReadPositions(buddies))
                             preloadBuddyAvatars(getApplication(), peers.map { it.avatar })
-                            val updated = space.attribute(fresh, peers)
+                            val updated = space.attribute(list, peers)
                             ensureActive()
                             if (workspace === space) {
                                 val names = updated.associateBy { it.id }
@@ -2336,7 +2375,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     }
                     try {
                         val before = attentionRevision
-                        val alerts = space.boardAlerts(fresh, buddies, boards.firstOrNull())
+                        val alerts = space.boardAlerts(list, buddies, boards.firstOrNull())
                         ensureActive()
                         if (workspace !== space || before != attentionRevision) return@launch
                         attention = alerts.items
@@ -2476,6 +2515,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val readRevision = taskRunningOverlay.revision(pc.id)
         val boardRead = beginBoardRead(pc.id)
         val epoch = collectionEpoch
+        val previewEpoch = previews.epoch
         val pageResult = withBoardLink(pc) { rpc -> TaskApi(rpc, pc.id).page() }
         currentCoroutineContext().ensureActive()
         if (!liveBoardInForeground() ||
@@ -2488,7 +2528,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val now = android.os.SystemClock.elapsedRealtime()
         workerActivity.updateSnapshot(pc.id, pageResult.workers, snapshotAt, now)
         val tasks = workerActivity.applyTasks(pc.id,
-            taskRunningOverlay.overlay(pc.id, pageResult.tasks, readRevision))
+            taskRunningOverlay.overlay(pc.id, pageResult.tasks, readRevision)).map {
+            previews.resolve(RecentHistory.Key(owner.orEmpty(), pc.id, it.id), it, readEpoch = previewEpoch)
+        }
         taskRunningOverlay.pruneThrough(pc.id, readRevision)
         val old = collected.firstOrNull { it.computer.id == pc.id }
         val merged = mergeLightBoardSnapshot(old, currentPc, tasks)
@@ -2772,6 +2814,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         val listed = if (readingBuddy && !older) buddyLists.entries
                             .firstOrNull { it.key.id == address.source }?.value?.singleOrNull { it.sessionId == id }
                         else null
+                        val previewEpoch = previews.epoch
                         val history = if (!firstRead) remote.history(id, before) else {
                             val opening = OpeningHistory(id)
                             openingHistory = opening
@@ -2810,6 +2853,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                                 live = ""
                                 liveId = null
                             }
+                            selected?.let { selected = previews.resolve(address, it, rows, live, previewEpoch) }
                             optional {
                                 val revision = activityRevision
                                 val titleAtRead = titleRevision
@@ -2826,7 +2870,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                                         estimatedStart = latest.estimatedStart, needsInput = latest.needsInput)
                                     val resolved = liveContext.merge(status, latest, contextAtRead)
                                     syncTurn(latest, resolved)
-                                    selected = previews.resolve(keyFor(id), resolved.withCachedBuddy(latest), rows)
+                                    selected = previews.resolve(address, resolved.withCachedBuddy(latest), rows, live, previewEpoch)
                                     if (resolved.orcaRole != "lead") {
                                         if (workerPreview != null) stopWorkerPreview()
                                         if (leadWorkers.isNotEmpty() || workerListLeadId != null) clearWorkers()
@@ -3280,6 +3324,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         drafts.remove(key)
         taskTags.remove(key)
         val plugin = plugins[key]
+        val beforeSend = previews.epoch
+        val queued = item.running || !queueState?.snapshot?.entries.isNullOrEmpty()
         try {
             val queue = queueState
             val at = queue?.epoch
@@ -3292,6 +3338,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             plugins.remove(key)
             if (selected?.id == item.id) {
                 attachments = emptyList()
+                if (!queued && previews.epoch == beforeSend &&
+                    queue?.snapshot?.entries?.none { it.clientId == client } != false) {
+                    previews.push(key, item, listOf(TaskChange(item.id, previewRow = optimistic)))
+                }
                 queue?.refresh()
                 if (queue?.snapshot?.entries?.none { it.clientId == client } != false) {
                     selected = selected?.let { it.copy(running = true,
@@ -4414,12 +4464,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     api?.let { remote -> viewModelScope.launch { optional { remote.unsubscribe(item.id) } } }
                 }
                 attachments = emptyList()
-                val selectedAtExit = selected?.let { previews.resolve(keyFor(it.id), it, messages, live) }
+                val selectedAtExit = selected?.let { previews.resolve(keyFor(it.id), it, messages, live, readEpoch = 0) }
                 if (selectedAtExit != null && readingBuddy && selectedAtExit.preview.isNotBlank()) {
-                    val messageAt = messages.lastOrNull {
-                        (it.role == "user" || it.role == "assistant") && !it.id.startsWith("pending/") &&
-                            it.createdAt > selectedAtExit.clearedAt
-                    }?.takeIf { previewLine(it.text) == selectedAtExit.preview }?.createdAt
+                    val messageAt = messages.latestPreview(selectedAtExit.clearedAt)
+                        ?.takeIf { it.previewText() == selectedAtExit.preview }?.previewAt
                     fun List<Buddy>.latest() = map { buddy ->
                         if (buddy.sessionId == selectedAtExit.id) buddy.copy(preview = selectedAtExit.preview,
                             messageAt = messageAt ?: buddy.messageAt.takeIf { buddy.preview == selectedAtExit.preview })

@@ -124,7 +124,14 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
     } else null
 
     fun preview(group: ChatGroup) = snippet(group)?.text.orEmpty()
-    fun preview(actor: CompanionActor) = snippet(actor)?.text.orEmpty()
+    fun preview(actor: CompanionActor): String {
+        if (!api.belongsTo(rosterOwner)) return ""
+        if (target?.actor == actor && visitOwner == rosterOwner && thread == null && roomVisible) {
+            val current = dev.armyja.cindylite.tasks.previewLine(live)
+            if (current.isNotEmpty()) return current
+        }
+        return snippet(actor)?.text.orEmpty()
+    }
 
     internal val currentOwner: String? get() = rosterOwner?.takeIf { api.belongsTo(it) }
     internal val currentActors: List<CompanionActor>

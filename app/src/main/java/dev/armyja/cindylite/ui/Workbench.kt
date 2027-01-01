@@ -122,7 +122,8 @@ private fun rememberBuddyRoster(vm: LiteModel): List<RosterBuddy> {
     val owner = cloud.currentOwner
     val partners = cloud.currentActors.map { actor ->
         val latest = cloud.snippet(actor)
-        CloudPartner(actor, cloud.unread(actor), latest?.text.orEmpty(),
+        val detail by remember(cloud, actor) { derivedStateOf { cloud.preview(actor) } }
+        CloudPartner(actor, cloud.unread(actor), detail,
             cloud.confirmedMainReadAt(actor), cloud.optimisticMainReadAt(actor),
             messageAt = latest?.createdAt, clearedAt = latest?.clearedAt ?: 0L)
     }
@@ -517,7 +518,8 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>, dual: Boolean) {
                         }
                         val target = targetOf(row)
                         ListTransition(animateRows) {
-                            RosterRow(i, count, row.title, row.detail, false, row.unread, row.avatar,
+                            val detail by remember(vm, row) { derivedStateOf { vm.buddyPreview(row) } }
+                            RosterRow(i, count, row.title, detail, false, row.unread, row.avatar,
                                 stamp = stamp(row.messageAt), compact = vm.compact, term = term,
                                 active = active.takeIf { dual },
                                 onLongClick = target?.let { selected -> { vm.fromRoster { models = selected } } }, open = open)

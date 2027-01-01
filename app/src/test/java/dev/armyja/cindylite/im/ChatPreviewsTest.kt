@@ -57,7 +57,7 @@ class ChatPreviewsTest : LocalizedTest() {
                 "reads":[{"thread_key":"main","read_seq":"1"}],
                 "members":[{"kind":"human","id":"$self","state":"joined"},
                            {"kind":"bot","id":"$peer","name":"Same","ownerActorId":"$self","state":"joined"}]
-            }""").put("messages", JSONArray().put(message(2, bot, "Reply")).put(message(1, self, "Earlier")))
+            }""").put("messages", JSONArray().put(message(2, bot, "[**Reply**](https://example.org/link)")).put(message(1, self, "Earlier")))
             "/v1/conversations/$group/snapshot" -> JSONObject("""{
                 "room":{"id":"$group","kind":"group"},
                 "reads":[{"thread_key":"main","read_seq":"1"}],
@@ -70,10 +70,10 @@ class ChatPreviewsTest : LocalizedTest() {
             "/v1/conversations/$direct/read", "/v1/conversations/$group/read" ->
                 JSONObject().put("readSeq", "2").put("conversationId", req.url.pathSegments[2])
             "/v1/conversations/$group/messages" -> when {
-                req.method == "POST" -> message(5, self, "Sent").also { sent = true }
-                sent -> JSONArray().put(message(5, self, "Sent"))
+                req.method == "POST" -> message(5, self, "**Sent**").also { sent = true }
+                sent -> JSONArray().put(message(5, self, "**Sent**"))
                 else -> JSONArray().put(message(4, self, "Thread").put("threadRootId", id(43)))
-                    .put(message(3, self, "Deleted").put("deleted", true)).put(message(2, bot, "Last\nline"))
+                    .put(message(3, self, "Deleted").put("deleted", true)).put(message(2, bot, "**Last**\n`line`"))
             }
             else -> JSONObject()
         }
@@ -217,13 +217,13 @@ class ChatPreviewsTest : LocalizedTest() {
         state.open(ConversationTarget(group = room))
         state.foreground(false)
         joinReads()
-        state.draft = "Sent"
+        state.draft = "**Sent**"
         state.send()
         joinReads()
         state.close()
         assertEquals("Sent", state.preview(room))
         state.open(ConversationTarget(group = room))
-        assertEquals("Sent", state.messages.last().text)
+        assertEquals("**Sent**", state.messages.last().text)
         state.close()
     }
 
@@ -231,7 +231,7 @@ class ChatPreviewsTest : LocalizedTest() {
         val workspace = WorkspaceApi { _, _ ->
             JSONObject("""{"collectionId":"teammates","items":[
                 {"ref":{"id":"a","kind":"bot","collectionId":"teammates"},
-                 "display":{"title":"A","subtitle":"Description","preview":"First   message"}},
+                 "display":{"title":"A","subtitle":"Description","preview":"## **First**   [message](url)"}},
                 {"ref":{"id":"b","kind":"bot","collectionId":"teammates"},
                  "display":{"title":"B","subtitle":"Description","teammateActivity":{"phase":"running"}}}
             ]}""")

@@ -403,10 +403,13 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                             },
                             change = { action -> vm.changeTask(entry.computer, task, action) }
                         ) {
+                            val preview by remember(vm, entry) {
+                                derivedStateOf { vm.taskPreview(entry.computer.id, task) }
+                            }
                             BoardRow(entry, section, today, dates, vm.compact, i == rows.lastIndex,
                                 task.buddyName ?: local?.name ?: cloud?.name,
                                 task.avatar ?: local?.avatar ?: cloud?.avatar, dual && all, term,
-                                runningAngle)
+                                runningAngle, preview)
                         }
                     }
                 }
@@ -629,7 +632,7 @@ internal fun ListSectionHeader(title: String, count: Int, collapsed: Boolean, an
 internal fun BoardRow(
     entry: BoardEntry, section: Group, today: LocalDate, dates: BoardDates, compact: Boolean,
     last: Boolean, buddy: String?, avatar: String?, showComputer: Boolean, term: String,
-    runningAngle: State<Float>?
+    runningAngle: State<Float>?, currentPreview: String = entry.preview
 ) {
     val colors = MaterialTheme.colorScheme
     val task = entry.task
@@ -642,8 +645,8 @@ internal fun BoardRow(
     val stamp = remember(entry.time, today, dates) { dates.stamp(entry.time, today) }
     val title = remember(entry.title, term, colors.primary) { boardHighlight(entry.title, term, colors.primary) }
     val snippet = entry.hit?.snippet?.takeIf { it.isNotBlank() }
-    val preview = remember(entry, term, showComputer, colors.primary) {
-        val text = snippet ?: entry.preview.takeIf { it.isNotBlank() && it != entry.title }
+    val preview = remember(entry, term, showComputer, colors.primary, currentPreview) {
+        val text = snippet ?: currentPreview.takeIf { it.isNotBlank() && it != entry.title }
         val summary = if (term.isNotEmpty() && text != null) boardExcerpt(text, term) else text
         val value = if (showComputer) listOfNotNull(entry.computer.name, summary).joinToString(" · ") else summary
         value?.let { boardHighlight(it, term, colors.primary) }

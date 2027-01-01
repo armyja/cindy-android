@@ -22,7 +22,9 @@ data class TaskChange(
     val outputTokens: Long? = null,
     val generationDurationMs: Double? = null,
     val historyOnly: Boolean = false,
-    val workPatch: WorkPatch? = null
+    val workPatch: WorkPatch? = null,
+    val previewTool: ToolCall? = null,
+    val previewRow: Message? = null
 )
 
 data class HostTurn(val runtime: String, val sequence: Long)
@@ -410,7 +412,13 @@ object TaskPush {
                     patch.keys().asSequence().any { it !in usageFields }
                 TaskChange(id, refresh = refresh, context = patch?.sessionContext())
             }
-            "local-db:messages:created", "local-db:messages:deleted",
+            "local-db:messages:created" -> {
+                val row = obj.optJSONObject("message") ?: obj.optJSONObject("row") ?: obj
+                val summary = row.takeIf { it.string("sessionId") == id &&
+                    it.string("role") in setOf("user", "assistant", "tool_use") }?.message()
+                TaskChange(id, previewRow = summary)
+            }
+            "local-db:messages:deleted",
             "local-db:session:error-persisted", "maker:interaction-request",
             "maker:interaction-dismissed", "maker:input:projection" -> TaskChange(id)
             else -> null
@@ -502,7 +510,16 @@ object TaskPush {
                 val terminal = (data?.opt("isTerminal") as? Boolean) ?: (data?.opt("willRetry") != true)
                 if (!terminal || event.continuesTurn()) null else TaskChange(id, running = false, hostTurn = mark)
             }
-            "ask_user", "plan_review", "tool_use", "tool_result", "tool_result_full" -> TaskChange(id)
+            "tool_use", "tool_result", "tool_result_full" -> {
+                // Only the tool name and a bounded preview of *inputs* reach the labeler.
+                // A tool result body never belongs on the task board.
+                val input = if (event.string("type") == "tool_use") data?.opt("input")?.toString()?.take(4096) else null
+                val tool = ToolCall(wrapper.string("persistId").orEmpty(), data?.string("toolUseId"),
+                    (data?.string("toolName") ?: data?.string("name")).orEmpty().take(128), input,
+                    mcpToolName = data?.string("mcpToolName")?.take(128))
+                TaskChange(id, previewTool = tool, hostTurn = mark)
+            }
+            "ask_user", "plan_review" -> TaskChange(id)
             else -> null
         }
     }

@@ -209,7 +209,7 @@ internal object BoardArchive {
             if (validId(id)) runBudget.read(it)?.let { runs -> unread[id] = runs }
             Task(id = id, title = it.getString("title"), workingDir = it.string("dir"),
                 agent = it.getString("agent"), model = it.getString("model"), updatedAt = it.getLong("updated"),
-                running = it.getBoolean("running"), preview = it.getString("preview"),
+                running = it.getBoolean("running"), preview = previewLine(it.getString("preview")),
                 providerId = it.string("provider"), effort = it.string("effort"),
                 needsInput = it.getBoolean("input"), completed = it.getBoolean("done"),
                 buddyId = it.string("buddy"), buddyName = it.string("name"), pinnedAt = it.millis("pinned"),

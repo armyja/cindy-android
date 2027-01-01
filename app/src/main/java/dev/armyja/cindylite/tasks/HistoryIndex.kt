@@ -30,7 +30,7 @@ internal suspend fun TaskRpc.historyIndex(
         val local = loaded.asReversed().asSequence()
             .filter { it.clientId.isNotBlank() && !it.id.startsWith("pending/") && it.tool == null &&
                 it.role in setOf("user", "lead", "worker", "session") && it.text.isNotBlank() }
-            .distinctBy { it.clientId }.map { IndexTurn(it.clientId, it.text.take(200), null, it.createdAt) }.toList()
+            .distinctBy { it.clientId }.map { IndexTurn(it.clientId, previewLine(it.text).take(200), null, it.createdAt) }.toList()
         return@withContext HistoryIndex(local, null, boundary, local = true)
     }
     val page = result as? JSONObject
@@ -53,8 +53,8 @@ internal suspend fun TaskRpc.historyIndex(
         val id = entry.string("id")?.takeIf { it.length <= 512 && it.none(Char::isISOControl) } ?: badHistory()
         if (!entry.isNull("sessionId") && entry.string("sessionId") != session) badHistory()
         val title = entry.opt("preview") as? String ?: badHistory()
-        if (seen.add(id)) turns += IndexTurn(id, title.trim().take(320),
-            entry.string("answerExcerpt")?.take(200), entry.optJSONObject("sender")?.millis("createdAt"))
+        if (seen.add(id)) turns += IndexTurn(id, previewLine(title),
+            entry.string("answerExcerpt")?.let(::previewLine)?.take(200), entry.optJSONObject("sender")?.millis("createdAt"))
     }
     HistoryIndex(turns, next, cleared)
 }

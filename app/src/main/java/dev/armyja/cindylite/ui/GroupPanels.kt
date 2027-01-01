@@ -244,7 +244,7 @@ private fun ThreadRow(thread: ChatThread, avatar: String?, clock: DateTimeFormat
     val colors = MaterialTheme.colorScheme
     val root = thread.root
     val title = remember(root, query, colors.primary) {
-        boardHighlight(boardExcerpt(root.title ?: root.preview(), query), query, colors.primary)
+        boardHighlight(boardExcerpt(root.title?.let(::previewLine) ?: root.preview(), query), query, colors.primary)
     }
     val summary = remember(thread, query, colors.primary) {
         val last = thread.latestReply
@@ -288,7 +288,7 @@ internal fun replyCount(count: Int) = tr(R.string.group_panel_replies, count)
 internal fun GroupThreadHeader(root: ChatLine, onBack: (() -> Unit)? = null, state: Conversations? = null) {
     var expanded by remember(root.id) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
-    val title = remember(root) { root.title ?: root.preview() }
+    val title = remember(root) { root.title?.let(::previewLine) ?: root.preview() }
     val sender = root.sender()
     Row(Modifier.fillMaxWidth().padding(start = if (onBack != null) 6.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically) {
