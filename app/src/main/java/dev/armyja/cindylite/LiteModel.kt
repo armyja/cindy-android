@@ -1006,7 +1006,33 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         if (!connected) startLink()
     }
 
-    internal suspend fun runAutomation(pc: Computer, schedule: Automation): TriggerResult {
+    internal class AutomationLink(
+        val key: RecentHistory.Key, val host: Computer, val visit: ChatVisit, val message: String,
+        val origin: AutomationOrigin, val encrypted: Boolean
+    )
+
+    internal fun automationLink(message: String, origin: AutomationOrigin): AutomationLink? {
+        val task = selected ?: return null
+        val host = computer ?: return null
+        if (origin.id == null || page != Page.CHAT || workerPreview != null ||
+            messages.none { it.id == message && it.automation == origin }) return null
+        return AutomationLink(keyFor(task.id), host, visit, message, origin, encrypted)
+    }
+
+    // A task link never borrows the profile's selected host or reconnects on a different PC.
+    private fun linked(link: AutomationLink, pc: Computer, rpc: TaskRpc): Boolean =
+        foreground && connected && !signingOut && !verifyingLink && !readingBuddy && workerPreview == null &&
+            page == Page.CHAT && visit === link.visit && sessionRpc === rpc && link.encrypted == encrypted &&
+            selected?.let { keyFor(it.id) } == link.key && link.key.source == pc.id &&
+            link.key.owner.isNotBlank() && computers.any { it.id == pc.id && it.enabled && it.online } &&
+            messages.any { it.id == link.message && it.automation == link.origin }
+
+    internal suspend fun runAutomation(pc: Computer, schedule: Automation, link: AutomationLink? = null): TriggerResult {
+        if (link != null) {
+            val rpc = sessionRpc ?: return TriggerResult.STALE
+            if (schedule.id != link.origin.id) return TriggerResult.STALE
+            return AutomationApi(rpc).runNow(schedule) { linked(link, pc, rpc) }
+        }
         val owner = auth.accountId ?: return TriggerResult.STALE
         val protocol = encrypted
         fun visible() = foreground && owner == auth.accountId && protocol == encrypted &&
@@ -1015,8 +1041,17 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         return readProfileDevice(pc) { rpc -> AutomationApi(rpc).runNow(schedule, ::visible) }
     }
 
-    internal suspend fun <T> readAutomations(pc: Computer, read: suspend (TaskRpc) -> T): T =
-        readProfileDevice(pc, read)
+    internal suspend fun <T> readAutomations(
+        pc: Computer, link: AutomationLink? = null, read: suspend (TaskRpc) -> T
+    ): T {
+        if (link == null) return readProfileDevice(pc, read)
+        val rpc = sessionRpc ?: throw IOException()
+        if (!linked(link, pc, rpc)) throw IOException()
+        val result = read(rpc)
+        currentCoroutineContext().ensureActive()
+        if (!linked(link, pc, rpc)) throw IOException()
+        return result
+    }
 
     /** Open a verified link to the partner's own authorized computer for its model settings. */
     internal suspend fun <T> withBuddyDevice(
@@ -3474,8 +3509,14 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 attachments = emptyList()
                 val selectedAtExit = selected?.let { previews.resolve(keyFor(it.id), it, messages, live) }
                 if (selectedAtExit != null && readingBuddy && selectedAtExit.preview.isNotBlank()) {
-                    fun List<Buddy>.latest() = map {
-                        if (it.sessionId == selectedAtExit.id) it.copy(preview = selectedAtExit.preview) else it
+                    val messageAt = messages.lastOrNull {
+                        (it.role == "user" || it.role == "assistant") && !it.id.startsWith("pending/") &&
+                            it.createdAt > selectedAtExit.clearedAt
+                    }?.takeIf { previewLine(it.text) == selectedAtExit.preview }?.createdAt
+                    fun List<Buddy>.latest() = map { buddy ->
+                        if (buddy.sessionId == selectedAtExit.id) buddy.copy(preview = selectedAtExit.preview,
+                            messageAt = messageAt ?: buddy.messageAt.takeIf { buddy.preview == selectedAtExit.preview })
+                        else buddy
                     }
                     buddies = buddies.latest()
                     localRoster = localRoster.mapValues { (pc, rows) ->

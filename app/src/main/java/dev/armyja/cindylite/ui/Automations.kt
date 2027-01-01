@@ -12,6 +12,9 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,10 +29,13 @@ import dev.armyja.cindylite.R
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.Automation
 import dev.armyja.cindylite.tasks.AutomationApi
+import dev.armyja.cindylite.tasks.AutomationConfig
+import dev.armyja.cindylite.tasks.AutomationDetail
 import dev.armyja.cindylite.tasks.AutomationRun
 import dev.armyja.cindylite.tasks.AutomationStatus
 import dev.armyja.cindylite.tasks.RunStatus
 import dev.armyja.cindylite.tasks.TriggerResult
+import dev.armyja.cindylite.tasks.TaskReference
 import dev.armyja.cindylite.tasks.canTriggerAutomation
 import kotlinx.coroutines.launch
 import dev.armyja.cindylite.tr
@@ -66,11 +72,7 @@ internal fun Automations(vm: LiteModel, back: () -> Unit) {
         }
         val online = vm.computers.filter { it.enabled && it.online }.distinctBy { it.id }
         val targets = online.filter { selected == null || it.id == selected }
-        val language = uiLanguageTag()
-        val zone = ZoneId.systemDefault()
-        val time = remember(language, zone) {
-            DateTimeFormatter.ofPattern(tr(R.string.automation_date), Locale.forLanguageTag(language)).withZone(zone)
-        }
+        val time = automationTime()
         Column(Modifier.fillMaxSize()) {
             Header(tr(R.string.automation_title), tr(R.string.automation_hint), back) {
                 IconButton(onClick = refresh, enabled = active && !vm.devicesLoading) {
@@ -125,10 +127,21 @@ private fun AutomationScope(online: List<Computer>, selected: String?, selectedN
     }
 }
 
-private suspend fun <T : Any> LiteModel.readOn(pc: Computer, load: suspend (AutomationApi) -> T): T? {
+@Composable
+private fun automationTime(): DateTimeFormatter {
+    val language = uiLanguageTag()
+    val zone = ZoneId.systemDefault()
+    return remember(language, zone) {
+        DateTimeFormatter.ofPattern(tr(R.string.automation_date), Locale.forLanguageTag(language)).withZone(zone)
+    }
+}
+
+private suspend fun <T : Any> LiteModel.readOn(
+    pc: Computer, link: LiteModel.AutomationLink? = null, load: suspend (AutomationApi) -> T
+): T? {
     val value = try {
         withTimeoutOrNull(20_000L) {
-            readAutomations(pc) { rpc -> withContext(Dispatchers.Default) { load(AutomationApi(rpc)) } }
+            readAutomations(pc, link) { rpc -> withContext(Dispatchers.Default) { load(AutomationApi(rpc)) } }
         }
     } catch (e: CancellationException) {
         throw e
@@ -166,7 +179,7 @@ private fun AutomationList(vm: LiteModel, targets: List<Computer>, time: DateTim
     }
     history?.let { (pc, schedule) ->
         key(pc.id, schedule.id) {
-            RunHistory(vm, pc, schedule, time) { changed ->
+            AutomationPanel(vm, pc, schedule.id, schedule.name, time, null) { changed ->
                 history = null
                 if (changed) refresh()
             }
@@ -186,7 +199,7 @@ private fun DateTimeFormatter.at(ms: Long): String = format(Instant.ofEpochMilli
 private fun AutomationRow(entry: Automation, time: DateTimeFormatter, open: () -> Unit) {
     Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
         shape = RoundedCornerShape(14.dp)) {
-        Row(Modifier.clickable(role = Role.Button, onClickLabel = tr(R.string.automation_history), onClick = open)
+        Row(Modifier.clickable(role = Role.Button, onClickLabel = tr(R.string.automation_open), onClick = open)
             .padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -219,12 +232,47 @@ private fun AutomationRow(entry: Automation, time: DateTimeFormatter, open: () -
     }
 }
 
+@Composable
+internal fun TaskAutomationDetail(vm: LiteModel, link: LiteModel.AutomationLink, close: () -> Unit) {
+    val id = link.origin.id ?: return
+    key(link) {
+        AutomationPanel(vm, link.host, id, link.origin.name, automationTime(), link) { close() }
+    }
+}
+
+@Composable
+private fun AutomationPanel(
+    vm: LiteModel, pc: Computer, id: String, label: String?, time: DateTimeFormatter,
+    link: LiteModel.AutomationLink?, close: (Boolean) -> Unit
+) {
+    val open: ((String) -> Unit)? = if (link != null && !vm.sending && !vm.verifyingLink && vm.connected) {
+        { session ->
+            if (link.visit === vm.visit && vm.computer?.id == pc.id) {
+                close(false)
+                vm.jump(TaskReference(session, pc.id))
+            }
+        }
+    } else null
+    AutomationDetailSheet(pc.name, label, time,
+        read = { limit -> vm.readOn(pc, link) { it.detail(id, limit) } },
+        submit = { vm.runAutomation(pc, it, link) },
+        configuration = { vm.readOn(pc, link) { it.configuration(id) } },
+        openSession = open, close = close)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RunHistory(vm: LiteModel, pc: Computer, schedule: Automation, time: DateTimeFormatter, close: (Boolean) -> Unit) {
+internal fun AutomationDetailSheet(
+    deviceName: String, label: String?, time: DateTimeFormatter = automationTime(),
+    read: suspend (Int) -> AutomationDetail?, submit: suspend (Automation) -> TriggerResult,
+    configuration: (suspend () -> AutomationConfig?)? = null,
+    openSession: ((String) -> Unit)? = null, close: (Boolean) -> Unit
+) {
     var limit by remember { mutableIntStateOf(AutomationApi.INITIAL) }
     var retry by remember { mutableIntStateOf(0) }
-    var rows by remember { mutableStateOf(emptyList<AutomationRun>()) }
+    var snapshot by remember { mutableStateOf<AutomationDetail?>(null) }
+    val schedule = snapshot?.schedule
+    val rows = snapshot?.history.orEmpty()
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
     var confirming by remember { mutableStateOf(false) }
@@ -232,13 +280,13 @@ private fun RunHistory(vm: LiteModel, pc: Computer, schedule: Automation, time: 
     var outcome by remember { mutableStateOf<TriggerResult?>(null) }
     val actions = rememberCoroutineScope()
     fun canSubmit() = !dispatching && outcome == null && !loading && !failed &&
-        canTriggerAutomation(schedule.status, rows)
+        schedule != null && canTriggerAutomation(schedule.status, snapshot?.history)
     // Keep this one-shot action out of LaunchedEffect. A rotation or remote error must
     // never repeat a run. Require the user to check history before triggering again.
-    if (confirming) LiteAlertDialog(
+    if (confirming && schedule != null) LiteAlertDialog(
         onDismissRequest = { confirming = false },
         title = { Text(tr(R.string.automation_run_confirm)) },
-        text = { Text(tr(R.string.automation_run_explain, pc.name,
+        text = { Text(tr(R.string.automation_run_explain, deviceName,
             schedule.name ?: tr(R.string.automation_untitled))) },
         dismissButton = { TextButton(onClick = { confirming = false }) { Text(tr(R.string.chat_cancel)) } },
         confirmButton = { Button(enabled = canSubmit(), onClick = {
@@ -247,7 +295,7 @@ private fun RunHistory(vm: LiteModel, pc: Computer, schedule: Automation, time: 
             dispatching = true
             actions.launch {
                 outcome = try {
-                    withTimeoutOrNull(30_000) { vm.runAutomation(pc, schedule) } ?: TriggerResult.UNCONFIRMED
+                    withTimeoutOrNull(30_000) { submit(schedule) } ?: TriggerResult.UNCONFIRMED
                 } catch (_: Exception) {
                     currentCoroutineContext().ensureActive()
                     TriggerResult.UNCONFIRMED
@@ -259,77 +307,152 @@ private fun RunHistory(vm: LiteModel, pc: Computer, schedule: Automation, time: 
     LaunchedEffect(limit, retry) {
         loading = true
         failed = false
-        val value = vm.readOn(pc) { it.runs(schedule.id, limit) }
-        rows = value.orEmpty()
-        failed = value == null
+        val value = read(limit)
+        if (value != null) snapshot = value
+        failed = value == null || value.schedule != null && value.history == null
         loading = false
     }
     val dismiss = { if (!dispatching) close(outcome != null) }
     LiteModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true, confirmValueChange = { !dispatching || it != SheetValue.Hidden })) {
-        Header(tr(R.string.automation_history), pc.name, dismiss) {
-            IconButton(onClick = { loading = true; retry++ }, enabled = !loading && !dispatching && !confirming) {
-                Icon(Icons.Rounded.Refresh, tr(R.string.wb_refresh))
+        // Keep the sheet and actions still while the computer fills in the details.
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.84f)) {
+            Header(schedule?.name ?: label ?: tr(R.string.automation_title), deviceName, dismiss) {
+                IconButton(onClick = { loading = true; retry++ }, enabled = !loading && !dispatching && !confirming) {
+                    Icon(Icons.Rounded.Refresh, tr(R.string.wb_refresh))
+                }
             }
-        }
-        LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
-            item {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(schedule.name ?: tr(R.string.automation_untitled), Modifier.weight(1f),
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 20.dp)) {
+                item {
+                    if (schedule != null) AutomationSummary(schedule, time, configuration)
+                    Button(enabled = canSubmit() && !confirming, onClick = { if (canSubmit()) confirming = true },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)) {
+                        Icon(Icons.Rounded.PlayArrow, null, Modifier.size(19.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(tr(if (dispatching) R.string.automation_dispatching else R.string.automation_run_now))
+                    }
+                    outcome?.let {
+                        Notice(when (it) {
+                            TriggerResult.SUBMITTED -> R.string.automation_submitted
+                            TriggerResult.REJECTED -> R.string.automation_rejected
+                            TriggerResult.STALE -> R.string.automation_stale
+                            TriggerResult.UNCONFIRMED -> R.string.automation_uncertain
+                        })
+                    }
+                    Text(tr(R.string.automation_history), Modifier.padding(start = 18.dp, top = 14.dp, bottom = 6.dp),
                         style = type.titleSmall, fontWeight = FontWeight.SemiBold)
-                    if (schedule.status != AutomationStatus.UNKNOWN && outcome == null) {
-                        FilledTonalButton(onClick = { if (canSubmit()) confirming = true },
-                            enabled = canSubmit() && !confirming) {
-                            Text(tr(if (dispatching) R.string.automation_dispatching else R.string.automation_run_now))
-                        }
+                }
+                items(rows, key = { it.id }) { run ->
+                    RunRow(run, time, openSession?.takeUnless { dispatching || confirming || failed || loading })
+                }
+                item {
+                    when {
+                        loading -> Notice(R.string.automation_loading)
+                        failed -> Issue(tr(if (schedule == null) R.string.automation_error
+                            else R.string.automation_history_error)) { loading = true; retry++ }
+                        schedule == null -> Notice(R.string.automation_missing_source)
+                        rows.isEmpty() -> Notice(R.string.automation_no_runs)
+                        rows.size == AutomationApi.MAX -> Text(tr(R.string.automation_limit, AutomationApi.MAX),
+                            Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                            color = colors.onSurfaceVariant, style = type.bodySmall)
+                        rows.size == limit -> TextButton(
+                            onClick = { loading = true; limit = AutomationApi.nextLimit(limit) },
+                            enabled = !dispatching && !confirming, modifier = Modifier.fillMaxWidth(),
+                        ) { Text(tr(R.string.automation_more)) }
                     }
-                }
-                outcome?.let {
-                    Notice(when (it) {
-                        TriggerResult.SUBMITTED -> R.string.automation_submitted
-                        TriggerResult.REJECTED -> R.string.automation_rejected
-                        TriggerResult.STALE -> R.string.automation_stale
-                        TriggerResult.UNCONFIRMED -> R.string.automation_uncertain
-                    })
-                }
-            }
-            items(rows, key = { it.id }) { run ->
-                val (label, tint) = when (run.status) {
-                    RunStatus.RUNNING -> R.string.automation_running to colors.primary
-                    RunStatus.SUCCESS -> R.string.automation_success to colors.secondary
-                    RunStatus.FAILED -> R.string.automation_failed to colors.error
-                    RunStatus.ABORTED -> R.string.automation_aborted to colors.tertiary
-                    RunStatus.INTERRUPTED -> R.string.automation_interrupted to colors.tertiary
-                    RunStatus.SKIPPED -> R.string.automation_skipped to colors.onSurfaceVariant
-                    RunStatus.UNKNOWN -> R.string.automation_unknown to colors.onSurfaceVariant
-                }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text(run.firedAt?.let { time.at(it) } ?: tr(R.string.automation_unknown_time), style = type.bodyMedium)
-                        run.finishedAt?.let {
-                            Text(tr(R.string.automation_finished, time.at(it)), color = colors.onSurfaceVariant,
-                                style = type.bodySmall)
-                        }
-                    }
-                    Text(tr(label), color = tint, style = type.labelMedium)
-                }
-            }
-            item {
-                when {
-                    loading -> Notice(R.string.automation_loading)
-                    failed -> Issue(tr(R.string.automation_history_error)) { loading = true; retry++ }
-                    rows.isEmpty() -> Notice(R.string.automation_no_runs)
-                    rows.size == AutomationApi.MAX -> Text(tr(R.string.automation_limit, AutomationApi.MAX),
-                        Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                        color = colors.onSurfaceVariant, style = type.bodySmall)
-                    rows.size == limit -> TextButton(
-                        onClick = { loading = true; limit = AutomationApi.nextLimit(limit) },
-                        enabled = !dispatching && !confirming, modifier = Modifier.fillMaxWidth(),
-                    ) { Text(tr(R.string.automation_more)) }
                 }
             }
         }
+    }
+}
+
+internal fun cadenceLabel(cadence: String?): String? {
+    val fields = cadence?.split(' ') ?: return null
+    if (fields.size != 5 || fields[2] != "*" || fields[3] != "*") return cadence
+    val minutes = fields[0].toIntOrNull()?.takeIf { it in 0..59 } ?: return cadence
+    val hours = fields[1].toIntOrNull()?.takeIf { it in 0..23 } ?: return cadence
+    val at = java.time.LocalTime.of(hours, minutes).toString()
+    return when (fields.last()) {
+        "*" -> tr(R.string.automation_daily, at)
+        "1-5" -> tr(R.string.automation_weekdays, at)
+        else -> cadence
+    }
+}
+
+@Composable
+private fun AutomationSummary(schedule: Automation, time: DateTimeFormatter,
+                              configuration: (suspend () -> AutomationConfig?)?) {
+    val state = when (schedule.status) {
+        AutomationStatus.ACTIVE -> R.string.automation_active
+        AutomationStatus.PAUSED -> R.string.automation_paused
+        AutomationStatus.EXPIRED -> R.string.automation_expired
+        AutomationStatus.UNKNOWN -> R.string.automation_unknown
+    }
+    val mode = when {
+        schedule.webhook -> tr(R.string.automation_webhook)
+        schedule.manual -> tr(R.string.automation_manual)
+        else -> listOfNotNull(cadenceLabel(schedule.cadence), schedule.zone).joinToString(" · ").ifBlank { null }
+    }
+    Column(Modifier.padding(horizontal = 18.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        var expanded by remember(schedule.id) { mutableStateOf(false) }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(listOfNotNull(tr(state), mode, schedule.model).joinToString(" · "), Modifier.weight(1f),
+                style = type.labelLarge, color = colors.primary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (configuration != null) TextButton(onClick = { expanded = !expanded }) {
+                Text(tr(if (expanded) R.string.wb_collapse else R.string.automation_config))
+            }
+        }
+        if (expanded && configuration != null) {
+            var loaded by remember(schedule.id, schedule.updatedAt) { mutableStateOf(false) }
+            var config by remember(schedule.id, schedule.updatedAt) { mutableStateOf<AutomationConfig?>(null) }
+            LaunchedEffect(schedule.id, schedule.updatedAt) {
+                config = configuration()
+                loaded = true
+            }
+            val data = config
+            val text = when {
+                !loaded -> tr(R.string.automation_loading)
+                data == null -> tr(R.string.automation_error)
+                else -> listOfNotNull(data.model?.takeUnless { it == schedule.model }, data.prompt)
+                    .joinToString("\n").ifBlank { tr(R.string.automation_empty_config) }
+            }
+            Text(text, Modifier.fillMaxWidth().background(colors.surfaceContainer, RoundedCornerShape(10.dp))
+                .padding(12.dp), style = type.bodyMedium)
+        }
+        schedule.nextAt?.let { Text(tr(R.string.automation_next, time.at(it)), style = type.bodyMedium) }
+        schedule.lastAt?.let { Text(tr(R.string.automation_last, time.at(it)), style = type.bodySmall,
+            color = colors.onSurfaceVariant) }
+    }
+}
+
+@Composable
+private fun RunRow(run: AutomationRun, time: DateTimeFormatter, openSession: ((String) -> Unit)?) {
+    val (label, tint) = when (run.status) {
+        RunStatus.RUNNING -> R.string.automation_running to colors.primary
+        RunStatus.SUCCESS -> R.string.automation_success to colors.secondary
+        RunStatus.FAILED -> R.string.automation_failed to colors.error
+        RunStatus.ABORTED -> R.string.automation_aborted to colors.tertiary
+        RunStatus.INTERRUPTED -> R.string.automation_interrupted to colors.tertiary
+        RunStatus.SKIPPED -> R.string.automation_skipped to colors.onSurfaceVariant
+        RunStatus.UNKNOWN -> R.string.automation_unknown to colors.onSurfaceVariant
+    }
+    val session = run.sessionId
+    val action = if (session != null && openSession != null) Modifier.clickable(
+        role = Role.Button, onClickLabel = tr(R.string.automation_open_task)
+    ) { openSession(session) } else Modifier
+    Row(Modifier.fillMaxWidth().then(action).heightIn(min = 52.dp).padding(horizontal = 18.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(Modifier.size(7.dp).background(tint, CircleShape))
+        Column(Modifier.weight(1f)) {
+            Text(run.firedAt?.let { time.at(it) } ?: tr(R.string.automation_unknown_time), style = type.bodyMedium)
+            run.finishedAt?.let { end ->
+                val elapsed = run.firedAt?.takeIf { it <= end }?.let { formatDuration(end - it) }
+                Text(listOfNotNull(tr(R.string.automation_finished, time.at(end)), elapsed).joinToString(" · "),
+                    color = colors.onSurfaceVariant, style = type.bodySmall)
+            }
+        }
+        Text(tr(label), color = tint, style = type.labelMedium)
+        if (session != null && openSession != null) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            null, Modifier.size(17.dp), tint = colors.onSurfaceVariant)
     }
 }

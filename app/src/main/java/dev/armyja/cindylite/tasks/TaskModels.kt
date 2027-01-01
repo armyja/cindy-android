@@ -79,7 +79,8 @@ data class Message(
     val taskImages: List<String> = emptyList(),
     val deliveredFiles: List<DeliveredFile> = emptyList(),
     val orcaSenderSessionId: String? = null,
-    val pictureSizes: Map<String, PictureSize> = emptyMap()
+    val pictureSizes: Map<String, PictureSize> = emptyMap(),
+    val automation: AutomationOrigin? = null
 )
 
 // JSONObject.optString may return the literal string "null" for a JSON null on Android.
@@ -165,6 +166,7 @@ internal fun JSONObject.message(): Message? {
     val tool = if (role == "tool_use") toolCall() else null
     val images = if (role == "assistant") assistantImages(content) else emptyList()
     val orca = if (role == "user") orcaMessage(meta, extractText(content)) else null
+    val automation = if (role == "user" && orca == null) meta?.optJSONObject("origin")?.automationOrigin() else null
     val body = (if (orca != null) orca.body else when (role) {
         "user", "assistant" -> extractText(content)
         "tool_use" -> tool?.let { tr(R.string.lite_tool_prefix, it.name.take(80)) }
@@ -182,19 +184,19 @@ internal fun JSONObject.message(): Message? {
         else -> "system"
     }
     val client = string("clientId").orEmpty()
-    val own = orca == null && role == "user" && client.isNotBlank() && !id.startsWith("pending/") &&
+    val own = automation == null && orca == null && role == "user" && client.isNotBlank() && !id.startsWith("pending/") &&
         !client.startsWith("question-reply:") && !client.startsWith("remote-exec-bg:") &&
         !client.startsWith("plugin-task:") && !client.startsWith("input-handoff-result:") &&
         !client.startsWith("bot-authorization-resume:") &&
         !body.startsWith("[UI_ACTION_TRIGGER]") && !optBoolean("isStreaming") && isNull("rewindAt") &&
         (content is String || fields?.string("text") == body) &&
         (isNull("agentMeta") || meta != null && meta.isOwnerInput())
-    val buddies = if (displayRole == "user") restoreBuddies(body,
+    val buddies = if (displayRole == "user" && automation == null) restoreBuddies(body,
         fields?.optJSONArray("agentReferences") ?: optJSONArray("agentReferences")) else null
     return Message(id, displayRole, buddies?.first ?: body, millis("createdAt") ?: 0, client, author = orca?.author, tool = tool,
         taskImages = images, pictureSizes = pictureSizes(content, images),
         canFork = own, canEdit = own && buddies == null && (fields == null || fields.isPlainInput()),
-        orcaSenderSessionId = orca?.senderSessionId)
+        orcaSenderSessionId = orca?.senderSessionId, automation = automation)
 }
 
 // A user row may also be automation, a forwarded instruction or another member.

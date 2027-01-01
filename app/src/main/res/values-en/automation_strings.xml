@@ -5,9 +5,9 @@
     <string name="automation_run_confirm">Run this automation now?</string>
     <string name="automation_run_explain">%1$s will run “%2$s”. This may use credits or perform external actions.</string>
     <string name="automation_dispatching">Sending…</string>
-    <string name="automation_submitted">Submitted. Refresh the history for the result.</string>
+    <string name="automation_submitted">Submitted. Check the run history for the result.</string>
     <string name="automation_rejected">The computer declined this run.</string>
-    <string name="automation_stale">The automation or computer changed. Recheck the list.</string>
+    <string name="automation_stale">The automation or computer changed. Check its current status.</string>
     <string name="automation_uncertain">Run status unknown. Refresh the history before trying again.</string>
     <string name="automation_all">All online computers</string>
     <string name="automation_missing">Computer unavailable</string>
@@ -40,4 +40,13 @@
     <string name="automation_skipped">Skipped</string>
     <string name="automation_unknown_time">Time unavailable</string>
     <string name="automation_finished">Finished %1$s</string>
+    <string name="automation_source">Automation · %1$s</string>
+    <string name="automation_open">View automation details</string>
+    <string name="automation_details">Details</string>
+    <string name="automation_missing_source">The original automation is no longer available on this computer.</string>
+    <string name="automation_open_task">Open run task</string>
+    <string name="automation_daily">Daily at %1$s</string>
+    <string name="automation_weekdays">Mon–Fri at %1$s</string>
+    <string name="automation_config">Configuration</string>
+    <string name="automation_empty_config">No additional configuration available.</string>
 </resources>

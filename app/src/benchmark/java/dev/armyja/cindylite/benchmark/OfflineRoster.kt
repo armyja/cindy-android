@@ -21,6 +21,10 @@ import dev.armyja.cindylite.tasks.Task
 import dev.armyja.cindylite.tasks.UnreadRuns
 import dev.armyja.cindylite.tasks.buildBuddyRoster
 import dev.armyja.cindylite.ui.RosterRow
+import dev.armyja.cindylite.ui.ListSectionHeader
+import dev.armyja.cindylite.ui.rememberBoardDates
+import java.time.LocalDate
+import java.time.ZoneId
 
 /** --ez roster true. Production roster rows and pure unread merge with local mark-read simulation. */
 @Composable
@@ -29,7 +33,10 @@ internal fun OfflineRoster() {
     val writer = remember {
         CompanionActor("00000000-0000-0000-0000-000000000401", "offline-writer", "小安", mac.id, "🐱")
     }
-    val now = 1_750_000_000_000L
+    val day = LocalDate.now()
+    val dates = rememberBoardDates()
+    val morning = day.atTime(9, 41).atZone(ZoneId.systemDefault())
+    val now = morning.toInstant().toEpochMilli()
     var cloudRead by remember { mutableStateOf(false) }
     var topicRead by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("点按未读伙伴模拟标记，任务未读不再点亮伙伴") }
@@ -38,6 +45,7 @@ internal fun OfflineRoster() {
             actor = writer,
             unread = !cloudRead,
             preview = "云端私信：请确认初稿",
+            messageAt = now,
             confirmedMainReadAt = if (cloudRead) now + 300 else null
         ))
     }
@@ -69,7 +77,9 @@ internal fun OfflineRoster() {
     val rows = remember(cloud, local, boards) {
         buildBuddyRoster(cloud, local, boards, account = "offline", cloudAccount = "offline")
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+    var people by remember { mutableStateOf(true) }
+    var groups by remember { mutableStateOf(true) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("离线伙伴未读样例", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = {
@@ -80,8 +90,11 @@ internal fun OfflineRoster() {
         }
         Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
-        rows.forEachIndexed { index, row ->
-            RosterRow(index, rows.size, row.title, row.detail, false, row.unread, row.avatar) {
+        ListSectionHeader("伙伴", rows.size, !people, false) { people = !people }
+        if (people) rows.forEachIndexed { index, row ->
+            RosterRow(index, rows.size, row.title, row.detail, false, row.unread, row.avatar,
+                stamp = dates.stamp(morning.takeIf { row.messageAt != null }, day),
+                onLongClick = { note = "Long press " + row.title }) {
                 when {
                     row.actor != null -> {
                         if (!cloudRead) {
@@ -104,6 +117,13 @@ internal fun OfflineRoster() {
                     else -> note = "${row.title} 已是已读状态"
                 }
             }
+        }
+        ListSectionHeader("群聊", 2, !groups, false) { groups = !groups }
+        if (groups) {
+            RosterRow(0, 2, "设计讨论", "下一版改动已确认", true, true,
+                stamp = dates.stamp(morning.minusDays(1), day)) { note = "Group" }
+            RosterRow(1, 2, "名字很长的测试群聊用于检查年份时间还有未读点的位置", "已归档", true, false,
+                stamp = dates.stamp(morning.minusYears(1), day)) { note = "Older" }
         }
     }
 }

@@ -498,6 +498,16 @@ internal fun Timeline(
     var expanded by remember(stateKey) { mutableStateOf(reading?.expanded.orEmpty()) }
     var reportOverrides by remember(stateKey) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var reportReveal by remember(stateKey) { mutableStateOf<String?>(null) }
+    var automation by remember(controller?.visit, controller?.account, controller?.encrypted, stateKey) {
+        mutableStateOf<dev.armyja.cindylite.LiteModel.AutomationLink?>(null)
+    }
+    val openAutomation: ((Part) -> Unit)? =
+        if (controller != null && room == null && !controller.readingBuddy) {
+            { row -> row.automation?.let { automation = controller.automationLink(row.key.substringBeforeLast('/'), it) } }
+        } else null
+    if (controller != null) automation?.let { link ->
+        TaskAutomationDetail(controller, link) { automation = null }
+    }
     val locales = LocalConfiguration.current.locales
     val slices = remember(locales) { MessageSlices<Part>() }
     val anchorId = controller?.targetMessage
@@ -732,7 +742,7 @@ internal fun Timeline(
                 } else if (row.taskPictures.isNotEmpty()) {
                     if (controller != null) key(controller.visit, controller.sessionRpc) {
                         CloudMedia(row.taskPictures, emptyMap(), connected && !controller.verifyingLink, false,
-                            taskGallery = true, sizeOf = { row.pictureSizes[it] ?: controller.taskPictureSize(it) }) { url, thumbnail ->
+                            taskGallery = true, sizeOf = { row.pictureSizes[it] ?: controller.taskPictureSize(it) }) { url, thumbnail, _ ->
                             controller.taskPicture(row.pictureOwner, url, thumbnail)
                         }
                     }
@@ -758,7 +768,7 @@ internal fun Timeline(
                     if (!streaming && row.key == entrance?.key) entrance else null,
                     if (streaming && (persistId == null || row.card == null)) null else controller,
                     if (streaming) null else room, if (streaming) liveCard else null,
-                    reportOverrides, searchQuery, reportReveal, ::toggleReply) { id, expanded ->
+                    reportOverrides, searchQuery, reportReveal, ::toggleReply, openAutomation) { id, expanded ->
                         toggleCardExpanded(row.key, id, expanded)
                     }
             }
@@ -817,6 +827,7 @@ internal data class Part(
     val pictureOwner: String = "", val taskPictures: List<String> = emptyList(),
     val delivery: dev.armyja.cindylite.tasks.DeliveredFile? = null,
     val reportParts: List<Part> = emptyList(),
+    val automation: dev.armyja.cindylite.tasks.AutomationOrigin? = null,
     val dispatch: WorkerDispatch? = null, val fold: ReplyFold? = null,
     val pictureSizes: Map<String, dev.armyja.cindylite.tasks.PictureSize> = emptyMap()
 )
@@ -866,11 +877,13 @@ internal fun historyParts(
             if (fold != null) {
                 if (fold.open) rowParts.forEach { add(it.copy(fold = fold)) }
                 else add(rowParts.first().copy(last = true, fold = fold))
-            } else if (isCollapsibleReportRole(row.role) && rowParts.isNotEmpty()) {
+            } else if ((isCollapsibleReportRole(row.role) || row.automation != null) && rowParts.isNotEmpty()) {
                 // One logical report owns every split fragment so collapse can never leak later pieces.
                 val first = rowParts.first()
                 val full = first.fullText.ifEmpty { row.text }
                 add(first.copy(
+                    role = if (row.automation != null) "automation" else row.role,
+                    automation = row.automation,
                     text = full,
                     fullText = full,
                     first = true,
@@ -1034,7 +1047,8 @@ private fun MutableList<Part>.richParts(message: Message, segments: List<CardSeg
     val full = if (streaming) "" else segments.copyText()
     for ((index, part) in parts.withIndex()) {
         add(part.copy(key = message.id + "/" + index, first = index == 0, last = index == parts.lastIndex,
-            fullText = full, cloudImages = if (index == 0) message.imageIds else emptyList()))
+            fullText = full, cloudImages = if (index == 0) message.imageIds else emptyList(),
+            mediaLabels = message.mediaLabels, pictureSizes = message.pictureSizes))
     }
 }
 
@@ -1045,7 +1059,8 @@ internal fun MutableList<Part>.splitMessage(
     if (start == 0 && text.isBlank()) {
         if (message.imageIds.isNotEmpty()) {
             add(Part(message.id + "/0", message.role, message.createdAt, "", "", true, true, false, 0,
-                author = message.author, cloudImages = message.imageIds, mediaLabels = message.mediaLabels))
+                author = message.author, cloudImages = message.imageIds, mediaLabels = message.mediaLabels,
+                pictureSizes = message.pictureSizes))
         }
         return
     }
@@ -1075,7 +1090,8 @@ internal fun MutableList<Part>.splitMessage(
         add(Part(message.id + "/" + index++, message.role, message.createdAt,
             fragment, if (!streaming) text else "",
             start == 0, next == text.length, insideCode, start, message.author, message.tool,
-            client = message.clientId, cloudImages = message.imageIds, mediaLabels = message.mediaLabels))
+            client = message.clientId, cloudImages = message.imageIds, mediaLabels = message.mediaLabels,
+            pictureSizes = message.pictureSizes))
         if (next < text.length && fragment.contains(fence)) {
             for (line in fragment.lineSequence()) if (line.isFence()) insideCode = !insideCode
         }
@@ -1099,14 +1115,15 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                         reportSearchQuery: String? = null,
                         reportRevealId: String? = null,
                         onReplyToggle: ((Part) -> Unit)? = null,
+                        openAutomation: ((Part) -> Unit)? = null,
                         onReportExpanded: ((String, Boolean) -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     val user = part.role == "user"
     val error = part.role == "error"
-    if (isCollapsibleReportRole(part.role) && part.reportParts.isNotEmpty()) {
+    if ((isCollapsibleReportRole(part.role) || part.automation != null) && part.reportParts.isNotEmpty()) {
         val reportId = part.key.substringBeforeLast('/')
         WorkerReportPart(part, reportOverrides, reportSearchQuery, reportRevealId == reportId,
-            onReportExpanded ?: { _, _ -> }, showSelection, controller)
+            onReportExpanded ?: { _, _ -> }, showSelection, controller, openAutomation)
         return
     }
     if (part.role == "system") {
@@ -1184,7 +1201,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
             }
             if (room != null && part.cloudImages.isNotEmpty()) key(room.target?.key) {
                 CloudMedia(part.cloudImages, part.mediaLabels, room.ready, user, sizeOf = {
-                    room.line(part.key.substringBeforeLast('/'))?.pictureSizes?.get(it) ?: room.previewSize(it)
+                    part.pictureSizes[it] ?: room.previewSize(it)
                 }, load = room::preview)
             }
         }

@@ -6,6 +6,8 @@ import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -94,7 +96,7 @@ internal fun GroupPreview(group: Conversations) {
 internal fun CloudMedia(
     ids: List<String>, labels: Map<String, String>, ready: Boolean, mine: Boolean,
     taskGallery: Boolean = false, sizeOf: (String) -> PictureSize? = { null },
-    load: suspend (String, Boolean) -> TaskAttachment?
+    load: suspend (String, Boolean, (PictureSize) -> Unit) -> TaskAttachment?
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val multiple = ids.size > 1
@@ -105,26 +107,29 @@ internal fun CloudMedia(
     val latest by rememberUpdatedState(load)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val limit = minOf(maxWidth, if (taskGallery) 338.dp else 278.dp)
-        LazyRow(Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        // No animation for known dimensions. Smooth the first correction on hosts
+        // that supplied no bounds until an authorized thumbnail became available.
+        val unknown = remember(ids) { !taskGallery && ids.any { sizeOf(it) == null } }
+        val row = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+        LazyRow(if (unknown && LocalMotion.current) row.animateContentSize(tween(150)) else row,
             horizontalArrangement = Arrangement.spacedBy(6.dp, if (mine) Alignment.End else Alignment.Start)) {
             items(ids.distinct(), key = { it }) { id ->
-                // A URL without dimensions gets a fixed height for this visit. Only
-                // its width changes during decode. A later visit can use cached bounds.
-                val hint = remember(id) { sizeOf(id) }
+                var learned by remember(id) { mutableStateOf<PictureSize?>(null) }
+                var retry by remember { mutableIntStateOf(0) }
+                var file by remember(id, ready, retry) { mutableStateOf<TaskAttachment?>(null) }
+                val hint = sizeOf(id) ?: learned ?: file?.pictureSize?.takeUnless { taskGallery }
                 val frame = if (hint == null) PictureFrame(limit, when {
                     multiple -> maxHeight
                     taskGallery -> minOf(188.dp, limit * .625f)
                     else -> minOf(152.dp, limit * .6f)
                 }) else pictureFrame(hint, limit, maxHeight)
-                var retry by remember { mutableIntStateOf(0) }
-                var file by remember(id, ready, retry) { mutableStateOf<TaskAttachment?>(null) }
                 var done by remember(id, ready, retry) { mutableStateOf(false) }
                 var failure by remember(id, ready, retry) { mutableStateOf<String?>(null) }
                 LaunchedEffect(id, ready, retry, lifecycle) {
                     if (ready) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                         if (done) return@repeatOnLifecycle
                         try {
-                            file = latest(id, true)?.takeIf {
+                            file = latest(id, true) { learned = it }?.takeIf {
                                 it.isImagePreview() || it.mime == CHAT_MARKDOWN || it.mime == CHAT_FILE_STUB
                             }
                         } catch (error: java.io.IOException) {
@@ -136,10 +141,10 @@ internal fun CloudMedia(
                 val item = file
                 val colors = MaterialTheme.colorScheme
                 when {
-                    item?.mime == CHAT_MARKDOWN -> CloudMarkdown(item) { latest(id, false) }
+                    item?.mime == CHAT_MARKDOWN -> CloudMarkdown(item) { latest(id, false) {} }
                     item?.mime == CHAT_FILE_STUB -> CloudFileCard(item.name, ready,
-                        load = { latest(id, false) })
-                    item != null -> AttachmentPreview(item, frame = frame, original = { latest(id, false) })
+                        load = { latest(id, false) {} })
+                    item != null -> AttachmentPreview(item, frame = frame, original = { latest(id, false) {} })
                     !done && isChatMarkdown(labels[id].orEmpty(), null) ->
                         MarkdownFileRow(labels[id].orEmpty(), null)
                     else -> {

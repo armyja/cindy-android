@@ -46,6 +46,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,6 +92,20 @@ internal class BoardDates(language: String) {
     val time = DateTimeFormatter.ofPattern(tr(R.string.wb_time_pattern), locale)
     val monthDay = DateTimeFormatter.ofPattern(tr(R.string.wb_date_pattern), locale)
     val full = DateTimeFormatter.ofPattern(tr(R.string.wb_year_pattern), locale)
+
+    fun stamp(updated: java.time.ZonedDateTime?, today: LocalDate): String = when {
+        updated == null -> ""
+        updated.toLocalDate() == today -> updated.format(time)
+        updated.toLocalDate() == today.minusDays(1) -> tr(R.string.wb_yesterday)
+        updated.year != today.year -> updated.format(full)
+        else -> updated.format(monthDay)
+    }
+}
+
+@Composable
+internal fun rememberBoardDates(): BoardDates {
+    val language = uiLanguageTag()
+    return remember(language) { BoardDates(language) }
 }
 
 private fun String.projectName() = trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
@@ -237,8 +252,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
     }
     val animateRunning = vm.animate && resumed
     val today = LocalDate.now()
-    val language = uiLanguageTag()
-    val dates = remember(language) { BoardDates(language) }
+    val dates = rememberBoardDates()
     val entries = remember(boards, archived, archiveTargets) {
         val visible = if (archived) boards.filter { it.computer.id in archiveTargets } else boards
         boardEntries(visible, archived)
@@ -330,14 +344,8 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            if (projects.size > 1 || project != null) BoardFilter(tr(R.string.wb_all_projects), project, projects, { it.projectName() },
-                detail = { it }) { project = it; resetPosition() }
-            BoardFilter(tr(R.string.wb_all_statuses), status, Group.entries,
-                { it.label }) { status = it; resetPosition() }
-            BoardFilter(tr(R.string.wb_all_time), period, Period.entries, { it.label }) { period = it; resetPosition() }
-        }
+        BoardFilters(projects, project, status, period,
+            { project = it; resetPosition() }, { status = it; resetPosition() }, { period = it; resetPosition() })
         val content: @Composable () -> Unit = {
             LazyColumn(state = scroll, modifier = Modifier.fillMaxSize(), overscrollEffect = null,
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = dockClearance)) {
@@ -520,6 +528,21 @@ private fun ScopePicker(vm: LiteModel, choose: (Computer?) -> Unit) {
 }
 
 @Composable
+internal fun BoardFilters(
+    projects: List<String>, project: String?, status: Group?, period: Period?,
+    projectChanged: (String?) -> Unit, statusChanged: (Group?) -> Unit, periodChanged: (Period?) -> Unit
+) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+        .padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        if (projects.size > 1 || project != null) BoardFilter(tr(R.string.wb_all_projects), project, projects, { it.projectName() },
+            detail = { it }, update = projectChanged)
+        BoardFilter(tr(R.string.wb_all_statuses), status, Group.entries,
+            { it.label }, update = statusChanged)
+        BoardFilter(tr(R.string.wb_all_time), period, Period.entries, { it.label }, update = periodChanged)
+    }
+}
+
+@Composable
 private fun <T : Any> BoardFilter(
     all: String, selected: T?, options: List<T>, title: (T) -> String, detail: ((T) -> String)? = null,
     update: (T?) -> Unit
@@ -608,15 +631,21 @@ private fun Group.tint(): Color = when (this) {
 
 @Composable
 internal fun GroupHeader(section: Group, count: Int, collapsed: Boolean, animate: Boolean, toggle: () -> Unit) {
+    ListSectionHeader(section.label, count, collapsed, animate, section.tint(), toggle)
+}
+
+@Composable
+internal fun ListSectionHeader(title: String, count: Int, collapsed: Boolean, animate: Boolean,
+                               tint: Color = MaterialTheme.colorScheme.onSurfaceVariant, toggle: () -> Unit) {
     val angle = animateFloatAsState(if (collapsed) -90f else 0f,
         if (animate) spring(dampingRatio = .92f, stiffness = 730f) else snap(), label = "Task section")
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = if (collapsed) tr(R.string.wb_expand) else tr(R.string.wb_collapse), onClick = toggle)
         .padding(horizontal = 4.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(section.label, Modifier.semantics { heading() }, fontWeight = FontWeight.SemiBold,
+        Text(title, Modifier.semantics { heading() }, fontWeight = FontWeight.SemiBold,
             style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(count.toString(), Modifier.padding(start = 7.dp)
-            .background(section.tint().copy(alpha = .14f), CircleShape).padding(horizontal = 7.dp, vertical = 1.dp),
-            style = MaterialTheme.typography.labelSmall, color = section.tint())
+            .background(tint.copy(alpha = .14f), CircleShape).padding(horizontal = 7.dp, vertical = 1.dp),
+            style = MaterialTheme.typography.labelSmall, color = tint)
         Spacer(Modifier.weight(1f))
         Icon(Icons.Rounded.KeyboardArrowDown, if (collapsed) tr(R.string.wb_expand) else tr(R.string.wb_collapse),
             Modifier.size(18.dp).graphicsLayer { rotationZ = angle.value }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -637,73 +666,79 @@ internal fun BoardRow(
         entry.unread -> Group.RECENT.tint()
         else -> entry.group.tint()
     }
-    val stamp = remember(entry.time, today, dates) {
-        val updated = entry.time
-        when {
-            updated == null -> ""
-            updated.toLocalDate() == today -> updated.format(dates.time)
-            updated.toLocalDate() == today.minusDays(1) -> tr(R.string.wb_yesterday)
-            updated.year != today.year -> updated.format(dates.full)
-            else -> updated.format(dates.monthDay)
+    val stamp = remember(entry.time, today, dates) { dates.stamp(entry.time, today) }
+    val title = remember(entry.title, term, colors.primary) { boardHighlight(entry.title, term, colors.primary) }
+    val snippet = entry.hit?.snippet?.takeIf { it.isNotBlank() }
+    val preview = remember(entry, term, showComputer, colors.primary) {
+        val text = snippet ?: entry.preview.takeIf { it.isNotBlank() && it != entry.title }
+        val summary = if (term.isNotEmpty() && text != null) boardExcerpt(text, term) else text
+        val value = if (showComputer) listOfNotNull(entry.computer.name, summary).joinToString(" · ") else summary
+        value?.let { boardHighlight(it, term, colors.primary) }
+    }
+    WorkbenchListRow(title, preview, stamp, entry.unread, compact, last,
+        previewLines = if (snippet != null) 2 else 1,
+        beforeTitle = {
+            if (!task.archived && task.manuallyCompleted && entry.group != Group.DONE) {
+                Icon(Icons.Rounded.CheckCircle, tr(R.string.wb_marked_done), Modifier.size(14.dp), tint = colors.secondary)
+                Spacer(Modifier.width(4.dp))
+            }
+        },
+        status = if (error || section == Group.PINNED && entry.group == Group.DONE) ({
+            Icon(if (error) Icons.Rounded.Error else Icons.Rounded.CheckCircle, null, Modifier.size(13.dp), tint = tint)
+            Spacer(Modifier.width(3.dp))
+            Text(if (error) tr(R.string.wb_error) else entry.group.label, color = tint, style = MaterialTheme.typography.labelMedium)
+        }) else null
+    ) { size ->
+        val icon = when {
+            error -> Icons.Rounded.ErrorOutline
+            entry.group == Group.ARCHIVED -> Icons.Rounded.Archive
+            entry.group == Group.ACTION && !entry.unread -> Icons.Rounded.PanTool
+            task.agent == "codex" -> Icons.Rounded.Terminal
+            task.agent == "claude-code" -> Icons.Rounded.Code
+            task.agent == "pi" -> Icons.Rounded.AutoAwesome
+            else -> Icons.Rounded.Forum
+        }
+        RunningRingBox(running = entry.active, size = size, animate = animateRunning) {
+            if (buddy != null || avatar != null) BuddyAvatar(buddy ?: tr(R.string.wb_buddy), avatar, size)
+            else Box(Modifier.size(size).background(tint.copy(alpha = .12f), CircleShape),
+                contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(17.dp), tint = tint) }
         }
     }
-    val horizontal = 3.dp
+}
+
+/** Flat task, buddy and group rows share the avatar column, text baselines and timestamp gutter. */
+@Composable
+internal fun WorkbenchListRow(
+    title: AnnotatedString, preview: AnnotatedString?, stamp: String, unread: Boolean, compact: Boolean,
+    last: Boolean, modifier: Modifier = Modifier, previewLines: Int = 1,
+    beforeTitle: @Composable () -> Unit = {}, status: (@Composable () -> Unit)? = null,
+    avatar: @Composable (Dp) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
     val size = if (compact) 28.dp else 34.dp
+    val horizontal = 3.dp
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = if (compact) 7.dp else 11.dp)
+        Row(modifier.fillMaxWidth().padding(horizontal = horizontal, vertical = if (compact) 7.dp else 11.dp)
             .heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically) {
-            val icon = when {
-                error -> Icons.Rounded.ErrorOutline
-                entry.group == Group.ARCHIVED -> Icons.Rounded.Archive
-                entry.group == Group.ACTION && !entry.unread -> Icons.Rounded.PanTool
-                task.agent == "codex" -> Icons.Rounded.Terminal
-                task.agent == "claude-code" -> Icons.Rounded.Code
-                task.agent == "pi" -> Icons.Rounded.AutoAwesome
-                else -> Icons.Rounded.Forum
-            }
-            RunningRingBox(running = entry.active, size = size, animate = animateRunning) {
-                if (buddy != null || avatar != null) BuddyAvatar(buddy ?: tr(R.string.wb_buddy), avatar, size)
-                else Box(Modifier.size(size).background(tint.copy(alpha = .12f), CircleShape),
-                    contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(17.dp), tint = tint) }
-            }
+            Box(Modifier.size(size), contentAlignment = Alignment.Center) { avatar(size) }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!task.archived && task.manuallyCompleted && entry.group != Group.DONE) {
-                        Icon(Icons.Rounded.CheckCircle, tr(R.string.wb_marked_done), Modifier.size(14.dp), tint = colors.secondary)
-                        Spacer(Modifier.width(4.dp))
-                    }
-                    val title = remember(entry.title, term, colors.primary) {
-                        boardHighlight(entry.title, term, colors.primary)
-                    }
+                    beforeTitle()
                     Text(title, Modifier.weight(1f), fontSize = if (compact) 15.sp else 16.sp,
                         lineHeight = 21.sp, fontWeight = FontWeight.Medium, color = colors.onSurface,
                         maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.width(8.dp))
-                    if (entry.unread) {
+                    if (unread) {
                         UnreadDot()
                         Spacer(Modifier.width(5.dp))
                     }
-                    if (error || (section == Group.PINNED && entry.group == Group.DONE)) {
-                        Icon(if (error) Icons.Rounded.Error else Icons.Rounded.CheckCircle,
-                            null, Modifier.size(13.dp), tint = tint)
-                        Spacer(Modifier.width(3.dp))
-                        Text(if (error) tr(R.string.wb_error) else entry.group.label, color = tint, style = MaterialTheme.typography.labelMedium)
-                    } else if (stamp.isNotEmpty()) {
-                        Text(stamp, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    }
+                    if (status != null) status()
+                    else if (stamp.isNotEmpty()) Text(stamp, maxLines = 1,
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
-                val snippet = entry.hit?.snippet?.takeIf { it.isNotBlank() }
-                val preview = remember(entry, term, showComputer, colors.primary) {
-                    val text = snippet ?: entry.preview.takeIf { it.isNotBlank() && it != entry.title }
-                    val summary = if (term.isNotEmpty() && text != null) boardExcerpt(text, term) else text
-                    val value = if (showComputer) listOfNotNull(entry.computer.name, summary).joinToString(" · ") else summary
-                    value?.let { boardHighlight(it, term, colors.primary) }
-                }
-                if (preview != null) {
-                    Text(preview, color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 19.sp,
-                        maxLines = if (snippet != null) 2 else 1, overflow = TextOverflow.Ellipsis)
-                }
+                if (preview != null) Text(preview, color = colors.onSurfaceVariant, fontSize = 13.sp,
+                    lineHeight = 19.sp, maxLines = previewLines, overflow = TextOverflow.Ellipsis)
             }
         }
         if (!last) HorizontalDivider(Modifier.padding(start = horizontal + size + 10.dp, end = horizontal),
@@ -711,7 +746,6 @@ internal fun BoardRow(
     }
 }
 
-/** A small arc just outside the icon/avatar. Draws outside its layout bounds so row height stays fixed. */
 @Composable
 private fun RunningRingBox(
     running: Boolean, size: Dp, animate: Boolean, content: @Composable BoxScope.() -> Unit

@@ -2,6 +2,7 @@ package dev.armyja.cindylite.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -89,20 +90,21 @@ internal fun BoardRefresh(busy: Boolean, onRefresh: () -> Unit, content: @Compos
         })
     }) {
         content()
-        Surface(Modifier.align(Alignment.TopCenter).clearAndSetSemantics { }.graphicsLayer {
+        // A Surface consumes pointer hits even at alpha zero. At rest this translated
+        // layer sits over the status filter, so draw the badge without an input node.
+        Row(Modifier.align(Alignment.TopCenter).clearAndSetSemantics { }.graphicsLayer {
             val progress = (pull.floatValue / trigger).coerceIn(0f, 1f)
             alpha = (progress * 2).coerceAtMost(1f)
             translationY = -size.height + (size.height + 8.dp.toPx()) * (progress * 1.5f).coerceAtMost(1f)
-        }, color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = CircleShape) {
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Icon(if (manual) Icons.Rounded.Sync else Icons.Rounded.ArrowDownward, null,
-                    Modifier.size(15.dp).graphicsLayer {
-                        rotationZ = if (manual) 0f else 180f * (pull.floatValue / trigger).coerceAtMost(1f)
-                    })
-                Text(if (manual) tr(R.string.wb_syncing) else if (armed) tr(R.string.wb_release_refresh) else tr(R.string.wb_pull_refresh),
-                    style = MaterialTheme.typography.labelMedium)
-            }
+        }.background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Icon(if (manual) Icons.Rounded.Sync else Icons.Rounded.ArrowDownward, null,
+                Modifier.size(15.dp).graphicsLayer {
+                    rotationZ = if (manual) 0f else 180f * (pull.floatValue / trigger).coerceAtMost(1f)
+                })
+            Text(if (manual) tr(R.string.wb_syncing) else if (armed) tr(R.string.wb_release_refresh) else tr(R.string.wb_pull_refresh),
+                style = MaterialTheme.typography.labelMedium)
         }
     }
 }

@@ -17,7 +17,9 @@ internal data class CloudPartner(
     val unread: Boolean,
     val preview: String = "",
     val confirmedMainReadAt: Long? = null,
-    val optimisticMainReadAt: Long? = null
+    val optimisticMainReadAt: Long? = null,
+    val messageAt: Long? = null,
+    val clearedAt: Long = 0
 )
 
 internal data class RosterBuddy(
@@ -28,7 +30,8 @@ internal data class RosterBuddy(
     val unread: Boolean,
     val actor: CompanionActor? = null,
     val computer: Computer? = null,
-    val buddy: Buddy? = null
+    val buddy: Buddy? = null,
+    val messageAt: Long? = null
 )
 
 /**
@@ -85,10 +88,15 @@ internal fun buildBuddyRoster(
                 val state = readAt?.let { row.unread.readThrough(it) } ?: row.unread
                 state.count > 0
             } == true
+            // Never pair one source's text with another source's timestamp. A confirmed
+            // clear also prevents an old desktop preview from filling an empty cloud chat.
+            val localPreview = buddy?.takeIf { partner.clearedAt == 0L || (it.messageAt ?: 0L) > partner.clearedAt }
+            val useCloud = partner.preview.isNotBlank()
             rows.add(RosterBuddy(
                 key = "cloud/${actor.id}",
                 title = actor.name.ifBlank { buddy?.name.orEmpty() },
-                detail = partner.preview.ifBlank { buddy?.preview.orEmpty() },
+                detail = if (useCloud) partner.preview else localPreview?.preview.orEmpty(),
+                messageAt = if (useCloud) partner.messageAt else localPreview?.messageAt,
                 avatar = actor.avatar ?: buddy?.avatar,
                 unread = partner.unread || localUnread,
                 actor = actor,
@@ -104,6 +112,7 @@ internal fun buildBuddyRoster(
             key = "local/${computer.id}/${buddy.id}",
             title = buddy.name,
             detail = buddy.preview,
+            messageAt = buddy.messageAt,
             avatar = buddy.avatar,
             unread = buddy.unread.count > 0,
             computer = computer,

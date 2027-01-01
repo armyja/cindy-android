@@ -5,9 +5,9 @@
     <string name="automation_run_confirm">立即运行这项自动化？</string>
     <string name="automation_run_explain">将由「%1$s」执行「%2$s」。可能消耗额度或执行外部操作。</string>
     <string name="automation_dispatching">提交中…</string>
-    <string name="automation_submitted">已提交，请刷新记录查看执行结果。</string>
+    <string name="automation_submitted">已提交，执行结果以运行记录为准。</string>
     <string name="automation_rejected">电脑未接受这次运行。</string>
-    <string name="automation_stale">计划或设备已变化，请返回列表刷新后核对。</string>
+    <string name="automation_stale">计划或设备状态有变化，请重新核对。</string>
     <string name="automation_uncertain">暂时无法确认是否已运行。请先刷新记录，避免重复执行。</string>
     <string name="automation_all">全部在线电脑</string>
     <string name="automation_missing">所选电脑不可用</string>
@@ -40,4 +40,13 @@
     <string name="automation_skipped">已跳过</string>
     <string name="automation_unknown_time">时间未知</string>
     <string name="automation_finished">结束于 %1$s</string>
+    <string name="automation_source">自动化 · %1$s</string>
+    <string name="automation_open">查看自动化详情</string>
+    <string name="automation_details">详情</string>
+    <string name="automation_missing_source">在这台电脑上找不到原自动化，可能已删除或不可访问。</string>
+    <string name="automation_open_task">查看运行任务</string>
+    <string name="automation_daily">每天 %1$s</string>
+    <string name="automation_weekdays">周一至周五 %1$s</string>
+    <string name="automation_config">查看配置</string>
+    <string name="automation_empty_config">没有更多可展示的配置。</string>
 </resources>

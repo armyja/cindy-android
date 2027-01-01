@@ -20,6 +20,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -63,7 +65,8 @@ internal fun isCollapsibleReportRole(role: String): Boolean = role == "worker" |
 
 /** Resolve a search-targeted report/Lead message without ever promoting ordinary user text. */
 internal fun workerReportRevealId(row: Message?, searchQuery: String?): String? {
-    if (row == null || searchQuery.isNullOrBlank() || !isCollapsibleReportRole(row.role)) return null
+    if (row == null || searchQuery.isNullOrBlank() ||
+        (!isCollapsibleReportRole(row.role) && row.automation == null)) return null
     return row.id.takeIf { row.text.contains(searchQuery, ignoreCase = true) }
 }
 
@@ -171,7 +174,8 @@ internal fun WorkerReportPart(
     searchRevealed: Boolean,
     onExpandedChange: (String, Boolean) -> Unit,
     showSelection: (MessageSelection, Revision?) -> Unit,
-    controller: LiteModel?
+    controller: LiteModel?,
+    openAutomation: ((Part) -> Unit)? = null
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -180,7 +184,10 @@ internal fun WorkerReportPart(
     val expanded = workerReportExpanded(overrides, reportId, searchQuery, part.fullText, overflow, searchRevealed)
     val showToggle = workerCardCanToggle(overflow, overrides[reportId])
     val toggleLabel = tr(if (expanded) R.string.worker_report_collapse else R.string.worker_report_expand)
-    val author = part.author?.takeIf { it.isNotBlank() }
+    val automation = part.automation
+    val author = if (automation != null) {
+        automation.name?.let { tr(R.string.automation_source, it) } ?: tr(R.string.automation_title)
+    } else part.author?.takeIf { it.isNotBlank() }
         ?: tr(if (part.role == "lead") R.string.orca_sender_lead else R.string.orca_sender_worker)
     val stamp = if (part.createdAt > 0) remember(part.createdAt) {
         Instant.ofEpochMilli(part.createdAt).atZone(ZoneId.systemDefault()).format(reportTimeFormat)
@@ -195,7 +202,7 @@ internal fun WorkerReportPart(
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f))
     ) {
-        val bar = colors.secondary
+        val bar = if (automation == null) colors.secondary else colors.primary
         Column(
             Modifier.fillMaxWidth()
                 .drawBehind {
@@ -210,7 +217,8 @@ internal fun WorkerReportPart(
                     }
         ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Groups, null, Modifier.size(15.dp), tint = colors.secondary)
+                    Icon(if (automation == null) Icons.Rounded.Groups else Icons.Rounded.Schedule,
+                        null, Modifier.size(15.dp), tint = bar)
                     Spacer(Modifier.width(5.dp))
                     Text(
                         author,
@@ -220,7 +228,7 @@ internal fun WorkerReportPart(
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        color = colors.secondary
+                        color = bar
                     )
                     if (stamp != null) {
                         Spacer(Modifier.width(6.dp))
@@ -231,6 +239,16 @@ internal fun WorkerReportPart(
                             fontFamily = FontFamily.Monospace,
                             color = colors.onSurfaceVariant
                         )
+                    }
+                    if (automation?.id != null && openAutomation != null) {
+                        Row(Modifier.padding(start = 4.dp)
+                            .clickable(role = Role.Button, onClickLabel = tr(R.string.automation_open)) {
+                                openAutomation(part)
+                            }.heightIn(min = 40.dp).padding(start = 8.dp, end = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(tr(R.string.automation_details), style = MaterialTheme.typography.labelMedium, color = bar)
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(16.dp), tint = bar)
+                        }
                     }
                 }
                 Spacer(Modifier.height(3.dp))

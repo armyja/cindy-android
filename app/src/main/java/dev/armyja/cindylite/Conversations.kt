@@ -8,6 +8,7 @@ import dev.armyja.cindylite.tasks.RecentHistory
 import dev.armyja.cindylite.tasks.RosterPartnerKey
 import dev.armyja.cindylite.tasks.rosterPartnerKey
 import dev.armyja.cindylite.tasks.PreviewImages
+import dev.armyja.cindylite.tasks.PictureSize
 import dev.armyja.cindylite.tasks.TaskAttachment
 import dev.armyja.cindylite.tasks.validateAttachments
 import kotlinx.coroutines.*
@@ -92,13 +93,16 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         pictures.remove(key(id))
     }
 
-    fun preview(group: ChatGroup): String = if (api.belongsTo(rosterOwner)) {
-        snippets[group.id]?.takeIf { it.actorId == null }?.text.orEmpty()
-    } else ""
+    internal fun snippet(group: ChatGroup): ChatSnippet? = if (api.belongsTo(rosterOwner)) {
+        snippets[group.id]?.takeIf { it.actorId == null }
+    } else null
 
-    fun preview(actor: CompanionActor): String = if (api.belongsTo(rosterOwner)) {
-        snippetsByActor[actor.id]?.maxByOrNull { it.createdAt }?.text.orEmpty()
-    } else ""
+    internal fun snippet(actor: CompanionActor): ChatSnippet? = if (api.belongsTo(rosterOwner)) {
+        snippetsByActor[actor.id]?.maxByOrNull { it.createdAt }
+    } else null
+
+    fun preview(group: ChatGroup) = snippet(group)?.text.orEmpty()
+    fun preview(actor: CompanionActor) = snippet(actor)?.text.orEmpty()
 
     internal val currentOwner: String? get() = rosterOwner?.takeIf { api.belongsTo(it) }
     internal val currentActors: List<CompanionActor>
@@ -1010,14 +1014,15 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
 
     private fun ChatLine.message() = Message(id, if (mine) "user" else "assistant", text, createdAt,
         author = if (mine) null else author.ifBlank { target?.name ?: tr(R.string.lite_buddy) },
-        imageIds = imageIds, mediaLabels = mediaLabels)
+        imageIds = imageIds, mediaLabels = mediaLabels, pictureSizes = pictureSizes)
 
     internal fun previewSize(id: String) = target?.takeIf { api.belongsTo(visitOwner) }?.let {
         val room = key(it)
-        pictures[room, id].firstOrNull()?.pictureSize ?: pictures[room, "thumb/$id"].firstOrNull()?.pictureSize
+        pictures.bounds(room, id) ?: pictures[room, id].firstOrNull()?.pictureSize
+            ?: pictures[room, "thumb/$id"].firstOrNull()?.pictureSize
     }
 
-    internal suspend fun preview(mediaId: String, thumbnail: Boolean): TaskAttachment? {
+    internal suspend fun preview(mediaId: String, thumbnail: Boolean, onSize: (PictureSize) -> Unit = {}): TaskAttachment? {
         val current = target ?: return null
         val root = thread?.id
         fun visible() = target === current && api.belongsTo(visitOwner) && thread?.id == root &&
@@ -1032,7 +1037,14 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         return downloads.withPermit {
             if (room != roomId || !visible()) return@withPermit null
             cached()?.let { return@withPermit it }
-            val file = try { api.readChatMedia(room, mediaId, thumbnail) }
+            val file = try {
+                api.readChatMedia(room, mediaId, thumbnail) { size ->
+                    if (room == roomId && visible()) {
+                        pictures.rememberBounds(scopeKey, mediaId, size)
+                        onSize(size)
+                    }
+                }
+            }
             catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 if (!thumbnail || room != roomId || !visible()) return@withPermit null
@@ -1105,7 +1117,10 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                 if (receipt.roomId != room || receipt.threadRootId != root || !receipt.mine ||
                     edit != null && receipt.id != edit.id) throw ChatError(0, "MESSAGE_UNCONFIRMED")
                 if (picture != null && picture.mime.startsWith("image/") && picture.bytes.isNotEmpty())
-                    receipt.imageIds.singleOrNull()?.let { pictures.put(key(current), it, listOf(picture)) }
+                    receipt.imageIds.singleOrNull()?.let { id ->
+                        pictures.put(key(current), id, listOf(picture))
+                        picture.pictureSize?.let { pictures.rememberBounds(key(current), id, it) }
+                    }
                 lines = lines + (receipt.id to receipt)
                 messages = if (edit != null) messages.map { if (it.id == edit.id) receipt.message() else it }
                     else (messages + receipt.message()).distinctBy { it.id }

@@ -22,7 +22,7 @@ import androidx.core.content.FileProvider
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.TaskAttachment
-import dev.armyja.cindylite.tasks.PictureSize
+import dev.armyja.cindylite.tasks.readPictureBounds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -324,26 +324,5 @@ private suspend fun readAttachment(
     }
     return TaskAttachment(name, mime, bytes).also {
         if (it.isImagePreview()) it.pictureSize = readPictureBounds(bytes)
-    }
-}
-
-// Called on the attachment reader's IO dispatcher before publishing the draft.
-internal fun readPictureBounds(bytes: ByteArray): PictureSize? {
-    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    return try {
-        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        val swapped = if (bounds.outMimeType in setOf("image/jpeg", "image/heif", "image/heic", "image/webp")) {
-            bytes.inputStream().use {
-                val exif = androidx.exifinterface.media.ExifInterface(it)
-                exif.getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION, 1) in
-                    androidx.exifinterface.media.ExifInterface.ORIENTATION_TRANSPOSE..androidx.exifinterface.media.ExifInterface.ORIENTATION_ROTATE_270
-            }
-        } else false
-        if (swapped) PictureSize.of(bounds.outHeight, bounds.outWidth)
-        else PictureSize.of(bounds.outWidth, bounds.outHeight)
-    } catch (_: java.io.IOException) {
-        null
-    } catch (_: RuntimeException) {
-        null
     }
 }

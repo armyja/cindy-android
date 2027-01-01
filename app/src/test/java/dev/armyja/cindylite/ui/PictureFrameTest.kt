@@ -4,6 +4,9 @@ import androidx.compose.ui.unit.dp
 import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.im.chatLine
 import dev.armyja.cindylite.tasks.PictureSize
+import dev.armyja.cindylite.tasks.Message
+import dev.armyja.cindylite.tasks.PreviewImages
+import dev.armyja.cindylite.tasks.RecentHistory
 import dev.armyja.cindylite.tasks.pictureSizes
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -40,9 +43,33 @@ class PictureFrameTest : LocalizedTest() {
     @Test fun mediaMetadataFollowsTheCorrectImage() {
         val media = "22222222-2222-4222-8222-222222222222"
         val row = JSONObject("""{"id":"msg","seq":"2","createdAt":"2026-12-31","authorId":"a","author":{"kind":"human","name":"A"},
-            "content":[{"type":"media","mediaId":"$media","width":1200,"height":800}]}""")
+            "content":[{"type":"media","mediaId":"$media","metadata":{"width":"1200","height":800}}]}""")
         val parsed = requireNotNull(row.chatLine("a", "room"))
         assertEquals(PictureSize.of(1200, 800), parsed.pictureSizes[media])
         assertEquals(1, parsed.pictureSizes.size)
+        for (caption in listOf("", "caption", "long".repeat(600))) {
+            val message = Message("m", "user", caption, 1, imageIds = listOf(media), pictureSizes = parsed.pictureSizes)
+            val parts = buildList { addParts(message) }
+            assertTrue(parts.isNotEmpty())
+            assertEquals(PictureSize.of(1200, 800), parts.first().pictureSizes[media])
+        }
+    }
+
+    @Test fun dimensionsStayBoundedAndDisappearOnRoomRemovalOrAccountChange() {
+        val cache = PreviewImages()
+        val room = RecentHistory.Key("owner", "a", "room")
+        val other = room.copy(owner = "other")
+        val size = requireNotNull(PictureSize.of(300, 100))
+        repeat(257) { cache.rememberBounds(room, it.toString(), size) }
+        assertNull(cache.bounds(room, "0"))
+        assertNull(cache.bounds(room.copy(id = "other"), "1"))
+        assertNull(cache.bounds(other, "1"))
+        assertEquals(size, cache.bounds(room, "1"))
+        cache.rememberBounds(other, "1", size)
+        cache.remove(room)
+        assertNull(cache.bounds(room, "1"))
+        assertEquals(size, cache.bounds(other, "1"))
+        cache.clear()
+        assertNull(cache.bounds(other, "1"))
     }
 }

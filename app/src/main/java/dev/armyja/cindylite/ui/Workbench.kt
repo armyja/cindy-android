@@ -16,7 +16,6 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
@@ -38,9 +37,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +59,9 @@ import dev.armyja.cindylite.tasks.RosterBuddy
 import dev.armyja.cindylite.tasks.buildBuddyRoster
 import dev.armyja.cindylite.tasks.pendingCount
 import dev.armyja.cindylite.tr
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 private val c @Composable get() = MaterialTheme.colorScheme
 private val headings = listOf(R.string.wb_buddies, R.string.wb_tasks, R.string.wb_profile)
@@ -120,8 +122,10 @@ private fun rememberBuddyRoster(vm: LiteModel): List<RosterBuddy> {
     val cloud = vm.conversations
     val owner = cloud.currentOwner
     val partners = cloud.currentActors.map { actor ->
-        CloudPartner(actor, cloud.unread(actor), cloud.preview(actor),
-            cloud.confirmedMainReadAt(actor), cloud.optimisticMainReadAt(actor))
+        val latest = cloud.snippet(actor)
+        CloudPartner(actor, cloud.unread(actor), latest?.text.orEmpty(),
+            cloud.confirmedMainReadAt(actor), cloud.optimisticMainReadAt(actor),
+            messageAt = latest?.createdAt, clearedAt = latest?.clearedAt ?: 0L)
     }
     val local = vm.buddyLists
     return remember(partners, local, owner) {
@@ -412,6 +416,11 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
         if (term.isEmpty()) allGroups else allGroups.filter { it.name.contains(term, true) }
     }
     val count = rows.size
+    val today = LocalDate.now()
+    val zone = ZoneId.systemDefault()
+    val dates = rememberBoardDates()
+    fun stamp(time: Long?) = dates.stamp(time?.takeIf { it in 1..253402300799999L }
+        ?.let { Instant.ofEpochMilli(it).atZone(zone) }, today)
     var folded by rememberSaveable { mutableIntStateOf(0) }
     var models by remember { mutableStateOf<BuddyModelTarget?>(null) }
     val refresh = { cloud.refreshRoster(); vm.refreshPeople() }
@@ -428,11 +437,11 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
     (cloud.rosterError ?: vm.buddyError)?.let { Issue(it, refresh) }
     Box(Modifier.fillMaxSize()) {
         PullToRefreshBox(isRefreshing = false, onRefresh = refresh) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = dockClearance)) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = dockClearance)) {
                 if (!loading && term.isNotEmpty() && count == 0 && groups.isEmpty())
                     item { RosterEmpty(tr(R.string.roster_no_match)) }
                 if (term.isEmpty() || count > 0) item {
-                    RosterHeader(tr(R.string.wb_buddies), count, folded and 1 != 0) { folded = folded xor 1 }
+                    ListSectionHeader(tr(R.string.wb_buddies), count, folded and 1 != 0, vm.animate) { folded = folded xor 1 }
                 }
                 if (folded and 1 == 0) {
                     itemsIndexed(rows, key = { _, row -> row.key }) { i, row ->
@@ -450,16 +459,19 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
                         }
                         val target = targetOf(row)
                         RosterRow(i, count, row.title, row.detail, false, row.unread, row.avatar,
+                            stamp = stamp(row.messageAt), compact = vm.compact, term = term,
                             onLongClick = target?.let { selected -> { models = selected } }, open = open)
                     }
                     if (!loading && term.isEmpty() && count == 0 && cloud.rosterError == null && vm.buddyError == null) item {
                         RosterEmpty(if (vm.computer == null && !vm.allDevices) tr(R.string.wb_no_cloud_buddies) else tr(R.string.wb_no_buddies))
                     }
                 }
-                if (term.isEmpty() || groups.isNotEmpty()) item { RosterHeader(tr(R.string.wb_groups), groups.size, folded and 2 != 0) { folded = folded xor 2 } }
+                if (term.isEmpty() || groups.isNotEmpty()) item { ListSectionHeader(tr(R.string.wb_groups), groups.size, folded and 2 != 0, vm.animate) { folded = folded xor 2 } }
                 if (folded and 2 == 0) {
                     itemsIndexed(groups, key = { _, group -> "room/" + group.id }) { i, group ->
-                        RosterRow(i, groups.size, group.name, cloud.preview(group), true, cloud.unread(group)) {
+                        val latest = cloud.snippet(group)
+                        RosterRow(i, groups.size, group.name, latest?.text.orEmpty(), true, cloud.unread(group),
+                            stamp = stamp(latest?.createdAt), compact = vm.compact, term = term) {
                             vm.openRoom(ConversationTarget(group = group))
                         }
                     }
@@ -501,39 +513,29 @@ internal fun RosterSearch(query: String, change: (String) -> Unit) {
     }
 }
 
-@Composable
-private fun RosterHeader(name: String, count: Int, folded: Boolean, toggle: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(tile).clickable(onClick = toggle).padding(horizontal = 4.dp)
-        .heightIn(min = 38.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("$name  ·  $count", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
-            color = c.onSurfaceVariant)
-        Icon(if (folded) Icons.AutoMirrored.Rounded.KeyboardArrowRight else Icons.Rounded.ExpandMore,
-            if (folded) tr(R.string.wb_expand) else tr(R.string.wb_collapse), Modifier.size(17.dp), tint = c.onSurfaceVariant)
-    }
-}
-
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun RosterRow(index: Int, size: Int, title: String, detail: String, group: Boolean,
-                      unread: Boolean, avatar: String? = null, onLongClick: (() -> Unit)? = null,
-                      open: (() -> Unit)?) {
-    val unreadLabel = tr(R.string.wb_unread)
-    GroupedRow(index, size, open, onLongClick) {
-        if (group) Icon(Icons.Rounded.Groups, null, Modifier.size(21.dp), tint = c.secondary)
-        else Box(Modifier.size(32.dp)) {
-            BuddyAvatar(title, avatar, 32.dp)
-            if (unread) Box(Modifier.align(Alignment.BottomEnd).offset(x = 1.dp, y = 1.dp).size(11.dp)
-                .background(c.surface, CircleShape).padding(2.dp)
-                .background(Color(0xFF16AC65), CircleShape)
-                .semantics { contentDescription = unreadLabel })
-        }
-        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(detail.ifBlank { tr(R.string.chat_no_messages) }, style = MaterialTheme.typography.bodySmall,
-                color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (group && unread) UnreadDot()
-        if (open != null) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            if (group) tr(R.string.wb_open_group) else tr(R.string.wb_open_buddy), Modifier.size(16.dp), tint = c.onSurfaceVariant)
+                      unread: Boolean, avatar: String? = null, stamp: String = "", compact: Boolean = true,
+                      term: String = "", onLongClick: (() -> Unit)? = null, open: (() -> Unit)?) {
+    val label = tr(if (group) R.string.wb_open_group else R.string.wb_open_buddy)
+    val interaction = when {
+        open != null && onLongClick != null -> Modifier.combinedClickable(
+            onClickLabel = label, onClick = open, onLongClick = onLongClick)
+        open != null -> Modifier.clickable(onClickLabel = label, onClick = open)
+        onLongClick != null -> Modifier.combinedClickable(onClickLabel = tr(R.string.chat_model_settings),
+            onClick = onLongClick, onLongClick = onLongClick)
+        else -> Modifier
+    }
+    val accent = c.primary
+    val name = remember(title, term, accent) { boardHighlight(title, term, accent) }
+    val preview = detail.ifBlank { tr(R.string.chat_no_messages) }
+    WorkbenchListRow(name, remember(preview) { AnnotatedString(preview) },
+        stamp.takeIf { detail.isNotBlank() }.orEmpty(), unread, compact, index == size - 1, interaction) { diameter ->
+        if (group) Box(Modifier.size(diameter).background(c.secondary.copy(alpha = .12f), CircleShape),
+            contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.Groups, null, Modifier.size(17.dp), tint = c.secondary)
+        } else BuddyAvatar(title, avatar, diameter)
     }
 }
 

@@ -97,6 +97,8 @@ class ChatBenchmarkActivity : ComponentActivity() {
                         else if (intent.getBooleanExtra("answers", false)) OfflineAnswers()
                         else if (intent.getBooleanExtra("picker", false)) OfflineModelPicker()
                         else if (intent.getBooleanExtra("composer", false)) OfflineComposer()
+                        else if (intent.getBooleanExtra("automation", false)) OfflineAutomation()
+                        else if (intent.getBooleanExtra("filters", false)) OfflineFilters()
                         else if (intent.getBooleanExtra("pictures", false)) OfflinePictures()
                         else if (intent.getBooleanExtra("queue", false)) OfflineQueue()
                         else if (intent.getBooleanExtra("roster", false)) OfflineRoster()
@@ -504,16 +506,16 @@ class ChatBenchmarkActivity : ComponentActivity() {
         }
         Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.Bottom) {
             Text("Above")
-            CloudMedia(listOf("photo"), emptyMap(), loaded, true) { _, _ ->
+            CloudMedia(listOf("photo"), emptyMap(), loaded, true) { _, _, _ ->
                 TaskAttachment("sample.png", "image/png", bytes)
             }
-            CloudMedia(listOf("note"), mapOf("note" to "AGENTS.md"), loaded, false) { _, thumbnail ->
+            CloudMedia(listOf("note"), mapOf("note" to "AGENTS.md"), loaded, false) { _, thumbnail, _ ->
                 val note = "# 预览示例\n\n保留 **粗体** 和 `内联代码`。\n\n" +
                     "| 操作 | 结果 |\n| --- | --- |\n| 离线读取 | 成功 |\n\n" +
                     "```sh\necho hello\n```"
                 TaskAttachment("AGENTS.md", "text/markdown", if (thumbnail) byteArrayOf() else note.toByteArray())
             }
-            CloudMedia(listOf("one", "two", "file"), mapOf("file" to "sample.pdf"), loaded, false) { id, _ ->
+            CloudMedia(listOf("one", "two", "file"), mapOf("file" to "sample.pdf"), loaded, false) { id, _, _ ->
                 if (id == "file") null else TaskAttachment("photo.png", "image/png", bytes)
             }
             TurnActivitySlot {

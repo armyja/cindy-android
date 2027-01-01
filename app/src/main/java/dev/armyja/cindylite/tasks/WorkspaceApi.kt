@@ -35,7 +35,8 @@ data class Buddy(
     val avatar: String? = null,
     val preview: String = "",
     val unread: BuddyUnread = BuddyUnread(),
-    val referenceable: Boolean = true
+    val referenceable: Boolean = true,
+    val messageAt: Long? = null
 )
 data class Attention(val taskId: String, val text: String, val kind: String, val completionToken: String? = null)
 internal data class TaskAlerts(
@@ -84,9 +85,16 @@ class WorkspaceApi(private val rpc: TaskRpc) {
             val tone = display.optJSONObject("status")?.string("tone")
             val referenceable = item.opt("enabled") != false && display.opt("enabled") != false &&
                 (tone == null || tone == "positive" || tone == "warning")
+            val preview = previewLine(display.localized("preview").orEmpty())
+            val unread = display.buddyUnread()
+            // timestamp may also reflect editing the session. lastReplyAt belongs to this
+            // preview only when the last message was the reply, not a later user message.
+            val time = display.millis("lastMessageAt") ?: unread.lastReplyAt.takeIf {
+                activity?.string("phase") == "completed" || display.millis("timestamp") == it
+            }
             Buddy(id, name.take(120), listOfNotNull(status, description).distinct().joinToString(" · ").take(200),
-                conversation, display.avatarValue(), previewLine(display.localized("preview").orEmpty()), display.buddyUnread(),
-                referenceable && name.length <= 120)
+                conversation, display.avatarValue(), preview, unread, referenceable && name.length <= 120,
+                time?.takeIf { it in 1..253402300799999L && preview.isNotBlank() })
         }.distinctBy { it.id }.toList()
     }
 

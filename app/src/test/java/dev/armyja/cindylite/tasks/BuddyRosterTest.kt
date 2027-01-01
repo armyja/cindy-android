@@ -5,7 +5,21 @@ import dev.armyja.cindylite.net.Computer
 import org.junit.Assert.*
 import org.junit.Test
 
-class BuddyRosterTest {
+class BuddyRosterTest : dev.armyja.cindylite.LocalizedTest() {
+    @Test fun hostActivityNeverSubstitutesForAMissingMessageTimestamp() = kotlinx.coroutines.test.runTest {
+        val response = mentionRoster()
+        val display = response.getJSONArray("items").getJSONObject(0).getJSONObject("display")
+            .put("preview", "latest").put("timestamp", 1200L).put("lastReplyAt", 900L)
+        val api = WorkspaceApi { _, _ -> response }
+        assertNull(api.buddies().single().messageAt)
+        display.put("teammateActivity", org.json.JSONObject().put("phase", "completed"))
+        assertEquals(900L, api.buddies().single().messageAt)
+        display.put("lastMessageAt", 1100L)
+        assertEquals(1100L, api.buddies().single().messageAt)
+        display.put("preview", "")
+        assertNull(api.buddies().single().messageAt)
+    }
+
     private val mac = Computer("mac", "MacBook", "darwin", true, true, false)
     private val other = Computer("pc", "Windows PC", "win32", true, true, false)
     private val writer = CompanionActor("cloud-1", "writer", "小安", "mac", "🐱")
@@ -32,6 +46,19 @@ class BuddyRosterTest {
         account: String? = "acct",
         cloudAccount: String? = "acct"
     ) = buildBuddyRoster(cloud, local, boards, account, cloudAccount)
+
+    @Test fun timeFollowsTheShownMessageAndNeverComesFromAnotherPreviewOrAccount() {
+        val local = mapOf(mac to listOf(buddy("writer").copy(messageAt = 200)))
+        val cloud = CloudPartner(writer, true, "new", messageAt = 300)
+        fun merged(row: CloudPartner) = rows(listOf(row), local).single()
+        assertEquals(300L, merged(cloud).messageAt)
+        assertNull(merged(cloud.copy(messageAt = null)).messageAt)
+        assertEquals(200L, merged(cloud.copy(preview = "")).messageAt)
+        assertEquals(200L, rows(listOf(cloud), local, cloudAccount = "other").single().messageAt)
+        val cleared = merged(cloud.copy(preview = "", clearedAt = 230))
+        assertTrue(cleared.detail.isBlank())
+        assertNull(cleared.messageAt)
+    }
 
     @Test fun sameHostCloudAndLocalMergeOnceWhileOtherHostsAndAccountsStaySeparate() {
         val local = buddy("writer", unread = BuddyUnread(lastReplyAt = 300, lastReadAt = 100, unreadCount = 2))

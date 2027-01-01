@@ -184,7 +184,12 @@ data class PictureSize private constructor(val width: Int, val height: Int) {
 }
 
 internal fun JSONObject.pictureSize(): PictureSize? {
-    fun read(row: JSONObject) = PictureSize.of(row.opt("width") as? Number, row.opt("height") as? Number)
+    fun JSONObject.pixel(key: String): Number? = when (val raw = opt(key)) {
+        is Number -> raw
+        is String -> raw.takeIf { it.length in 1..5 && it.all { c -> c in '0'..'9' } }?.toIntOrNull()
+        else -> null
+    }
+    fun read(row: JSONObject) = PictureSize.of(row.pixel("width"), row.pixel("height"))
     return read(this) ?: optJSONObject("dimensions")?.let(::read) ?: optJSONObject("metadata")?.let(::read)
 }
 

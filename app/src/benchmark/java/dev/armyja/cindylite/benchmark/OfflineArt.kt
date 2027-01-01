@@ -58,7 +58,7 @@ internal fun OfflineArt() {
         }
         Text("Cindy Lite")
         sample?.let { (part, rpc) ->
-            CloudMedia(part.taskPictures, emptyMap(), true, false, taskGallery = true) { url, thumbnail ->
+            CloudMedia(part.taskPictures, emptyMap(), true, false, taskGallery = true) { url, thumbnail, _ ->
                 val visible = { id: String, ref: String -> id == "sample" && ref in part.taskPictures }
                 if (thumbnail) rpc.readTaskImagePreview("sample", url, visible)
                 else rpc.readTaskImage("sample", url, visible)

@@ -124,6 +124,23 @@ class ChatImagesTest : LocalizedTest() {
         assertEquals(1, message.getJSONArray("content").length())
     }
 
+    @Test fun verifiedBoundsArriveBeforePixelsWithoutFetchingOriginal() = runBlocking {
+        thumbnail.put("width", 360).put("height", 180).put("mediaId", media).put("roomId", room)
+        val widths = mutableListOf<Int>()
+        val photo = api.readChatMediaVia(room, media, storage, thumbnail = true) {
+            assertEquals(1, seen.size)
+            assertEquals(180, it.height)
+            widths.add(it.width)
+        }
+        assertEquals(listOf(360), widths)
+        assertEquals(360, photo.pictureSize?.width)
+        assertEquals(2, seen.size)
+        assertEquals("/preview", seen.last().url.encodedPath)
+        thumbnail.put("roomId", UUID.randomUUID().toString())
+        runCatching { api.readChatMediaVia(room, media, storage, thumbnail = true) { widths.add(it.width) } }
+        assertEquals(listOf(360), widths)
+    }
+
     @Test fun thumbnailCanRenderWithoutFetchingAnOversizedOriginal() = runBlocking {
         download = metadata().put("size", TaskAttachment.MAX_BYTES + 1)
         val picture = api.readImageVia(room, media, storage, thumbnail = true)

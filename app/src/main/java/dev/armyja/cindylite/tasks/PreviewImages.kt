@@ -4,7 +4,18 @@ package dev.armyja.cindylite.tasks
 internal class PreviewImages(private val maxBytes: Int = 16 * 1024 * 1024) {
     private data class Key(val room: RecentHistory.Key, val id: String)
     private val images = LinkedHashMap<Key, List<TaskAttachment>>(16, .75f, true)
+    // Dimensions are much cheaper than decoded media. Retain them across byte evictions
+    // but apply exactly the same room/account and clearing boundaries.
+    private val sizes = LinkedHashMap<Key, PictureSize>(32, .75f, true)
     private var size = 0
+
+    fun bounds(room: RecentHistory.Key, id: String) = sizes[Key(room, id)]
+
+    fun rememberBounds(room: RecentHistory.Key, id: String, bounds: PictureSize) {
+        if (id.isBlank()) return
+        sizes[Key(room, id)] = bounds
+        if (sizes.size > 256) sizes.remove(sizes.keys.first())
+    }
 
     operator fun get(room: RecentHistory.Key, id: String) =
         if (id.isBlank()) emptyList() else images[Key(room, id)].orEmpty()
@@ -23,10 +34,12 @@ internal class PreviewImages(private val maxBytes: Int = 16 * 1024 * 1024) {
     }
 
     fun remove(room: RecentHistory.Key) {
+        sizes.keys.removeAll { it.room == room }
         for (key in images.keys.filter { it.room == room }) size -= images.remove(key).orEmpty().sumOf { it.bytes.size }
     }
 
     fun clear() {
+        sizes.clear()
         images.clear()
         size = 0
     }

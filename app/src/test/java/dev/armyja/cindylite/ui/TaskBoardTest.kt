@@ -21,6 +21,18 @@ class TaskBoardTest : LocalizedTest() {
     private val mac = Computer("host", "Studio Mac", "darwin", true, true, false)
     private val pc = Computer("host/team", "Office PC", "win32", true, true, false)
     private val today = LocalDate.of(2027, 1, 2)
+
+    @Test fun taskAndRosterLabelsShareYesterdayAcrossNewYearAndIgnoreMissingTime() {
+        val dates = BoardDates("zh-CN")
+        val day = LocalDate.of(2027, 1, 1)
+        val morning = day.atTime(9, 41).atZone(ZoneId.of("UTC"))
+        assertEquals("", dates.stamp(null, day))
+        assertEquals("09:41", dates.stamp(morning, day))
+        assertEquals("昨天", dates.stamp(morning.minusDays(1), day))
+        assertEquals("2026/12/30", dates.stamp(morning.minusDays(2), day))
+        assertEquals("1月1日", dates.stamp(morning, day.plusDays(2)))
+    }
+
     private fun daysAgo(days: Long) = today.minusDays(days).atTime(12, 0)
         .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
 

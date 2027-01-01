@@ -90,7 +90,9 @@ internal fun List<Buddy>.withReadPositions(previous: List<Buddy>): List<Buddy> {
     val byId = previous.associateBy { it.id }
     return map { buddy ->
         val old = byId[buddy.id]?.takeIf { it.sessionId == buddy.sessionId }
-        buddy.copy(unread = buddy.unread.merge(old?.unread))
+        buddy.copy(unread = buddy.unread.merge(old?.unread),
+            messageAt = buddy.messageAt ?: old?.takeIf { buddy.preview.isNotBlank() &&
+                it.preview == buddy.preview && it.unread.lastReplyAt == buddy.unread.lastReplyAt }?.messageAt)
     }
 }
 

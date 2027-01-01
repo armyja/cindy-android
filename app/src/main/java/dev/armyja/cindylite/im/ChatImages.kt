@@ -3,6 +3,9 @@ package dev.armyja.cindylite.im
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.TaskAttachment
+import dev.armyja.cindylite.tasks.PictureSize
+import dev.armyja.cindylite.tasks.pictureSize
+import dev.armyja.cindylite.tasks.readPictureBounds
 import dev.armyja.cindylite.tasks.validateAttachments
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -131,12 +134,14 @@ suspend fun ChatApi.readImage(roomId: String, mediaId: String, thumbnail: Boolea
 
 /** Images and Markdown keep their dedicated preview/read rules; other files only return a name stub
  * for thumbnails and download bytes on an explicit open/save request. */
-suspend fun ChatApi.readChatMedia(roomId: String, mediaId: String, thumbnail: Boolean = true): TaskAttachment =
-    readChatMediaVia(roomId, mediaId, imageUploads, thumbnail)
+suspend fun ChatApi.readChatMedia(
+    roomId: String, mediaId: String, thumbnail: Boolean = true, onSize: (PictureSize) -> Unit = {}
+): TaskAttachment = readChatMediaVia(roomId, mediaId, imageUploads, thumbnail, onSize)
 
 internal suspend fun ChatApi.readChatMediaVia(
-    roomId: String, mediaId: String, storage: OkHttpClient, thumbnail: Boolean = false
-): TaskAttachment = readMediaVia(roomId, mediaId, storage, thumbnail, allowFiles = true)
+    roomId: String, mediaId: String, storage: OkHttpClient, thumbnail: Boolean = false,
+    onSize: (PictureSize) -> Unit = {}
+): TaskAttachment = readMediaVia(roomId, mediaId, storage, thumbnail, allowFiles = true, onSize)
 
 internal suspend fun ChatApi.readImageVia(
     roomId: String, mediaId: String, storage: OkHttpClient, thumbnail: Boolean = false
@@ -145,7 +150,8 @@ internal suspend fun ChatApi.readImageVia(
 /** One metadata GET feeds image, Markdown and file decisions. The thumbnail variant keeps its
  * explicit fallback to the original metadata; no branch re-requests an accepted response. */
 private suspend fun ChatApi.readMediaVia(
-    roomId: String, mediaId: String, storage: OkHttpClient, thumbnail: Boolean, allowFiles: Boolean
+    roomId: String, mediaId: String, storage: OkHttpClient, thumbnail: Boolean, allowFiles: Boolean,
+    onSize: (PictureSize) -> Unit = {}
 ): TaskAttachment {
     val owner = owner()
     if (!chatUuid.matches(roomId) || !chatUuid.matches(mediaId)) throw ChatError(0, "INVALID_CHAT_REQUEST")
@@ -161,7 +167,7 @@ private suspend fun ChatApi.readMediaVia(
         }
         if (preview != null) {
             try {
-                return resolveMedia(owner, roomId, mediaId, preview, storage, thumbnail = true, allowFiles)
+                return resolveMedia(owner, roomId, mediaId, preview, storage, thumbnail = true, allowFiles, onSize)
             } catch (error: IOException) {
                 // Without this explicit marker we already received the original.
                 if (error is ChatError || preview.opt("variant") != "thumbnail") throw error
@@ -170,12 +176,12 @@ private suspend fun ChatApi.readMediaVia(
         }
     }
     val media = request(owner, path) as? JSONObject ?: invalidResponse()
-    return resolveMedia(owner, roomId, mediaId, media, storage, thumbnail, allowFiles)
+    return resolveMedia(owner, roomId, mediaId, media, storage, thumbnail, allowFiles, onSize)
 }
 
 private suspend fun ChatApi.resolveMedia(
     owner: String, roomId: String, mediaId: String, media: JSONObject, storage: OkHttpClient,
-    thumbnail: Boolean, allowFiles: Boolean
+    thumbnail: Boolean, allowFiles: Boolean, onSize: (PictureSize) -> Unit
 ): TaskAttachment {
     media.checkRoom(roomId)
     if (media.has("id") && media.opt("id") != mediaId ||
@@ -216,10 +222,17 @@ private suspend fun ChatApi.resolveMedia(
             ?: "image." + type.substringAfter('/')
         val url = mediaTarget(media.opt("url") as? String ?: invalidResponse())
         checkOwner(owner)
+        // Use the authenticated response before waiting for storage. Older servers only
+        // return a media ID and a URL, so inspect the same downloaded bytes on a worker.
+        val dimensions = media.pictureSize()
+        if (thumbnail && dimensions != null) onSize(dimensions)
         val bytes = storage.download(url, type, size.toInt())
         checkOwner(owner)
         val image = TaskAttachment(name, type, bytes)
         image.checkedImageType()
+        image.pictureSize = dimensions ?: withContext(Dispatchers.Default) { readPictureBounds(bytes) }
+        checkOwner(owner)
+        if (thumbnail && dimensions == null) image.pictureSize?.let(onSize)
         return image
     }
     if (!allowFiles) {
