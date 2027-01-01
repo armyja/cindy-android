@@ -45,6 +45,10 @@ jobs:
       - name: Run unit tests and lint, then build release, preview and benchmark APKs
         env:
           LITE_NATIVE_TEST_DIR: ${{ runner.temp }}/agentnet-host
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintRelease :app:assembleRelease :app:assemblePreview :app:assembleBenchmark
+        # Avoid compiling several full Compose variants in the same heap at once.
+        run: >-
+          ./gradlew --no-daemon --max-workers=1 -Pkotlin.daemon.jvmargs=-Xmx6144m
+          :app:testDebugUnitTest :app:lintRelease
+          :app:assembleRelease :app:assemblePreview :app:assembleBenchmark
       - name: Check foreground sync, native loopback, lint, size and permissions
         run: python3 scripts/check-android.py
