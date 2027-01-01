@@ -1,0 +1,12 @@
+<resources>
+    <string name="computer_files_invalid_path">这条链接不是有效的本机目录路径。</string>
+    <string name="computer_files_invalid_result">电脑返回的目录信息不完整。</string>
+    <string name="computer_files_stale">任务或设备已切换，请重新打开目录。</string>
+    <string name="computer_files_not_folder">这是文件链接，暂不支持预览文件内容。</string>
+    <string name="computer_files_missing">电脑上找不到这个目录。</string>
+    <string name="computer_files_large">这个目录内容过多，请在电脑上查看。</string>
+    <string name="computer_files_denied">没有权限查看这个目录。</string>
+    <string name="computer_files_unsupported">这台电脑暂不支持远程浏览目录。</string>
+    <string name="computer_files_offline">电脑连接中断或超时，请稍后重试。</string>
+    <string name="computer_files_failed">无法读取目录，请检查电脑端的路径和访问权限。</string>
+</resources>

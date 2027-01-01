@@ -30,7 +30,6 @@
     <string name="wb_current">当前</string>
     <string name="wb_running">运行中</string>
     <string name="wb_current_computer">当前电脑</string>
-    <string name="wb_cloud">云端</string>
     <string name="wb_no_cloud_buddies">暂无云端伙伴，连接电脑后可查看本地伙伴</string>
     <string name="wb_no_buddies">暂无伙伴</string>
     <string name="wb_no_groups">暂无群聊</string>

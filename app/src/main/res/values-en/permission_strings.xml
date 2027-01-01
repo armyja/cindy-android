@@ -9,7 +9,8 @@
     <string name="permission_open">Review permission request</string>
     <string name="permission_collapse">Collapse request</string>
     <string name="permission_computer">Computer</string>
-    <string name="permission_operation">Action</string>
+    <string name="permission_change">File changes</string>
+    <string name="permission_directory">Working directory · %1$s</string>
     <string name="permission_reason">Reason for request</string>
     <string name="permission_risk">Risk</string>
     <string name="permission_risk_fallback">This action may be irreversible. Review the command, paths and arguments carefully.</string>

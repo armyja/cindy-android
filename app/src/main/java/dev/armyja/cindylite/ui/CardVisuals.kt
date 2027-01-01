@@ -2,9 +2,11 @@ package dev.armyja.cindylite.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -17,12 +19,17 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.uiLanguageTag
@@ -131,43 +138,65 @@ internal fun readCardChart(props: JSONObject): CardPlot? {
         max = maxOf(0.0, max)
     }
     val pad = if (max > min) (max - min) * .1 else (abs(max) * .05).takeIf { it > 0 } ?: 1.0
-    val low = (props.opt("yMin") as? Number)?.toDouble() ?: if (!line && min == 0.0 && max > 0) 0.0 else min - pad
-    val high = (props.opt("yMax") as? Number)?.toDouble() ?: if (!line && max == 0.0 && min < 0) 0.0 else max + pad
+    val low = if (!props.isNull("yMin")) (props.opt("yMin") as? Number)?.toDouble() ?: return null
+        else if (!line && min == 0.0 && max > 0) 0.0 else min - pad
+    val high = if (!props.isNull("yMax")) (props.opt("yMax") as? Number)?.toDouble() ?: return null
+        else if (!line && max == 0.0 && min < 0) 0.0 else max + pad
     if (high <= low || !(high - low).isFinite()) return null
     return CardPlot(points, line, low, high, props.optInt("height", 220).coerceIn(144, 380),
         (props.opt("decimals") as? Number)?.toInt()?.coerceIn(0, 12),
         props.opt("showLabels") != false, props.opt("showValues") as? Boolean)
 }
 
-private class PlotNumbers(private val locale: Locale, plot: CardPlot) {
-    private val tickDigits = ceil(-log10((plot.high - plot.low) / 3)).toInt().coerceIn(0, 11) + 1
-    private fun formatter(places: Int) = NumberFormat.getNumberInstance(locale).apply {
-        maximumFractionDigits = places
+internal class PlotNumbers(locale: Locale, plot: CardPlot) {
+    val labels: List<String>
+    val ticks: List<String>
+
+    init {
+        // Only the formatted strings survive composition. Most charts never need scientific notation.
+        val format = NumberFormat.getNumberInstance(locale)
+        format.maximumFractionDigits = plot.digits ?: 12
+        labels = plot.points.map { (_, value) ->
+            val text = format.format(value)
+            if (text.length > 32 || value != 0.0 && abs(value) < 1e-12) value.toString() else text
+        }
+        val span = plot.high - plot.low
+        val tickDigits = ceil(-log10(span / 3)).toInt().coerceIn(0, 11) + 1
+        // A rounded data label must not turn all four ticks into the same number.
+        format.maximumFractionDigits = maxOf(plot.digits ?: 0, tickDigits)
+        var scientific: DecimalFormat? = null
+        ticks = List(4) { index ->
+            val value = if (index == 3) plot.low else plot.high - span * (index / 3.0)
+            val text = format.format(value)
+            if (text.length <= 10 && (value == 0.0 || abs(value) >= 1e-10)) text
+            else {
+                val fallback = scientific ?: DecimalFormat("0.##E0", DecimalFormatSymbols.getInstance(locale))
+                    .also { scientific = it }
+                fallback.format(value)
+            }
+        }
     }
-    private val axis = formatter(plot.digits ?: tickDigits)
-    private val labels = formatter(plot.digits ?: 12)
-    private val scientific = DecimalFormat("0.##E0", DecimalFormatSymbols.getInstance(locale))
-    fun axis(value: Double): String {
-        val text = axis.format(value)
-        return if (text.length <= 10 && (value == 0.0 || abs(value) >= 1e-10)) text else scientific.format(value)
-    }
-    fun value(value: Double): String {
-        val text = labels.format(value)
-        return if (text.length > 32 || value != 0.0 && abs(value) < 1e-12) value.toString() else text
-    }
+}
+
+private const val SmallPlotLimit = 10
+
+/** Fill the viewport exactly, growing horizontally only when the touch targets no longer fit. */
+internal fun plotSlotWidths(count: Int, viewport: Int, minimum: Int): IntArray {
+    require(count in 1..SmallPlotLimit && viewport >= 0 && minimum > 0)
+    val width = maxOf(viewport, count * minimum)
+    return IntArray(count) { width / count + if (it < width % count) 1 else 0 }
 }
 
 @Composable
 internal fun drawCardChart(props: JSONObject): Boolean {
     val chart = remember(props) { readCardChart(props) } ?: return false
     val language = uiLanguageTag()
-    val formatter = remember(chart, language) { PlotNumbers(Locale.forLanguageTag(language), chart) }
-    val labels = remember(chart, formatter) { chart.points.map { formatter.value(it.value) } }
-    val ticks = remember(chart, formatter) {
-        List(4) { index -> formatter.axis(chart.high - (chart.high - chart.low) * (index / 3.0)) }
-    }
+    val numbers = remember(chart, language) { PlotNumbers(Locale.forLanguageTag(language), chart) }
+    val ticks = numbers.ticks
+    val labels = numbers.labels
     var selectedIndex by remember(chart.points) { mutableIntStateOf(-1) }
     val selected = chart.points.getOrNull(selectedIndex)
+    val toggle: (Int) -> Unit = { index -> selectedIndex = if (index == selectedIndex) -1 else index }
     val colors = MaterialTheme.colorScheme
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(15.dp), color = colors.surface,
         border = BorderStroke(1.dp, colors.outlineVariant)) {
@@ -176,40 +205,54 @@ internal fun drawCardChart(props: JSONObject): Boolean {
                 style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
                 maxLines = 3, overflow = TextOverflow.Ellipsis)
             Row(Modifier.fillMaxWidth()) {
-                val height = (chart.height - 76).dp
-                val axisWidth = (ticks.maxOf { it.length } * 7 + 8).coerceIn(28, 78).dp
-                Column(Modifier.width(axisWidth).padding(end = 6.dp, top = 11.dp).height(height + 18.dp),
+                val density = LocalDensity.current
+                val digit = with(density) { 7.sp.toDp() }
+                val labelHeight = with(density) { 16.sp.toDp() }
+                val height = maxOf((chart.height - 76).dp, (labelHeight + 2.dp) * 3)
+                val gutter = maxOf(20.dp, labelHeight + 4.dp)
+                val axisWidth = (digit * ticks.maxOf { it.length } + 8.dp).coerceIn(28.dp, 86.dp)
+                Column(Modifier.width(axisWidth).padding(end = 6.dp, top = gutter - labelHeight / 2)
+                    .height(height + labelHeight),
                     horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.SpaceBetween) {
                     ticks.forEach { label ->
                         Text(label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                BoxWithConstraints(Modifier.weight(1f)) {
-                    val minimum = if (chart.values == true)
-                        (labels.maxOf { it.length } * 7 + 12).coerceIn(52, 116).dp else 52.dp
-                    val slot = maxOf(minimum, maxWidth / chart.points.size)
-                    val show = chart.values ?: (labels.maxOf { it.length } * 7 + 12 <= slot.value)
-                    LazyRow(Modifier.fillMaxWidth()) {
-                        itemsIndexed(chart.points) { index, point ->
-                            val active = index == selectedIndex
-                            val name = point.label.ifBlank { tr(R.string.card_visual_index, index + 1) }
-                            val description = tr(R.string.card_visual_point, name, labels[index])
-                            val toggle = { selectedIndex = if (active) -1 else index }
-                            Column(Modifier.width(slot).clip(RoundedCornerShape(8.dp))
-                                .then(if (active) Modifier.background(colors.primary.copy(alpha = .09f)) else Modifier)
-                                .selectable(active, role = Role.Button, onClick = toggle)
-                                .clearAndSetSemantics {
-                                    contentDescription = description
-                                    role = Role.Button
-                                    this.selected = active
-                                    onClick { toggle(); true }
-                                }, horizontalAlignment = Alignment.CenterHorizontally) {
-                                PlotColumn(chart, index, active, height, labels[index].takeIf { show })
-                                if (chart.labels) Text(name, Modifier.padding(horizontal = 3.dp),
-                                    color = if (active) colors.primary else colors.onSurfaceVariant, maxLines = 2,
-                                    textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall,
-                                    overflow = TextOverflow.Ellipsis)
+                val preferred = digit * labels.maxOf { it.length } + 12.dp
+                val minimum = if (chart.values == true) preferred.coerceIn(52.dp, 116.dp) else 52.dp
+                val autoHide = if (chart.values == null && preferred > minimum) preferred else 0.dp
+                if (chart.points.size <= SmallPlotLimit) {
+                    // A small plot is a direct child of the chat row. Neither its viewport nor
+                    // the individual samples need subcomposition during lazy-list measurement.
+                    Layout(
+                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        content = {
+                            chart.points.indices.forEach { index ->
+                                PlotCell(chart, index, index == selectedIndex, height, gutter, labels[index],
+                                    autoHide, toggle)
+                            }
+                        }
+                    ) { cells, constraints ->
+                        val widths = plotSlotWidths(cells.size, constraints.minWidth, minimum.roundToPx())
+                        val columns = cells.mapIndexed { i, cell ->
+                            cell.measure(constraints.copy(minWidth = widths[i], maxWidth = widths[i]))
+                        }
+                        layout(widths.sum(), columns.maxOf { it.height }) {
+                            var x = 0
+                            for (column in columns) {
+                                column.placeRelative(x, 0)
+                                x += column.width
+                            }
+                        }
+                    }
+                } else {
+                    BoxWithConstraints(Modifier.weight(1f)) {
+                        val slot = maxOf(minimum, maxWidth / chart.points.size)
+                        LazyRow(Modifier.fillMaxWidth()) {
+                            itemsIndexed(chart.points) { index, _ ->
+                                PlotCell(chart, index, index == selectedIndex, height, gutter, labels[index],
+                                    autoHide, toggle, Modifier.width(slot))
                             }
                         }
                     }
@@ -227,15 +270,43 @@ internal fun drawCardChart(props: JSONObject): Boolean {
     return true
 }
 
+@Composable
+private fun PlotCell(
+    chart: CardPlot, index: Int, active: Boolean, height: Dp, gutter: Dp, value: String,
+    autoHide: Dp, onSelect: (Int) -> Unit, modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val name = chart.points[index].label.ifBlank { tr(R.string.card_visual_index, index + 1) }
+    val description = tr(R.string.card_visual_point, name, value)
+    val toggle = { onSelect(index) }
+    Column(modifier.clip(RoundedCornerShape(8.dp))
+        .then(if (active) Modifier.background(colors.primary.copy(alpha = .09f)) else Modifier)
+        .selectable(active, role = Role.Button, onClick = toggle)
+        .clearAndSetSemantics {
+            contentDescription = description
+            role = Role.Button
+            selected = active
+            onClick { toggle(); true }
+        }, horizontalAlignment = Alignment.CenterHorizontally) {
+        PlotColumn(chart, index, active, height, gutter, value.takeUnless { chart.values == false }, autoHide)
+        if (chart.labels) Text(name, Modifier.padding(horizontal = 3.dp),
+            color = if (active) colors.primary else colors.onSurfaceVariant, maxLines = 2,
+            textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall,
+            overflow = TextOverflow.Ellipsis)
+    }
+}
+
 /** Draw only the visible cells. Neighbouring half-segments meet at their common edge. */
 @Composable
-private fun PlotColumn(chart: CardPlot, index: Int, active: Boolean, height: Dp, label: String?) {
+private fun PlotColumn(
+    chart: CardPlot, index: Int, active: Boolean, height: Dp, gutter: Dp, label: String?, autoHide: Dp
+) {
     val colors = MaterialTheme.colorScheme
     val point = chart.points[index]
     val fraction = chart.position(point.value)
     val color = if (active) colors.secondary else colors.primary
-    Box(Modifier.fillMaxWidth().height(height + 40.dp).drawBehind {
-        val top = 20.dp.toPx()
+    Box(Modifier.fillMaxWidth().height(height + gutter * 2).drawBehind {
+        val top = gutter.toPx()
         val space = height.toPx()
         val x = size.width / 2
         val y = top + fraction * space
@@ -248,10 +319,11 @@ private fun PlotColumn(chart: CardPlot, index: Int, active: Boolean, height: Dp,
             drawLine(colors.outline, Offset(0f, zero), Offset(size.width, zero), 1.dp.toPx())
         }
         if (chart.line) {
-            for (step in listOf(-1, 1)) {
+            for (step in -1..1 step 2) {
                 val neighbour = chart.points.getOrNull(index + step) ?: continue
                 val mid = top + (chart.position(neighbour.value) + fraction) * space / 2
-                drawLine(colors.primary, Offset(x, y), Offset(if (step < 0) 0f else size.width, mid),
+                val left = (step < 0) == (layoutDirection == LayoutDirection.Ltr)
+                drawLine(colors.primary, Offset(x, y), Offset(if (left) 0f else size.width, mid),
                     2.dp.toPx(), cap = StrokeCap.Round)
             }
             drawCircle(colors.surface, (if (active) 7 else 5).dp.toPx(), Offset(x, y))
@@ -265,7 +337,14 @@ private fun PlotColumn(chart: CardPlot, index: Int, active: Boolean, height: Dp,
         }
     }) {
         if (label != null) Text(label, Modifier.align(Alignment.TopCenter)
-            .offset(y = height * fraction + if (point.value >= 0) (-2).dp else 24.dp),
+            .offset(y = height * fraction + if (point.value >= 0) 0.dp else gutter + 4.dp)
+            .then(if (autoHide == 0.dp) Modifier else Modifier.layout { measurable, constraints ->
+                if (constraints.maxWidth < autoHide.roundToPx()) layout(0, 0) {}
+                else {
+                    val child = measurable.measure(constraints)
+                    layout(child.width, child.height) { child.placeRelative(0, 0) }
+                }
+            }),
             maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall,
             color = if (active) colors.secondary else colors.onSurface)
     }

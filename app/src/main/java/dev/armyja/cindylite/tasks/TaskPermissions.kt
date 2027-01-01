@@ -178,7 +178,8 @@ private fun JSONObject.supportsDecision() =
 
 private val commandTools = setOf("exec", "bash", "shell", "powershell", "local_shell", "run_command")
 private val readTools = setOf("read", "find", "glob", "grep", "ls")
-private val writeTools = setOf("file_change", "apply_patch", "patch", "edit", "write", "multiedit", "notebookedit")
+private val patchTools = setOf("file_change", "apply_patch", "patch")
+private val writeTools = patchTools + setOf("edit", "write", "multiedit", "notebookedit")
 private val readOnlyMcp = setOf("list_tools", "get_capabilities", "ghost_list", "ghost_info", "ghost_manual",
     "read_file", "list_directory", "search_files")
 private val directMcpName = Regex("""mcp(?::[a-z0-9.-]+:|__[a-z0-9.-]+__)([a-z0-9_]+)""")
@@ -202,6 +203,93 @@ private fun JSONObject.editPair() =
     opt("oldText") is String && opt("newText") is String ||
         opt("old_string") is String && opt("new_string") is String
 
+private class FileChange(val path: String, val operation: String, val destination: String?)
+
+private val changeFields = setOf("path", "kind", "type", "diff", "unified_diff", "content", "move_path", "movePath")
+private val kindFields = setOf("type", "move_path", "movePath")
+
+// The host may index changes by path or send an array. Never drop an entry or infer
+// a file operation from a name, a summary, or a diff without the corresponding kind.
+private fun JSONObject.reviewedChange(indexPath: String?): FileChange? {
+    if (keys().asSequence().any { it !in changeFields }) return null
+    val path = indexPath ?: string("path") ?: return null
+    if (has("path") && opt("path") != path || path.isBlank()) return null
+    val kind = optJSONObject("kind")
+    if (has("kind") == has("type") || kind?.keys()?.asSequence()?.any { it !in kindFields } == true) return null
+    val operation = kind?.string("type") ?: string("kind") ?: string("type") ?: return null
+    if (operation !in setOf("add", "update", "delete")) return null
+    var destination: String? = null
+    for (source in listOfNotNull(this, kind)) {
+        for (field in listOf("move_path", "movePath")) {
+            if (source.isNull(field)) continue
+            if (operation != "update" || destination != null) return null
+            destination = source.string(field) ?: return null
+        }
+    }
+    val field = listOf("diff", "unified_diff", "content").singleOrNull { has(it) } ?: return null
+    val body = opt(field) as? String ?: return null
+    if (field == "content" && operation != "add") return null
+    if (body.isBlank() && operation == "update" && destination == null) return null
+    return FileChange(path, operation, destination)
+}
+
+private fun JSONObject.reviewedChanges(): List<FileChange>? {
+    val changes = when (val entries = opt("changes")) {
+        is JSONArray -> (0 until entries.length()).map {
+            entries.optJSONObject(it)?.reviewedChange(null) ?: return null
+        }
+        is JSONObject -> entries.keys().asSequence().toList().map { path ->
+            entries.optJSONObject(path)?.reviewedChange(path) ?: return null
+        }
+        else -> return null
+    }
+    return changes.takeIf { it.isNotEmpty() && it.distinctBy { change -> change.path }.size == it.size }
+}
+
+internal class PermissionSummary(val action: String, val subject: String?, val directory: String?)
+
+private fun String.singleLineValue(): String =
+    if (trim() != this || '\n' in this || '\t' in this) JSONObject.quote(this) else this
+
+// This is a reading aid only. It never supplies the payload of an approval.
+// Use the actual command, not a provider's displayCommand, and preserve argv boundaries.
+internal fun TaskPermission.reviewSummary(): PermissionSummary {
+    val params = JSONObject(input)
+    val tool = toolName.lowercase()
+    val action = tr(when (tool) {
+        in commandTools -> R.string.tool_command
+        "read" -> R.string.tool_read
+        "ls" -> R.string.tool_dir
+        "grep" -> R.string.tool_search
+        "find", "glob" -> R.string.tool_find
+        "write" -> R.string.tool_write
+        "edit", "multiedit", "notebookedit" -> R.string.tool_edit
+        in patchTools -> R.string.permission_change
+        else -> R.string.tool_external
+    })
+    fun lines(vararg names: String) = names.mapNotNull { params.string(it) }.distinct()
+        .joinToString("\n") { it.singleLineValue() }.ifEmpty { null }
+    val subject = when {
+        tool in commandTools -> (params.opt("command") ?: params.opt("cmd"))?.toString()
+        tool !in readTools && tool !in writeTools -> null
+        params.has("changes") && tool in patchTools -> params.reviewedChanges()?.joinToString("\n") { change ->
+            val label = when (change.operation) {
+                "add" -> R.string.tool_create_name
+                "delete" -> R.string.tool_delete_name
+                else -> R.string.tool_edit_name
+            }
+            tr(label, change.path.singleLineValue()) + change.destination?.let { " → " + it.singleLineValue() }.orEmpty()
+        }
+        else -> {
+            val paths = lines("file_path", "path", "notebook_path")
+            val query = if (tool in setOf("find", "glob", "grep")) lines("pattern", "query") else null
+            listOfNotNull(query, paths).joinToString(" → ").ifEmpty { null }
+        }
+    }
+    // Avoid duplicating a long argument as a partial preview. The full JSON always follows.
+    return PermissionSummary(action, subject?.takeIf { it.length <= 1600 }, lines("cwd", "workdir"))
+}
+
 private fun JSONObject.hasAction(tool: String): Boolean {
     val path = string("path") ?: string("file_path") ?: string("notebook_path")
     return when (tool) {
@@ -214,7 +302,7 @@ private fun JSONObject.hasAction(tool: String): Boolean {
                 (isNull("approvalKind") || string("approvalKind") in setOf("command", "humanCommand"))
         }
         "read", "ls" -> path != null
-        "glob", "find", "grep" -> string("pattern") != null
+        "glob", "find", "grep" -> if (has("pattern")) string("pattern") != null else string("query") != null
         "write" -> path != null && opt("content") is String
         "edit", "multiedit" -> {
             if (path == null) return false
@@ -223,15 +311,10 @@ private fun JSONObject.hasAction(tool: String): Boolean {
             edits.length() > 0 && (0 until edits.length()).all { edits.optJSONObject(it)?.editPair() == true }
         }
         "notebookedit" -> path != null && opt("new_source") is String
-        "file_change" -> {
-            val changes = optJSONArray("changes") ?: return false
-            changes.length() > 0 && (0 until changes.length()).all { index ->
-                val change = changes.optJSONObject(index) ?: return@all false
-                change.string("path") != null && change.optJSONObject("kind")?.string("type") in
-                    setOf("add", "update", "delete") && change.opt("diff") is String
-            }
-        }
-        "apply_patch", "patch" -> string("patch") != null || string("input") != null
+        in patchTools -> if (has("changes")) {
+            keys().asSequence().all { it in setOf("changes", "grantRoot", "cwd", "workdir") } &&
+                isNull("grantRoot") && reviewedChanges() != null
+        } else tool != "file_change" && (string("patch") != null || string("input") != null)
         else -> length() > 0 && directMcpName.matchEntire(tool)?.groupValues?.get(1) in readOnlyMcp
     }
 }
@@ -243,6 +326,9 @@ private val privateText = Regex(
 private val privatePath = Regex(
     """(?i)\.(?:env|ssh|gnupg|aws|npmrc|netrc|git-credentials|pypirc|pgpass|pem|p12|pfx)\b|\b(?:auth\.json|id_(?:rsa|ecdsa|ed25519|dsa)|application_default_credentials)\b|\.(?:kube|docker)[\\/]config\b"""
 )
+private fun String.safePermissionText() = !contains("[Content omitted:", ignoreCase = true) &&
+    !invalidText.containsMatchIn(this) && !privateText.containsMatchIn(this) && !privatePath.containsMatchIn(this)
+
 private fun String.validPermissionId() = isNotBlank() && length <= 512 &&
     !invalidText.containsMatchIn(this) && none { it.isWhitespace() } && this !in setOf("constructor", "prototype", "__proto__")
 
@@ -263,21 +349,21 @@ private val forbidden = setOf(
 private fun JSONObject.completePermission(session: String, device: String?): Boolean {
     var nodes = 2048
     var chars = 48000
-    fun safe(value: Any?, depth: Int): Boolean {
+    fun safe(value: Any?, depth: Int, indexedChanges: Boolean = false): Boolean {
         if (--nodes < 0 || depth > 14) return false
         return when (value) {
             is String -> {
                 chars -= value.length
                 // Pi subagents can shorten individual edits or omit the tail of an array
                 // without setting inputIncomplete on the permission shown by the desktop.
-                chars >= 0 && !value.contains("[Content omitted:", ignoreCase = true) &&
-                    !invalidText.containsMatchIn(value) && !privateText.containsMatchIn(value) &&
-                    !privatePath.containsMatchIn(value)
+                chars >= 0 && value.safePermissionText()
             }
             is JSONObject -> value.keys().asSequence().all { key ->
                 chars -= key.length
                 if (chars < 0 || key.isBlank() || key.length > 256 || invalidText.containsMatchIn(key) ||
                     key in setOf("__proto__", "prototype", "constructor")) return@all false
+                // File paths in a keyed change set are evidence too, even though they are object keys.
+                if (indexedChanges && !key.safePermissionText()) return@all false
                 val field = key.lowercase().replace("_", "").replace("-", "")
                 val item = value.opt(key)
                 if (!value.isNull(key)) {
@@ -288,7 +374,7 @@ private fun JSONObject.completePermission(session: String, device: String?): Boo
                     if (field in setOf("format", "type", "inputtype") &&
                         (item as? String)?.lowercase() in setOf("secret", "credential", "password", "login")) return@all false
                 }
-                safe(item, depth + 1)
+                safe(item, depth + 1, indexedChanges = field == "changes")
             }
             is JSONArray -> (0 until value.length()).all { safe(value.opt(it), depth + 1) }
             is Number -> value.toDouble().isFinite()

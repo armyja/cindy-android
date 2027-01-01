@@ -184,7 +184,6 @@
     <string name="chat_tool_copy">复制%1$s</string>
 
     <string name="chat_context_details">查看上下文用量</string>
-    <string name="chat_context_usage">上下文 %1$d%%</string>
     <string name="chat_context_used">上下文已用 %1$d%%</string>
     <string name="chat_seconds">%1$d秒</string>
     <string name="chat_minutes">%1$d分%2$s秒</string>

@@ -83,7 +83,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 conversations.refreshRoster()
             }
             Tab.TASKS -> when {
-                allDevices -> Unit
+                allDevices -> retryAfterResume()
                 connected -> refreshList(true)
                 computer == null -> chooseScope(null)
                 else -> Unit
@@ -111,6 +111,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private var restoredBoards = false
     private var collectionJob: Job? = null
     private var collectionInterrupted = false
+    private var retryComputers = emptySet<String>()
+    private var failedAt = 0L
     var collectionIssue by mutableStateOf<String?>(null)
         private set
     private var localRoster by mutableStateOf(emptyMap<Computer, List<Buddy>>())
@@ -159,8 +161,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private var lookup: Job? = null
     var projects by mutableStateOf(emptyList<String>())
     var messages by mutableStateOf(emptyList<Message>())
-    var live by mutableStateOf("")
-    internal val visibleReply by derivedStateOf(structuralEqualityPolicy()) { visibleStream(live) }
+    internal val reply = StreamingReply()
+    var live: String
+        get() = reply.text
+        private set(value) { reply.text = value }
     var draft by mutableStateOf("")
     internal var historyCursor by mutableStateOf<String?>(null)
         private set
@@ -223,7 +227,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private var editJob: Job? = null
     private var titleRevision = 0L
     private var metadataRevision = 0L
-    private var liveId: String? = null
+    internal var liveId by mutableStateOf<String?>(null)
+        private set
     private var historyDue = false
     internal var questions by mutableStateOf<QuestionState?>(null)
         private set
@@ -444,6 +449,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         collected = emptyList()
         localRoster = emptyMap()
         restoredBoards = false
+        retryComputers = emptySet()
         collectionInterrupted = false
         diskWrite?.cancel()
         viewModelScope.launch(boardIo) { boardDisk.clear() }
@@ -634,19 +640,34 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         collectAll()
     }
 
-    private fun collectAll() {
+    private fun retryAfterResume() {
+        if (retryComputers.isNotEmpty() && android.os.SystemClock.elapsedRealtime() - failedAt >= 15_000)
+            collectAll(retryOnly = retryComputers)
+    }
+
+    fun retryBoardReads() {
+        if (allDevices && page == Page.TASKS) collectAll(retryOnly = retryComputers)
+    }
+
+    private fun collectAll(retryOnly: Set<String> = emptySet()) {
         if (collectionJob?.isActive == true || sending) return
         collectionInterrupted = false
+        retryComputers = emptySet()
         loading = true
         collectionIssue = null
         val owner = auth.accountId
         val protocol = encrypted
         collectionJob = viewModelScope.launch {
+            var firstAccount: AgentAccount? = null
             try {
                 val archive = if (owner != null && !restoredBoards) async(boardIo) {
                     boardDisk.read(owner, protocol)
                 } else null
-                val roster = if (encrypted) identity.open().use { account ->
+                // The authenticated directory already owns an unused engine. Transfer it
+                // to the first link only. Every subsequent peer gets a fresh engine.
+                val roster = if (protocol) {
+                    val account = identity.open()
+                    firstAccount = account
                     phones = account.phones
                     account.peers.map { it.computer }
                 } else directory.computers()
@@ -662,41 +683,56 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 restrictBoards(roster)
-                val revoked = mutableSetOf<String>()
-                var failures = emptyList<Computer>()
-                collectBoards(roster, read = { pc ->
-                    try {
-                        readBoard(pc, publish = { rows ->
-                            val old = collected.firstOrNull { it.computer.id == pc.id }
-                            val previous = old?.tasks.orEmpty().associateBy { it.id }
-                            val snapshot = BoardSnapshot(pc, rows.map { it.withCachedBuddy(previous[it.id]) },
-                                old?.attention.orEmpty(), old?.inboxUnavailable ?: true).withoutPrivateRooms(localRoster[pc].orEmpty())
+                val targets = if (retryOnly.isEmpty()) roster else roster.filter { pc ->
+                    pc.id in retryOnly || collected.none { it.computer.id == pc.id }
+                }
+                var failures = emptyList<BoardFailure>()
+                collectBoards(targets, read = { pc ->
+                    val account = firstAccount
+                    firstAccount = null
+                    withBoardLink(pc, account) { link ->
+                        connected()
+                        val known = localRoster[pc].orEmpty()
+                        val sessions = TaskApi(link).list().map {
+                            val key = RecentHistory.Key(owner.orEmpty(), pc.id, it.id)
+                            observe(key, it)
+                            previews.resolve(key, it)
+                        }
+                        val old = collected.firstOrNull { it.computer.id == pc.id }
+                        val previous = old?.tasks.orEmpty().associateBy { it.id }
+                        val visibleIds = sessions.mapTo(hashSetOf()) { it.id }
+                        val primary = BoardSnapshot(pc, sessions.map { it.withCachedBuddy(previous[it.id]) },
+                            old?.attention.orEmpty().filter { it.taskId in visibleIds },
+                            inboxUnavailable = true).withoutPrivateRooms(known)
+                        publish(primary) { snapshot ->
                             collected = mergeBoards(computers, collected, listOf(snapshot))
-                        }) { list ->
+                            saveBoards()
+                        }
+                        WorkspaceApi(link).enrichBoard(pc, sessions, known) { list ->
                             localRoster = localRoster + (pc to list)
                             preloadBuddyAvatars(getApplication(), list.map { it.avatar })
                         }
-                    } catch (e: LinkError) {
-                        if (e.code in revokedCodes) {
-                            revoked += pc.id
-                            revokeBoard(pc.id)
-                        }
-                        throw e
-                    } catch (e: Exception) {
-                        currentCoroutineContext().ensureActive()
-                        checkEnrollment(e)
-                        throw e
                     }
                 }) { snapshots, failed ->
+                    for (failure in failed) {
+                        if (failure.fault == BoardFault.ACCESS && computers.any { it.id == failure.computer.id && it.enabled })
+                            revokeBoard(failure.computer.id)
+                        if (failure.fault == BoardFault.OFFLINE && computers.any { it.id == failure.computer.id && it.online }) {
+                            computers = computers.map { if (it.id == failure.computer.id) it.copy(online = false) else it }
+                            restrictBoards(computers)
+                        }
+                    }
                     failures = failed
-                    collected = mergeBoards(computers, collected, snapshots.filterNot { it.computer.id in revoked })
+                    collected = mergeBoards(computers, collected, snapshots)
                 }
                 ensureActive()
-                if (collected.any { board -> failures.none { it.id == board.computer.id } }) saveBoards()
-                val missing = failures.map { it.name }
-                inboxError = if (collected.any { it.inboxUnavailable }) tr(R.string.lite_inbox_partial) else null
+                saveBoards()
+                retryComputers = failures.filter { it.fault.retry }.mapTo(mutableSetOf()) { it.computer.id }
+                failedAt = android.os.SystemClock.elapsedRealtime()
+                inboxError = if (collected.any { board -> board.inboxUnavailable &&
+                    failures.none { it.computer.id == board.computer.id } }) tr(R.string.lite_inbox_partial) else null
                 collectionIssue = when {
-                    missing.isNotEmpty() -> tr(R.string.lite_unreadable, missing.joinToString(tr(R.string.lite_separator)))
+                    failures.isNotEmpty() -> failures.summary(collected)
                     collected.isEmpty() -> tr(R.string.lite_no_remote)
                     else -> null
                 }
@@ -709,17 +745,20 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 ensureActive()
                 checkEnrollment(e)
                 collectionIssue = explain(e)
-            } finally { if (isActive) loading = false }
+            } finally {
+                firstAccount?.close()
+                if (isActive) loading = false
+            }
         }
     }
 
     // Open just one transient relay for a board read or an explicit row action.
-    private suspend fun <T> withBoardLink(pc: Computer, block: suspend (TaskRpc) -> T): T {
+    private suspend fun <T> withBoardLink(pc: Computer, initial: AgentAccount? = null, block: suspend (TaskRpc) -> T): T {
         val link = DeviceLink(http, auth.deviceId, pc.id, "${Build.MODEL} · Cindy Lite")
-        var agent: AgentAccount? = null
+        var agent: AgentAccount? = initial
         try {
             if (encrypted) {
-                val active = identity.open()
+                val active = initial ?: identity.open()
                 agent = active
                 link.connectEncrypted(active)
             } else {
@@ -752,28 +791,6 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         if (!allowed()) throw IOException(tr(R.string.lite_source_unavailable))
         return result
     }
-
-    private suspend fun readBoard(pc: Computer, publish: (List<Task>) -> Unit, roster: (List<Buddy>) -> Unit): BoardSnapshot =
-        withBoardLink(pc) { link ->
-            val remote = WorkspaceApi(link)
-            val sessions = TaskApi(link).list().map {
-                val key = RecentHistory.Key(auth.accountId.orEmpty(), pc.id, it.id)
-                observe(key, it)
-                previews.resolve(key, it)
-            }
-            currentCoroutineContext().ensureActive()
-            publish(sessions)
-            var pending: TaskAlerts? = null
-            var people = emptyList<Buddy>()
-            coroutineScope {
-                launch { optionalBoardRead { pending = remote.taskAlerts(sessions, localRoster[pc].orEmpty()) } }
-                launch { optionalBoardRead { people = remote.buddies(); roster(people) } }
-            }
-            val alerts = pending
-            val attributed = remote.attribute(sessions + alerts?.extraTasks.orEmpty(), people)
-            BoardSnapshot(pc, attributed, alerts?.items.orEmpty(), alerts?.incomplete != false)
-                .withoutPrivateRooms(people)
-        }
 
     private var archives by mutableStateOf(emptyList<BoardSnapshot>())
     private var archiveJob: Job? = null
@@ -1050,7 +1067,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             }
         } else if (restoreOpen && computer != null) startLink()
         else if (page == Page.CHAT) questions?.refresh()
-        else if (allDevices && (collectionInterrupted || collected.isEmpty()) && page == Page.TASKS) collectAll()
+        else if (allDevices && page == Page.TASKS) {
+            if (collectionInterrupted || collected.isEmpty()) collectAll()
+            else if (tab == Tab.TASKS) retryAfterResume()
+        }
     }
 
     private fun startLink() {
@@ -1244,13 +1264,6 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun optional(block: suspend () -> Unit) {
         try { block() } catch (_: Exception) { currentCoroutineContext().ensureActive() }
-    }
-
-    private suspend fun optionalBoardRead(block: suspend () -> Unit) {
-        try { block() } catch (e: Exception) {
-            currentCoroutineContext().ensureActive()
-            if (e is LoginRequired || e is LinkError && e.code in revokedCodes) throw e
-        }
     }
 
     fun refresh() {
@@ -1652,6 +1665,16 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    internal fun actOnSetup(request: SetupInfo, action: SetupDecision) {
+        val state = questions ?: return
+        if (sending || !connected || !foreground || state.setup !== request || state.submitting ||
+            verifyingLink || readingBuddy || selected?.archived != false || selected?.id != request.sessionId) return
+        perform {
+            val accepted = state.actOnSetup(request, action)
+            if (questions === state && accepted) refreshHistory(quiet = true)
+        }
+    }
+
     internal fun answerQuestion(batch: QuestionBatch, answers: Map<String, QuestionAnswer>) {
         val state = questions ?: return
         if (sending || !connected || !foreground || state.pending !== batch || state.submitting) return
@@ -1953,6 +1976,34 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    internal fun folderComputer(): Computer? {
+        val id = when (page) {
+            Page.CHAT -> computer?.id
+            Page.ROOM -> conversations.target?.actor?.homeDeviceId
+            else -> null
+        } ?: return null
+        return computers.singleOrNull { it.id == id && it.enabled && it.online }
+    }
+
+    /** Resolve links on the originating computer only. Never guess a host for a group message. */
+    internal suspend fun listFolder(source: ChatVisit, pc: Computer, path: String): ComputerDirectory {
+        val owner = auth.accountId ?: throw LoginRequired()
+        val protocol = encrypted
+        val origin = page
+        fun current() = foreground && source === visit && page == origin && auth.accountId == owner &&
+            protocol == encrypted && !verifyingLink && folderComputer()?.id == pc.id
+        if (!current()) throw IOException(tr(R.string.lite_source_unavailable))
+        val active = sessionRpc?.takeIf { connected && computer?.id == pc.id }
+        val result = when {
+            active != null -> ComputerFiles(active) { current() && connected && sessionRpc === active }.list(path)
+            origin == Page.ROOM -> withBoardLink(pc) { ComputerFiles(it, ::current).list(path) }
+            else -> throw IOException(tr(R.string.lite_not_connected))
+        }
+        currentCoroutineContext().ensureActive()
+        if (!current()) throw IOException(tr(R.string.lite_link_switched))
+        return result
+    }
+
     fun jump(ref: TaskReference) {
         if (page !in listOf(Page.CHAT, Page.ROOM) || sending || conversations.sending || verifyingLink) return
         val origin = if (page == Page.CHAT) computer?.id else conversations.target?.actor?.homeDeviceId
@@ -2130,8 +2181,6 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         liveId = null
     }
 }
-
-private val revokedCodes = setOf("ACCESS_REVOKED", "DEVICE_REVOKED", "REMOTE_DISABLED")
 
 internal fun explain(e: Exception) = when (e) {
     is java.net.UnknownHostException, is java.net.ConnectException -> tr(R.string.lite_global_network)

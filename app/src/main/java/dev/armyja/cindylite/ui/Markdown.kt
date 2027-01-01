@@ -20,10 +20,14 @@ import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.TaskReference
+import dev.armyja.cindylite.tasks.computerPath
+import dev.armyja.cindylite.tasks.computerLinkPath
 import dev.armyja.cindylite.tasks.parseTaskReference
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal val LocalTaskJump = staticCompositionLocalOf<(TaskReference) -> Unit> { {} }
+
+internal val LocalOpenFolder = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
 internal sealed interface Block {
     data class Prose(val value: String, val offset: Int = 0) : Block
@@ -35,17 +39,22 @@ internal sealed interface Block {
 private val rule = Regex(":?-+:?")
 private val bullet = Regex("""^(\s*)[-*+]\s+(.*)$""")
 private const val taskPrefix = """(?:cindy|xdt-maker)://session/"""
-private val inline = Regex(
-    """\*\*([^*\n]+)\*\*|`([^`\n]+)`|\[([^\]\n]+)]\(((?:https?://|$taskPrefix)[^\s)]+)\)""" +
+private const val computerPrefix = """(?:/|~[\\/]|[A-Za-z]:[\\/]|file:///)"""
+internal val inlineTokens = Regex(
+    """\*\*([^*\n]+)\*\*|`([^`\n]+)`|\[([^\]\n]+)]\(((?:https?://|$taskPrefix)[^\s)]+|$computerPrefix[^\s)]*|<$computerPrefix[^<>\r\n]*>)\)""" +
         """|~~([^~\n]+)~~|(?<!\*)\*([^*\n]+)\*(?!\*)|__([^_\n]+)__""" +
         """|(?<![A-Za-z0-9._~:/?=&@#%+\\-])($taskPrefix[A-Za-z0-9._~:/?=&@#%+!;,-]+)"""
 )
 
-private fun String.hasTaskUrl() = "cindy://session/" in this || "xdt-maker://session/" in this
+internal fun folderDestination(value: String): String? =
+    if (value.startsWith('<') && value.endsWith('>')) computerPath(value.substring(1, value.lastIndex))
+    else computerLinkPath(value)
+
+private fun String.hasMessageLink() = "](" in this || "cindy://session/" in this || "xdt-maker://session/" in this
 
 @Composable
 internal fun userBody(value: String, startsInCode: Boolean = false): AnnotatedString {
-    if (value.hasTaskUrl()) {
+    if (value.hasMessageLink()) {
         val body = styledText(value, false, startsInCode)
         if (body.getLinkAnnotations(0, body.length).any { it.item is LinkAnnotation.Clickable }) return body
     }
@@ -161,13 +170,15 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
     val uri = LocalUriHandler.current
     val ctx = LocalContext.current
     val jump = rememberUpdatedState(LocalTaskJump.current)
-    return remember(value, insideCell, colors, uri, ctx, startsInCode, LocalConfiguration.current.locales) {
+    val openFolder = rememberUpdatedState(LocalOpenFolder.current)
+    val folders = openFolder.value != null
+    return remember(value, insideCell, colors, uri, ctx, startsInCode, folders, LocalConfiguration.current.locales) {
         buildAnnotatedString {
             val link = TextLinkStyles(SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline))
             val code = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, background = colors.surfaceContainerHigh)
             fun spans(line: String, nested: Boolean = false) {
                 var cursor = 0
-                for (match in inline.findAll(line)) {
+                for (match in inlineTokens.findAll(line)) {
                     append(line, cursor, match.range.first)
                     val groups = match.groups
                     val literal = groups[2]?.value
@@ -175,6 +186,14 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
                     val destination = groups[4]?.value
                     when {
                         literal != null -> withStyle(code) { append(literal) }
+                        destination != null && !destination.startsWith("http") &&
+                            !destination.startsWith("cindy:") && !destination.startsWith("xdt-maker:") -> {
+                            val path = if (folders) folderDestination(destination) else null
+                            if (path == null) append(match.value)
+                            else withLink(LinkAnnotation.Clickable("folder", link) { openFolder.value?.invoke(path) }) {
+                                append(groups[3]!!.value)
+                            }
+                        }
                         bare != null || (destination != null && !destination.startsWith("http")) -> {
                             val url = bare?.trimEnd('.', ',', ';', ':', '!', '?') ?: destination.orEmpty()
                             val ref = parseTaskReference(url)
@@ -207,7 +226,7 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
                                 else -> SpanStyle(fontWeight = FontWeight.Bold)
                             }
                             withStyle(style) {
-                                if (!nested && content.hasTaskUrl()) spans(content, true) else append(content)
+                                if (!nested && content.hasMessageLink()) spans(content, true) else append(content)
                             }
                         }
                     }
@@ -258,8 +277,7 @@ internal fun CellMarkdown(value: String, align: TextAlign, header: Boolean) {
     val content = if (LocalCardPlainText.current) AnnotatedString(value) else styledText(value, true)
     Text(content, Modifier.fillMaxWidth(), textAlign = align,
         fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
-        fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurface,
-        maxLines = if (LocalTablePreview.current) 4 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+        fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurface)
 }
 
 @Composable

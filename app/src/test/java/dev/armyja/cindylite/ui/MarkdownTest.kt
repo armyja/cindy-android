@@ -7,6 +7,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownTest {
+    @Test fun folderLinksKeepSpacesAndBracketsAndIgnoreCode() {
+        val source = "打开 [备份](</demo/Release Files/预览 (2)/>) 和 [工作区](~/project/)"
+        val links = inlineTokens.findAll(source).toList()
+        assertEquals(listOf("备份", "工作区"), links.map { it.groupValues[3] })
+        val paths = links.map { requireNotNull(folderDestination(it.groupValues[4])).trimEnd('/') }
+        assertEquals(listOf("/demo/Release Files/预览 (2)", "~/project"), paths)
+        assertTrue(inlineTokens.findAll("`[目录](/demo/)`").none { it.groups[4] != null })
+        assertTrue(inlineTokens.findAll("[未完成](</demo/Release Files/").none())
+        assertEquals("/demo/Release Files", folderDestination("/demo/Release%20Files"))
+        assertNull(folderDestination("<//otherhost/share/>"))
+        assertNull(folderDestination("</demo/../other>"))
+    }
+
+    @Test fun directoryLinksDoNotStealWebOrTaskLinks() {
+        val source = """[Web](https://example.org/dir) [Task](cindy://session/id) [Local](C:\Demo)"""
+        val urls = inlineTokens.findAll(source).map { it.groupValues[4] }.toList()
+        assertEquals(listOf("https://example.org/dir", "cindy://session/id", "C:\\Demo"), urls)
+        assertNull(folderDestination(urls.first()))
+        assertNull(folderDestination(urls[1]))
+        assertEquals(urls.last(), folderDestination(urls.last()))
+    }
+
     @Test fun tableSupportsEscapedPipesAndAlignment() {
         val parts = markdownBlocks("## 小结\n|A|B|C|\n|:--|:-:|--:|\n|a\\|b|`x|y`|三|\n结束", false)
         assertEquals(3, parts.size)

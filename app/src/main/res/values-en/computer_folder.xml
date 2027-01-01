@@ -1,0 +1,9 @@
+<resources>
+    <string name="computer_folder_device">Computer</string>
+    <string name="computer_folder_open">Open folder</string>
+    <string name="computer_folder_loading">Reading folder…</string>
+    <string name="computer_folder_error">Could not read this folder. Check the computer connection and try again.</string>
+    <string name="computer_folder_empty">This folder is empty</string>
+    <string name="computer_folder_partial">Only some items are shown</string>
+    <string name="computer_folder_symlink">Symbolic link</string>
+</resources>

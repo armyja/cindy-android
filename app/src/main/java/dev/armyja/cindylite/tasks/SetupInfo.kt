@@ -37,7 +37,10 @@ internal data class SetupInfo(
     val name: String? = null,
     val steps: List<SetupStep> = emptyList(),
     val phase: SetupPhase? = null,
-    val stepNumber: Int? = null
+    val stepNumber: Int? = null,
+    val decisions: List<SetupDecision> = emptyList(),
+    val expiresAt: Long? = null,
+    internal val origin: Any? = null
 ) {
     val completed get() = steps.count { it.phase == SetupPhase.DONE }
     override fun toString() = "SetupInfo(redacted)"

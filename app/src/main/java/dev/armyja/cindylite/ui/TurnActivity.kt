@@ -22,27 +22,27 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun TurnActivity(task: Task, vm: LiteModel, connected: Boolean) {
     TurnActivitySlot {
-        if (connected) TurnMetrics(task, vm, it)
+        if (connected) TurnMetrics(task, vm)
     }
 }
 
 // Reserve the same space before connection, during streaming and after the turn.
 // Only a change to available width or font scale may change the number of lines.
 @Composable
-internal fun TurnActivitySlot(content: @Composable (compact: Boolean) -> Unit) {
+internal fun TurnActivitySlot(content: @Composable () -> Unit) {
     val density = LocalDensity.current
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
         val width = maxWidth / density.fontScale
         val line = with(density) { 18.sp.toDp() }.coerceAtLeast(16.dp)
         val height = if (width < 266.dp) line * 2 + 6.dp else line + 6.dp
         Box(Modifier.fillMaxWidth().height(height), contentAlignment = Alignment.CenterStart) {
-            content(width < 340.dp)
+            content()
         }
     }
 }
 
 @Composable
-private fun TurnMetrics(task: Task, vm: LiteModel, compact: Boolean) {
+private fun TurnMetrics(task: Task, vm: LiteModel) {
     val start = if (task.running && !task.needsInput) vm.observedStart(task) else null
     val percent = task.contextPercent
     if (start == null && percent == null) return
@@ -54,13 +54,12 @@ private fun TurnMetrics(task: Task, vm: LiteModel, compact: Boolean) {
             var detail by remember(task.id) { mutableStateOf(false) }
             val tint = if (percent >= 90) colors.error else colors.onSurfaceVariant
             Box {
-                val label = if (compact && start != null) R.string.chat_context_percent else R.string.chat_context_usage
                 Row(Modifier.clickable(onClickLabel = tr(R.string.chat_context_details)) { detail = true }
                     .padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     CircularProgressIndicator(progress = { percent / 100f }, modifier = Modifier.size(13.dp),
                         color = tint, trackColor = colors.outlineVariant, strokeWidth = 2.dp)
-                    Text(tr(label, percent), style = style, color = tint, maxLines = 1)
+                    Text(tr(R.string.chat_context_percent, percent), style = style, color = tint, maxLines = 1)
                 }
                 LiteDropdownMenu(expanded = detail, onDismissRequest = { detail = false }) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {

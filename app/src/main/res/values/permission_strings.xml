@@ -9,7 +9,8 @@
     <string name="permission_open">查看授权请求</string>
     <string name="permission_collapse">收起授权请求</string>
     <string name="permission_computer">执行电脑</string>
-    <string name="permission_operation">操作</string>
+    <string name="permission_change">文件变更</string>
+    <string name="permission_directory">工作目录　%1$s</string>
     <string name="permission_reason">请求理由</string>
     <string name="permission_risk">风险提示</string>
     <string name="permission_risk_fallback">此操作可能产生无法撤销的影响。请仔细核对命令、路径和参数。</string>

@@ -30,7 +30,6 @@
     <string name="wb_current">Current</string>
     <string name="wb_running">Running</string>
     <string name="wb_current_computer">Current computer</string>
-    <string name="wb_cloud">Cloud</string>
     <string name="wb_no_cloud_buddies">No cloud buddies yet. Connect a computer to see local buddies.</string>
     <string name="wb_no_buddies">No buddies yet</string>
     <string name="wb_no_groups">No group chats yet</string>

@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(vm) { for (text in vm.notices) snack.showSnackbar(text) }
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
-                        CompositionLocalProvider(LocalTaskJump provides vm::jump) {
+                        ConversationLinks(vm) {
                             TaskPanes(vm, list = { dual ->
                                 boards.SaveableStateProvider("workbench") {
                                     PageArrival(forward = false) { Workbench(vm, taskScroll, dual) }
@@ -88,7 +88,7 @@ class MainActivity : ComponentActivity() {
                                     Page.CREATE -> PageArrival(forward = true) { Column { CreateTask(vm) } }
                                     Page.CHAT -> vm.selected?.let { task ->
                                         ChatArrival(vm.visit) {
-                                            ChatScreen(task, vm.messages, vm.visibleReply, vm.draft, vm.connected && !vm.verifyingLink, vm.sending,
+                                            ChatScreen(task, vm.messages, vm.reply.timeline, vm.draft, vm.connected && !vm.verifyingLink, vm.sending,
                                                 vm.loading, vm.hasOlder, vm::editDraft, back, vm::refresh,
                                                 { vm.refreshHistory(older = true) }, vm::send, vm::stop,
                                                 vm.computer?.name.orEmpty(), readOnly = vm.readingBuddy || task.archived,

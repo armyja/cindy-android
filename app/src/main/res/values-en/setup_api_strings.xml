@@ -1,0 +1,5 @@
+<resources>
+    <string name="setup_api_stale">The request changed or expired, or the device changed. Review the latest request.</string>
+    <string name="setup_api_rejected">The computer declined this action. Check the latest request.</string>
+    <string name="setup_api_unconfirmed">Delivery could not be confirmed. Check the request on the computer.</string>
+</resources>

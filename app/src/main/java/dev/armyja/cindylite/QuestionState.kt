@@ -18,6 +18,7 @@ internal class QuestionState(
     private val api = TaskQuestions(rpc) { !closed && current() }
     private val permissions = TaskPermissions(rpc, deviceId) { !closed && current() }
     private val reviews = PlanReviews(rpc, deviceId) { !closed && current() }
+    private val setups = SetupInteractions(rpc, deviceId) { !closed && current() }
     var plan by mutableStateOf<PlanReview?>(null)
         private set
     var planError by mutableStateOf<String?>(null)
@@ -26,6 +27,8 @@ internal class QuestionState(
     var permission by mutableStateOf<TaskPermission?>(null)
         private set
     var setup by mutableStateOf<SetupInfo?>(null)
+        private set
+    var setupError by mutableStateOf<String?>(null)
         private set
     var desktopTitle by mutableStateOf<Int?>(null)
         private set
@@ -54,6 +57,8 @@ internal class QuestionState(
         approvals = emptyList()
         permission = null
         setup = null
+        setupError = null
+        setups.invalidate()
         permissions.invalidate()
         reviews.invalidate()
         plan = null
@@ -73,7 +78,11 @@ internal class QuestionState(
             permission = approvals.firstOrNull()
             permissionError = null
         }
-        if (setup?.requestId == id) setup = null
+        setups.invalidate(id)
+        if (setup?.requestId == id) {
+            setup = null
+            setupError = null
+        }
         desktopOnly = false
         desktopTitle = null
     }
@@ -122,6 +131,51 @@ internal class QuestionState(
         }
     }
 
+    private fun disableSetup() {
+        setups.invalidate()
+        setup?.takeIf { it.decisions.isNotEmpty() }?.let {
+            setup = it.copy(decisions = emptyList(), origin = null)
+        }
+    }
+
+    suspend fun actOnSetup(request: SetupInfo, action: SetupDecision): Boolean {
+        if (closed || !current() || request !== setup || submitting || action !in request.decisions ||
+            permission != null || plan != null || pending != null) return false
+        if (request.expiresAt?.let { it <= System.currentTimeMillis() } == true) {
+            invalidate()
+            return false
+        }
+        submitting = true
+        setupError = null
+        revision++
+        try {
+            setups.decide(request, action)
+            // A receipt only confirms delivery. The desktop may publish a new step under
+            // the same ID, including a fresh ready state after pausing the handoff.
+            return !closed && current()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (!closed && current() && request === setup) {
+                setupError = (e as? SetupIssue)?.message ?: tr(R.string.setup_api_unconfirmed)
+            }
+            return false
+        } finally {
+            if (request === setup) disableSetup()
+            submitting = false
+            refresh()
+        }
+    }
+
+    private fun applySetups(cards: List<SetupInfo>) {
+        val previous = setup
+        val active = cards.filter { it.decisions.isNotEmpty() }
+        val next = active.firstOrNull { it.requestId == previous?.requestId } ?: active.firstOrNull()
+            ?: cards.firstOrNull { it.requestId == previous?.requestId } ?: cards.firstOrNull()
+        if (next?.requestId != previous?.requestId || next?.kind != previous?.kind ||
+            next?.phase != previous?.phase || !next?.decisions.isNullOrEmpty()) setupError = null
+        setup = next
+    }
+
     private fun apply(items: List<QuestionBatch>) {
         queue = items.filterNot { it.requestId in dismissed }
         val previous = pending
@@ -136,7 +190,7 @@ internal class QuestionState(
         if (!dismissedId.isNullOrBlank()) {
             retireInteraction(dismissedId)
             apply(queue)
-        }
+        } else disableSetup()
         refresh()
     }
 
@@ -158,7 +212,7 @@ internal class QuestionState(
                             val nextPlan = plans.firstOrNull { it === plan } ?: plans.firstOrNull()
                             if (nextPlan !== plan && nextPlan != null) planError = null
                             plan = nextPlan
-                            setup = setupInfos(id, raw).firstOrNull { it.requestId !in dismissed }
+                            applySetups(setups.snapshot(id, raw).filterNot { it.requestId in dismissed })
                         }
                     }
                     ensureActive()

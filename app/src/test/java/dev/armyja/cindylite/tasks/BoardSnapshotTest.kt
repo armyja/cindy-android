@@ -91,7 +91,7 @@ class BoardSnapshotTest {
             }
         }) { snapshots, failed ->
             results.add(snapshots)
-            failures.add(failed)
+            failures.add(failed.map { it.computer })
         }
         assertEquals(listOf(emptyList(), listOf(b), listOf(b, c)), failures)
         assertEquals(listOf(a, a, a), results.map { it.single().computer })
@@ -110,11 +110,11 @@ class BoardSnapshotTest {
                 else -> delay(11_999L)
             }
             board(pc)
-        }) { boards, errors -> latest = boards; failed = errors }
-        assertEquals(listOf(a, b, c), reads)
+        }) { boards, errors -> latest = boards; failed = errors.map { it.computer } }
+        assertEquals(listOf(a, b, c, a, b), reads)
         assertEquals(listOf(a, b), failed)
         assertEquals(c, latest.single().computer)
-        assertEquals(24_099L, testScheduler.currentTime)
+        assertEquals(62_699L, testScheduler.currentTime)
     }
 
     @Test fun cancelledReadCannotPublishLateResultsOrAdvance() = runTest {

@@ -15,7 +15,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.Message
+import kotlinx.coroutines.flow.StateFlow
 import dev.armyja.cindylite.tasks.CardSegment
 import dev.armyja.cindylite.tasks.cardSegments
 import dev.armyja.cindylite.tasks.Task
@@ -98,7 +98,9 @@ fun ChatScreen(
     group: dev.armyja.cindylite.Conversations? = null,
     historyCursor: String? = taskController?.historyCursor ?: messages.firstOrNull()?.id,
     historyBusy: Boolean = taskController?.historyBusy ?: loading,
-    failed: Boolean = taskController?.issue != null
+    failed: Boolean = taskController?.issue != null,
+    liveCard: StateFlow<String?>? = taskController?.reply?.openCard,
+    liveMessageId: String? = taskController?.liveId
 ) = key(task.id) {
     var confirmStop by remember(task.running, readOnly) { mutableStateOf(false) }
     val motion = LocalMotion.current
@@ -172,7 +174,7 @@ fun ChatScreen(
         Timeline(
             timeline, live, connected && task.running && !task.needsInput, loading, hasOlder, connected, onOlder,
             Modifier.weight(1f).fillMaxWidth(), if (motion) entrance else null, taskController,
-            historyCursor, historyBusy, failed, group
+            historyCursor, historyBusy, failed, group, liveCard, liveMessageId
         )
         if (readOnly) {
             Text(
@@ -196,7 +198,9 @@ fun ChatScreen(
                     if (question != null) QuestionPrompt(question, connected && !sending, state.submitting,
                         taskController::answerQuestion, state::begin, state.error, visible = approval == null && plan == null)
                     if (approval == null && plan == null && question == null) {
-                        if (setup != null) SetupInfoCard(setup, deviceName)
+                        if (setup != null) SetupInfoCard(setup, deviceName,
+                            connected && !sending && !task.archived && controller != null,
+                            state.submitting, taskController::actOnSetup, state.setupError)
                         else if (state.desktopOnly) PermissionDesktopHint(deviceName, state.desktopTitle)
                     }
                 }
@@ -284,12 +288,15 @@ private fun Timeline(
     messages: List<Message>, live: String, running: Boolean, loading: Boolean, hasOlder: Boolean,
     connected: Boolean, onOlder: () -> Unit, modifier: Modifier, entrance: SendEntrance?,
     controller: dev.armyja.cindylite.LiteModel?, cursor: String?, historyBusy: Boolean, failed: Boolean,
-    room: dev.armyja.cindylite.Conversations?
+    room: dev.armyja.cindylite.Conversations?, liveCard: StateFlow<String?>?, liveMessageId: String?
 ) {
     val reading = LocalChatVisit.current?.reading
     var expanded by remember { mutableStateOf(reading?.expanded.orEmpty()) }
     val locales = LocalConfiguration.current.locales
-    val history = remember(messages, expanded, locales) { historyParts(messages, expanded) }
+    val slices = remember(locales) { MessageSlices<Part>() }
+    val history = remember(messages, expanded, slices) {
+        historyParts(messages, expanded, slices.update(messages) { row -> buildList { addParts(row) } })
+    }
     // Restore before the first layout. Scrolling after the screen is visible flashes the latest message.
     val restored = remember(reading) { reading?.restore(history.size) { history[it].key } }
     val state = rememberLazyListState(restored?.first ?: 0, restored?.second ?: 0)
@@ -351,10 +358,17 @@ private fun Timeline(
     val liveCopy = rememberUpdatedState(remember(live, locales) {
         if (segments.isEmpty()) live else segments.copyText()
     })
-    val stream = remember(live, locales) {
+    // When the host supplies a persistent message id, the same lazy item can survive
+    // the switch from streaming to history. Never share a slot with an existing row.
+    val persistId = remember(messages, liveMessageId, segments.isEmpty()) {
+        liveMessageId?.takeIf { id ->
+            segments.isNotEmpty() && id.isNotBlank() && messages.none { it.id == id }
+        }
+    }
+    val stream = remember(live, locales, persistId) {
         if (segments.isEmpty()) chunks.update(live)
         else buildList<Part> {
-            richParts(Message("stream", "assistant", live, 0), segments, streaming = true)
+            richParts(Message(persistId ?: "stream", "assistant", live, 0), segments, streaming = true)
         }.asReversed()
     }
     val waiting = controller == null && running && stream.isEmpty() && !loading
@@ -419,27 +433,37 @@ private fun Timeline(
                         color = MaterialTheme.colorScheme.primary)
                 }
             }
-            items(stream, key = { "live/" + it.key }, contentType = { "stream" }) {
-                MessagePart(it, liveCopy, showSelection, cardCache)
-            }
-            items(history, key = { "history/" + it.key }, contentType = { it.role }) {
-                val marks = it.marks
+            fun partAt(index: Int) = if (index < stream.size) stream[index] else history[index - stream.size]
+            items(
+                count = stream.size + history.size,
+                key = { index ->
+                    val row = partAt(index)
+                    if (index < stream.size && (persistId == null || row.card == null)) "live/" + row.key
+                    else "history/" + row.key
+                },
+                contentType = { index -> partAt(index).let { if (it.card != null) "card" else it.role } }
+            ) { index ->
+                val row = partAt(index)
+                val streaming = index < stream.size
+                val marks = row.marks
                 if (marks != null) {
-                    val open = it.key in expanded
-                    ToolSummary(it.createdAt, it.workEnd, running && it.atTail && stream.isEmpty(), open, marks) {
-                        val header = state.layoutInfo.visibleItemsInfo.firstOrNull { info -> info.key == "history/" + it.key }
+                    val open = row.key in expanded
+                    ToolSummary(row.createdAt, row.workEnd, running && row.atTail && stream.isEmpty(), open, marks) {
+                        val header = state.layoutInfo.visibleItemsInfo.firstOrNull { info -> info.key == "history/" + row.key }
                         follow = false
                         pinned = header?.let { info ->
-                            ToolAnchor(if (open) marks.closedKey else it.key, info.offset)
+                            ToolAnchor(if (open) marks.closedKey else row.key, info.offset)
                         }
-                        expanded = if (open) expanded - it.key else expanded + it.key
+                        expanded = if (open) expanded - row.key else expanded + row.key
                     }
-                } else if (it.tool != null) {
-                    ToolEntry(it.tool, running && it.atTail && it.tool.result == null && stream.isEmpty()) {
-                        detailId = it.tool.rowId
+                } else if (row.tool != null) {
+                    ToolEntry(row.tool, running && row.atTail && row.tool.result == null && stream.isEmpty()) {
+                        detailId = row.tool.rowId
                     }
-                } else MessagePart(it, null, showSelection, cardCache, if (it.key == entrance?.key) entrance else null,
-                    controller, room)
+                } else MessagePart(row, if (streaming) liveCopy else null, showSelection, cardCache,
+                    if (!streaming && row.key == entrance?.key) entrance else null,
+                    if (streaming && (persistId == null || row.card == null)) null else controller,
+                    if (streaming) null else room, if (streaming) liveCard else null)
             }
             if (hasOlder) item(key = "older") {
                 if (failed && connected && !historyBusy) {
@@ -495,7 +519,9 @@ private data class Part(
 
 private fun Message.isTool() = tool != null
 
-private fun historyParts(messages: List<Message>, expanded: Set<String>): List<Part> = buildList<Part> {
+private fun historyParts(
+    messages: List<Message>, expanded: Set<String>, slices: List<List<Part>>
+): List<Part> = buildList<Part> {
     var next = 0
     while (next < messages.size) {
         val start = next
@@ -504,7 +530,7 @@ private fun historyParts(messages: List<Message>, expanded: Set<String>): List<P
             while (next < messages.size && messages[next].isTool()) next++
         }
         if (!row.isTool()) {
-            addParts(row)
+            addAll(slices[start])
         } else {
             // A page can extend a tool run at either end. Preserve an open run's anchor.
             val key = if (expanded.isEmpty()) null else (start until next)
@@ -650,7 +676,8 @@ private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
 private fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (MessageSelection, Revision?) -> Unit,
                         cardCache: CardLayoutCache, entrance: SendEntrance? = null,
                         controller: dev.armyja.cindylite.LiteModel? = null,
-                        room: dev.armyja.cindylite.Conversations? = null) {
+                        room: dev.armyja.cindylite.Conversations? = null,
+                        liveCard: StateFlow<String?>? = null) {
     val colors = MaterialTheme.colorScheme
     val user = part.role == "user"
     val error = part.role == "error"
@@ -717,7 +744,7 @@ private fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (Me
         if (part.text.isBlank() && part.cloudImages.isNotEmpty()) return@Column
         if (part.card != null) {
             InlineAnswer(part.card, liveCopy != null, controller?.takeUnless { it.readingBuddy || room != null },
-                part.cardMessage, part.cardIndex, cardCache)
+                part.cardMessage, part.cardIndex, cardCache, liveCard)
             return@Column
         }
         SelectableMessage(controller, ::snapshot, showSelection) {

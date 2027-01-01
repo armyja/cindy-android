@@ -29,8 +29,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tasks.PermissionSummary
 import dev.armyja.cindylite.tasks.TaskPermission
+import dev.armyja.cindylite.tasks.reviewSummary
 import dev.armyja.cindylite.tr
+import dev.armyja.cindylite.uiLanguageTag
 import kotlinx.coroutines.delay
 
 /** A decision belongs to this exact request on this desktop connection. Never restore a confirmation. */
@@ -48,6 +51,7 @@ internal fun PermissionPrompt(
         return
     }
     key(request, computerName) {
+        val summary = remember(uiLanguageTag()) { request.reviewSummary() }
         var expanded by remember { mutableStateOf(true) }
         var confirming by remember { mutableStateOf(false) }
         var resumed by remember { mutableStateOf(false) }
@@ -72,6 +76,13 @@ internal fun PermissionPrompt(
         val ready = resumed && enabled && !busy && !expired
         val risky = request.highRisk || !request.risk.isNullOrBlank()
         val stageTwo = confirming && ready
+        var armed by remember(stageTwo) { mutableStateOf(false) }
+        LaunchedEffect(stageTwo) {
+            if (stageTwo) {
+                delay(android.view.ViewConfiguration.getDoubleTapTimeout().toLong())
+                armed = true
+            }
+        }
         LaunchedEffect(ready) { if (!ready) confirming = false }
         val colors = MaterialTheme.colorScheme
         val accent = if (risky) colors.error else colors.primary
@@ -89,7 +100,7 @@ internal fun PermissionPrompt(
         }
         fun submit(allow: Boolean) {
             if (!ready || !resumed || pressed || timedOut()) return
-            if (allow && risky && (!stageTwo || !confirming)) return
+            if (allow && risky && (!stageTwo || !confirming || !armed)) return
             pressed = true
             confirming = false
             onDecision(request, allow)
@@ -103,7 +114,7 @@ internal fun PermissionPrompt(
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(icon, null, Modifier.size(18.dp), accent)
                 Text(title, style = MaterialTheme.typography.labelLarge, color = accent)
-                Text(request.toolName, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                Text(summary.action, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp))
             }
@@ -132,8 +143,7 @@ internal fun PermissionPrompt(
                         LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(),
                             contentPadding = PaddingValues(bottom = 8.dp)) {
                             item {
-                                Evidence(R.string.permission_computer, computerName)
-                                Evidence(R.string.permission_operation, request.toolName)
+                                ActionSummary(summary, request.toolName, computerName)
                                 request.description?.takeIf(String::isNotBlank)?.let {
                                     Evidence(R.string.permission_reason, it)
                                 }
@@ -171,7 +181,7 @@ internal fun PermissionPrompt(
                                     val padding = PaddingValues(10.dp)
                                     if (stageTwo) {
                                         // A second tap in the initial allow position goes back, never approves.
-                                        Button(onClick = { submit(true) }, modifier = action, contentPadding = padding,
+                                        Button(onClick = { submit(true) }, enabled = armed, modifier = action, contentPadding = padding,
                                             colors = ButtonDefaults.buttonColors(containerColor = colors.error,
                                                 contentColor = colors.onError)) {
                                             Text(tr(R.string.permission_confirm_once))
@@ -197,6 +207,35 @@ internal fun PermissionPrompt(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionSummary(summary: PermissionSummary, toolName: String, computerName: String) {
+    val colors = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+    Surface(Modifier.fillMaxWidth().padding(bottom = 10.dp), shape = RoundedCornerShape(12.dp),
+        color = colors.surfaceContainerLow) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("${summary.action} · $toolName", style = typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Computer, tr(R.string.permission_computer), Modifier.size(16.dp), colors.onSurfaceVariant)
+                Text(computerName, style = typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            summary.subject?.let {
+                SelectionContainer {
+                    Text(it, style = typography.bodyMedium.copy(fontFamily = FontFamily.Monospace,
+                        textDirection = TextDirection.Ltr))
+                }
+            }
+            summary.directory?.let {
+                SelectionContainer {
+                    Text(tr(R.string.permission_directory, it), style = typography.bodySmall.copy(
+                        textDirection = TextDirection.Ltr), color = colors.onSurfaceVariant)
                 }
             }
         }

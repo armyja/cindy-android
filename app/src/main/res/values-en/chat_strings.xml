@@ -184,7 +184,6 @@
     <string name="chat_tool_copy">Copy %1$s</string>
 
     <string name="chat_context_details">View context usage</string>
-    <string name="chat_context_usage">Context %1$d%%</string>
     <string name="chat_context_used">%1$d%% of context used</string>
     <string name="chat_seconds">%1$ds</string>
     <string name="chat_minutes">%1$dm %2$ss</string>

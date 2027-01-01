@@ -77,13 +77,13 @@ fun Workbench(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
         val boards = vm.boards
         val pending = remember(boards) { boards.sumOf { it.pendingCount() } }
         state.SaveableStateProvider(focus.name) {
-            Column(backdrop?.capture(Modifier.fillMaxSize()) ?: Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().captureDock(backdrop)) {
                 when {
                     focus == Tab.PROFILE -> Profile(vm, { automations = true }, { plugins = true }) { settings = true }
                     focus == Tab.PEOPLE -> People(vm)
                     else -> {
                         if (vm.page == Page.TASKS) {
-                            if (vm.allDevices) vm.collectionIssue?.let { Issue(it, vm::refresh) }
+                            if (vm.allDevices) vm.collectionIssue?.let { Issue(it, vm::retryBoardReads) }
                             vm.inboxError?.let { Issue(it, vm::refresh) }
                         }
                         TaskBoard(vm, scroll, dual)

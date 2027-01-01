@@ -32,6 +32,7 @@ data class Computer(val id: String, val name: String, val platform: String,
 data class Push(val channel: String, val data: Any?)
 class LoginRequired : IOException(tr(R.string.lite_login_required))
 class LinkError(val code: String, detail: String = "") : IOException(when (code) {
+    "RELAY_UNAVAILABLE" -> tr(R.string.lite_agent_relay)
     "DEVICE_OFFLINE" -> tr(R.string.lite_offline)
     "REMOTE_DISABLED" -> tr(R.string.lite_enable_remote)
     "ACCESS_REVOKED", "DEVICE_REVOKED" -> tr(R.string.lite_revoked)

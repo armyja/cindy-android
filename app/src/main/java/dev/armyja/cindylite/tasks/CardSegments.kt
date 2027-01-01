@@ -1,5 +1,11 @@
 package dev.armyja.cindylite.tasks
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
 internal class CardSegment(val text: String, val card: Boolean, val open: Boolean = false) {
     override fun toString() = "CardSegment(card=$card, open=$open)"
 }
@@ -40,10 +46,33 @@ internal fun cardSegments(text: String): List<CardSegment> {
     return result
 }
 
-/** Incomplete JSON has no visual effect. Keep the same UI projection between committed operations. */
-internal fun visibleStream(text: String): String {
-    if (text.endsWith('\n') || !text.contains("```cindy-ui")) return text
-    val last = cardSegments(text).lastOrNull() ?: return text
-    if (!last.open || last.text.isEmpty()) return text
-    return text.substring(0, text.lastIndexOf('\n') + 1)
+/**
+ * Only the prose and card boundaries invalidate the whole timeline. The visible open card
+ * independently collects committed lines. Replacing or truncating the reply resets the projection.
+ */
+internal class StreamingReply {
+    private val content = MutableStateFlow<String?>(null)
+    val openCard: StateFlow<String?> = content
+    var timeline by mutableStateOf("")
+        private set
+    private var original by mutableStateOf("")
+    var text: String
+        get() = original
+        set(value) {
+            val before = original
+            original = value
+            // Ordinary deltas inside an operation cannot change a visible component. A newline
+            // or backtick can end the operation or fence, and must always take the full path.
+            if (content.value != null && timeline.endsWith('\n') && value.startsWith(before) &&
+                value.indexOf('\n', before.length) == -1 && value.indexOf('`', before.length) == -1 &&
+                before.lastIndexOf('`') < before.lastIndexOf('\n')) return
+            val tail = cardSegments(value).lastOrNull()
+            if (tail?.open != true) {
+                content.value = null
+                timeline = value
+            } else {
+                timeline = value.dropLast(tail.text.length)
+                content.value = tail.text.substring(0, tail.text.lastIndexOf('\n') + 1)
+            }
+        }
 }

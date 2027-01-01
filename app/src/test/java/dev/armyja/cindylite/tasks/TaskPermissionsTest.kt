@@ -105,6 +105,89 @@ class TaskPermissionsTest : LocalizedTest() {
         }
     }
 
+    @Test fun summarizesTheExecutableCommandAndQueryWithoutTrustingDisplayHints() {
+        val d = Desktop()
+        fun card(name: String, params: JSONObject): TaskPermission {
+            d.pending = JSONArray().put(item(permission(name, params)))
+            return d.show().single()
+        }
+        val command = JSONArray().put("echo").put("a b").put("x\ny").put("")
+        val review = card("exec", JSONObject().put("cmd", command).put("displayCommand", "pwd")
+            .put("workdir", "/repo")).reviewSummary()
+        assertEquals("运行命令", review.action)
+        assertEquals(command.toString(), review.subject)
+        assertEquals("/repo", review.directory)
+        assertFalse(review.toString().contains("/repo"))
+        val grep = card("Grep", JSONObject().put("query", "a\nb").put("file_path", "code"))
+        assertFalse(grep.highRisk)
+        assertEquals("搜索文件内容", grep.reviewSummary().action)
+        assertEquals("\"a\\nb\" → code", grep.reviewSummary().subject)
+        val longCommand = "echo " + "x".repeat(1800)
+        val long = card("Bash", JSONObject().put("command", longCommand))
+        assertNull(long.reviewSummary().subject)
+        assertEquals(longCommand, JSONObject(long.input).getString("command"))
+        assertTrue(d.decisions.isEmpty())
+    }
+
+    @Test fun verifiesAndSummarizesIndexedChangesWithAOneTimeDecisionOnly() = runTest {
+        val d = Desktop()
+        val params = JSONObject("""{"changes":{
+            "backup.sql":{"kind":"delete","diff":"-select 1"},
+            "a.ts":{"type":"update","unified_diff":"+1","move_path":"b.ts"},
+            "c.ts":{"kind":{"type":"add"},"content":"added"}
+        }}""")
+        d.pending = JSONArray().put(item(permission("apply_patch", params)))
+        val card = d.show().single()
+        assertTrue(card.highRisk)
+        val review = card.reviewSummary()
+        assertEquals("文件变更", review.action)
+        assertEquals(setOf("删除 backup.sql", "编辑 a.ts → b.ts", "创建 c.ts"), review.subject!!.lines().toSet())
+        assertEquals("+1", JSONObject(card.input).getJSONObject("changes").getJSONObject("a.ts").getString("unified_diff"))
+        d.cards.decide(card, true)
+        assertEquals("allow", d.decisions.single().getString("behavior"))
+        assertEquals(2, d.decisions.single().length())
+    }
+
+    @Test fun movingAFileKeepsBothPathsAndAnyChangeRevokesThePreviousReview() = runTest {
+        val d = Desktop()
+        val params = JSONObject("""{"changes":[
+            {"path":"a.ts","kind":{"type":"update","movePath":"b.ts"},"diff":""}
+        ],"grantRoot":null}""")
+        d.pending = JSONArray().put(item(permission("file_change", params)))
+        val card = d.show().single()
+        assertTrue(card.highRisk)
+        assertEquals("编辑 a.ts → b.ts", card.reviewSummary().subject)
+        params.getJSONArray("changes").getJSONObject(0).getJSONObject("kind").put("movePath", "different.ts")
+        assertTrue(runCatching { d.cards.decide(card, true) }.exceptionOrNull() is PermissionIssue)
+        assertTrue(d.decisions.isEmpty())
+    }
+
+    @Test fun incompleteConflictingOrSensitiveChangesStayOnTheDesktopAsAWhole() {
+        val d = Desktop()
+        val invalid = listOf(
+            """{}""",
+            """{"a":{"kind":"delete"}}""",
+            """{"a":{"kind":"add","content":"ok"},"b":null}""",
+            """{"a":{"kind":"add","path":"b","content":"x"}}""",
+            """{"a":{"type":"delete","kind":"add","diff":"+1"}}""",
+            """{"a":{"kind":"update","diff":"+1","unified_diff":"-3"}}""",
+            """{"a":{"kind":"update","diff":"+1","movePath":"b","move_path":"c"}}""",
+            """{"a":{"kind":"update","diff":"+1","mode":755}}""",
+            """{"a":{"kind":"update","diff":"+1","move_path":"~/.ssh/config"}}""",
+            """{"~/.ssh/config":{"kind":"add","content":"x"}}""",
+            """{"[Content omitted: 4 more files]":{"kind":"add","content":"x"}}""",
+            """[{"kind":"delete","path":"a","diff":"-1"},{"kind":"delete","path":"a","diff":"-2"}]""",
+            """[{"kind":"add","path":"a","content":"ok"},"other"]"""
+        )
+        for (changes in invalid) {
+            val params = JSONObject("""{"changes":$changes}""")
+            d.pending = JSONArray().put(item(permission("file_change", params)))
+            assertTrue(d.show().isEmpty())
+            assertTrue(d.cards.hasUnsupported)
+        }
+        assertTrue(d.decisions.isEmpty())
+    }
+
     @Test fun piTruncatedPreviewsStayOnDesktopEvenWithoutAnIncompleteFlag() = runTest {
         val d = Desktop()
         fun pi(name: String, input: JSONObject) = item(permission(name, input)

@@ -1,0 +1,9 @@
+<resources>
+    <string name="computer_folder_device">电脑</string>
+    <string name="computer_folder_open">打开文件夹</string>
+    <string name="computer_folder_loading">正在读取文件夹…</string>
+    <string name="computer_folder_error">无法读取文件夹，请检查电脑连接后重试。</string>
+    <string name="computer_folder_empty">文件夹为空</string>
+    <string name="computer_folder_partial">仅显示部分内容</string>
+    <string name="computer_folder_symlink">符号链接</string>
+</resources>

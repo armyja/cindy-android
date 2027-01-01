@@ -23,10 +23,14 @@ import dev.armyja.cindylite.tasks.UsageSource
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.ui.QuestionPrompt
 import dev.armyja.cindylite.ui.PermissionPrompt
+import dev.armyja.cindylite.ui.SetupInfoCard
+import dev.armyja.cindylite.ui.ComputerFolder
+import dev.armyja.cindylite.ui.LocalOpenFolder
+import dev.armyja.cindylite.tasks.ComputerFiles
 import dev.armyja.cindylite.ui.PlanReviewPrompt
 import dev.armyja.cindylite.ui.InlineAnswer
 import dev.armyja.cindylite.tasks.CardSegment
-import dev.armyja.cindylite.tasks.visibleStream
+import dev.armyja.cindylite.tasks.StreamingReply
 import dev.armyja.cindylite.ui.UsageHistoryPanel
 import dev.armyja.cindylite.tasks.UsageHistory
 import dev.armyja.cindylite.tasks.UsageDay
@@ -40,6 +44,7 @@ import org.json.JSONObject
 import dev.armyja.cindylite.Tab
 import dev.armyja.cindylite.ui.Dock
 import dev.armyja.cindylite.ui.dockBackdrop
+import dev.armyja.cindylite.ui.captureDock
 import dev.armyja.cindylite.ui.dockClearance
 import dev.armyja.cindylite.tasks.Message
 import dev.armyja.cindylite.tasks.QueuedInput
@@ -84,6 +89,8 @@ class ChatBenchmarkActivity : ComponentActivity() {
                         if (intent.getBooleanExtra("cards", false)) OfflineCards()
                         else if (intent.getBooleanExtra("plan", false)) OfflineApproval(plan = true)
                         else if (intent.getBooleanExtra("approval", false)) OfflineApproval()
+                        else if (intent.getBooleanExtra("setup", false)) OfflineSetup()
+                        else if (intent.getBooleanExtra("folder", false)) OfflineFolder()
                         else if (intent.getBooleanExtra("usage", false)) OfflineUsage()
                         else if (intent.getBooleanExtra("questions", false)) OfflineQuestions()
                         else if (intent.getBooleanExtra("options", false)) OfflineMenu()
@@ -149,6 +156,95 @@ class ChatBenchmarkActivity : ComponentActivity() {
                 }, state.permissionError)
             }
         }
+    }
+
+    @Composable
+    private fun OfflineSetup() {
+        val scope = rememberCoroutineScope()
+        var receipt by remember { mutableStateOf("Pending") }
+        val state = remember {
+            val request = JSONObject("""{"kind":"plugin_setup","requestId":"setup","revision":1,
+                "ghost":{"id":"demo","name":"Demo"},"steps":[{"phase":"pending"}]}""")
+            val handoff = JSONObject("""{"kind":"input_handoff","requestId":"input","revision":2,"phase":"finishing",
+                "purpose":"Fill","source":{"app":"Editor"},"stepNumber":1,"controls":[]}""")
+            val row = JSONObject().put("sessionId", "demo").put("request", request)
+            val data = JSONArray().put(row)
+            val rpc = TaskRpc { channel, args ->
+                delay(80)
+                when (channel) {
+                    "maker:get-pending-interactions" -> data
+                    "maker:resolve-interaction" -> {
+                        val current = row.getJSONObject("request")
+                        val decision = args.getJSONObject(1)
+                        val revision = current.getInt("revision")
+                        check(data.length() == 1 && args.getString(0) == current.getString("requestId"))
+                        check(decision.length() == 3 && decision.getString("kind") == current.getString("kind"))
+                        check(decision.getInt("expectedRevision") == revision)
+                        val action = decision.getString("action")
+                        check(action == if (revision == 2) "stay" else "cancel")
+                        receipt = "$revision $action"
+                        when (revision) {
+                            1 -> row.put("request", handoff.put("finishingUntil", System.currentTimeMillis() + 60_000))
+                            2 -> handoff.put("phase", "ready").put("revision", 3).remove("finishingUntil")
+                            3 -> data.remove(0)
+                        }
+                        JSONObject().put("accepted", true)
+                    }
+                    else -> error("Unexpected request")
+                }
+            }
+            QuestionState(scope, "demo", rpc, "desktop") { true }
+        }
+        DisposableEffect(state) {
+            state.refresh()
+            onDispose { state.close() }
+        }
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom) {
+            Text(receipt)
+            state.setup?.let {
+                SetupInfoCard(it, "Desktop", true, state.submitting, { request, action ->
+                    scope.launch { state.actOnSetup(request, action) }
+                }, state.setupError)
+            }
+        }
+    }
+
+    @Composable
+    private fun OfflineFolder() {
+        val base = "/demo/Release Files"
+        var path by remember { mutableStateOf<String?>(null) }
+        val api = remember {
+            val rpc = TaskRpc { channel, args ->
+                val request = args.getJSONObject(0)
+                delay(80)
+                when (channel) {
+                    "fs:stat-path" -> {
+                        val dir = request.getString("path").trimEnd('/')
+                        check(dir == base || dir == "$base/报告")
+                        JSONObject().put("kind", "dir").put("resolvedPath", dir)
+                    }
+                    "file-browser:remote-op" -> {
+                        check(request.getString("op") == "listDir" && request.getString("relPath") == "")
+                        if (request.getString("workdir") == base) JSONArray("""[
+                            {"name":"报告","relPath":"报告","type":"directory","mtimeMs":1700000000000,"size":0},
+                            {"name":"Readme.txt","relPath":"Readme.txt","type":"file","mtimeMs":1700000000000,"size":720}
+                        ]""") else JSONArray("""[{"name":"Report.pdf","relPath":"Report.pdf","type":"file",
+                            "mtimeMs":1700000000000,"size":142536}]""")
+                    }
+                    else -> error("Unexpected request")
+                }
+            }
+            ComputerFiles(rpc) { true }
+        }
+        val messages = remember {
+            listOf(Message("u", "user", "[本机备份目录](<$base/>)", 1L),
+                Message("a", "assistant", "查看 [归档文件夹](<$base/>)", 2L))
+        }
+        CompositionLocalProvider(LocalOpenFolder provides { path = it }) {
+            ChatScreen(Task("demo", "目录链接", null, "codex", "", 1L, false, ""), messages, "", "",
+                true, false, false, false, {}, { finish() }, {}, {}, {}, {}, readOnly = true)
+        }
+        path?.let { ComputerFolder("Desktop", it, api::list) { path = null } }
     }
 
     private fun cardSample() = """
@@ -252,7 +348,7 @@ class ChatBenchmarkActivity : ComponentActivity() {
         Box(Modifier.fillMaxSize()) {
             val backdrop = dockBackdrop(intent.getBooleanExtra("glass", true))
             androidx.compose.foundation.lazy.LazyColumn(
-                modifier = backdrop?.capture(Modifier.fillMaxSize()) ?: Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().captureDock(backdrop),
                 contentPadding = PaddingValues(bottom = dockClearance)) {
                 items(36) { index ->
                     Surface(Modifier.fillMaxWidth().height(48.dp),
@@ -449,7 +545,7 @@ class ChatBenchmarkActivity : ComponentActivity() {
             mutableStateOf(rows + extra)
         }
         var draft by remember { mutableStateOf("") }
-        var live by remember { mutableStateOf("") }
+        val reply = remember { StreamingReply() }
         var running by remember { mutableStateOf(streaming) }
         val task = remember(running) {
             Task("benchmark", "本地性能测试 · 模拟对话", null, "codex", "离线样本",
@@ -468,10 +564,10 @@ class ChatBenchmarkActivity : ComponentActivity() {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 while (isActive) {
                     end = if (end >= source.length) 8 else minOf(end + 8, source.length)
-                    live = source.substring(0, end)
+                    reply.text = source.substring(0, end)
                     if (end == source.length && rich) {
                         history = history + Message("card-" + history.size, "assistant", source, history.last().createdAt + 1_000)
-                        live = ""
+                        reply.text = ""
                         running = false
                         break
                     }
@@ -488,21 +584,21 @@ class ChatBenchmarkActivity : ComponentActivity() {
                 history = history + Message(id, role, text, history.last().createdAt + 1_000)
             }
         }
-        val visibleReply by remember { derivedStateOf(structuralEqualityPolicy()) { visibleStream(live) } }
         ChatScreen(
-            task = task, messages = history, live = visibleReply, draft = draft,
+            task = task, messages = history, live = reply.timeline, liveCard = reply.openCard,
+            liveMessageId = if (running) "card-" + history.size else null, draft = draft,
             connected = true, sending = false, loading = false, hasOlder = false, taskTools = true,
             onDraft = { draft = it }, onBack = { finish() }, onRefresh = onReset, onOlder = {},
             onSend = {
-                append("assistant", live)
+                append("assistant", reply.text)
                 append("user", draft)
-                live = ""
+                reply.text = ""
                 draft = ""
                 running = streaming
             },
             onStop = {
-                append("assistant", live)
-                live = ""
+                append("assistant", reply.text)
+                reply.text = ""
                 running = false
             }
         )

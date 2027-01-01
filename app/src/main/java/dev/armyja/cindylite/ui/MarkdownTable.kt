@@ -3,7 +3,9 @@ package dev.armyja.cindylite.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -15,10 +17,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.OpenInFull
-import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -27,8 +25,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
@@ -37,10 +40,10 @@ import androidx.compose.ui.window.DialogProperties
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 
-internal val LocalTablePreview = staticCompositionLocalOf { false }
-private const val PreviewRows = 6
-private const val InlineRows = 12
+private const val WidthSampleRows = 6
+private const val InlineRows = 24
 private const val GridColumnLimit = 64
+private val singleColumn = listOf(1f)
 
 @Composable
 internal fun MarkdownTable(
@@ -48,58 +51,48 @@ internal fun MarkdownTable(
 ) {
     if (headers.isEmpty()) return
     val colors = MaterialTheme.colorScheme
-    // Keep both choices stable while the answer streams in more rows.
-    var expanded by rememberSaveable(headers) { mutableStateOf(false) }
     var fullScreen by rememberSaveable(headers) { mutableStateOf(false) }
-    val horizontal = rememberScrollState()
-    val canExpand = rows.size > PreviewRows
+    val horizontal = if (headers.size > 2) rememberScrollState() else null
     // Extremely wide tables can exceed Android's layout dimension limits.
     val cardsOnly = headers.size >= GridColumnLimit
-    val previewHeaders = if (cardsOnly) headers.take(6) else headers
+    val inlineHeaders = if (cardsOnly) headers.take(6) else headers
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp), color = colors.surface,
         border = BorderStroke(1.dp, colors.outlineVariant)
     ) {
         Column {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Rounded.TableChart, null, Modifier.size(18.dp), tint = colors.primary)
-                IconButton(onClick = { fullScreen = true }, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Rounded.OpenInFull, tr(R.string.chat_table_fullscreen), Modifier.size(18.dp), tint = colors.primary)
-                }
-            }
-            CompositionLocalProvider(LocalTablePreview provides !expanded) {
-                if (expanded && rows.size > InlineRows) {
-                    // The chat is itself a vertical lazy list. Only nest a list with a finite viewport.
-                    val maxHeight = (LocalConfiguration.current.screenHeightDp * .56f).dp.coerceIn(340.dp, 500.dp)
-                    TableGrid(previewHeaders, rows, alignments, horizontal, rememberLazyListState(),
-                        Modifier.heightIn(max = maxHeight))
-                } else {
-                    TableGrid(previewHeaders, if (expanded) rows else rows.take(PreviewRows), alignments, horizontal)
-                }
-            }
-            if (canExpand) {
-                HorizontalDivider(color = colors.outlineVariant)
-                Row(
-                    Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded }
-                        .heightIn(min = 36.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(if (expanded) tr(R.string.chat_collapse) else tr(R.string.chat_expand), color = colors.primary,
-                        style = MaterialTheme.typography.labelMedium)
-                    Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        null, Modifier.size(17.dp), tint = colors.primary)
-                }
+            val header = Modifier.openTableOnTap { fullScreen = true }
+            if (rows.size <= InlineRows) {
+                TableGrid(inlineHeaders, rows, alignments, horizontal, headerModifier = header)
+            } else {
+                // Only long tables need a bounded lazy viewport inside the scrollable chat.
+                val height = LocalWindowInfo.current.containerSize.height
+                val maxHeight = with(LocalDensity.current) { (height.toDp() * .85f).coerceIn(360.dp, 900.dp) }
+                TableGrid(inlineHeaders, rows, alignments, horizontal, Modifier.heightIn(max = maxHeight),
+                    vertical = rememberLazyListState(), headerModifier = header)
             }
         }
     }
     if (fullScreen) {
         TableDialog(headers, rows, alignments, cardsOnly) { fullScreen = false }
+    }
+}
+
+// Leave the down event to selectable text and links. A drag, long press or consumed
+// gesture must never replace a selection or horizontal scroll with a dialog.
+private fun Modifier.openTableOnTap(open: () -> Unit) = semantics(mergeDescendants = true) {
+    role = Role.Button
+    onClick(tr(R.string.chat_table_fullscreen)) { open(); true }
+}.pointerInput(open) {
+    awaitEachGesture {
+        val down = awaitFirstDown()
+        val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+        if (up.id == down.id && up.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis &&
+            (up.position - down.position).getDistance() <= viewConfiguration.touchSlop) {
+            up.consume()
+            open()
+        }
     }
 }
 
@@ -114,7 +107,7 @@ private fun TableDialog(
     ) {
         val colors = MaterialTheme.colorScheme
         val vertical = rememberLazyListState()
-        val horizontal = rememberScrollState()
+        val horizontal = if (!cardsOnly && headers.size > 2) rememberScrollState() else null
         var cards by rememberSaveable(cardsOnly) { mutableStateOf(cardsOnly) }
         Surface(Modifier.fillMaxSize(), color = colors.background) {
             Column(Modifier.safeDrawingPadding()) {
@@ -153,8 +146,8 @@ private fun TableDialog(
                 if (cards) {
                     TableCards(headers, rows, vertical, Modifier.weight(1f))
                 } else {
-                    TableGrid(headers, rows, alignments, horizontal, vertical,
-                        Modifier.weight(1f).background(colors.surface))
+                    TableGrid(headers, rows, alignments, horizontal,
+                        Modifier.weight(1f).background(colors.surface), vertical = vertical)
                 }
             }
         }
@@ -162,13 +155,14 @@ private fun TableDialog(
 }
 
 @Composable
-private fun TableGrid(
+private fun ColumnScope.TableGrid(
     headers: List<String>, rows: List<List<String>>, alignments: List<TextAlign>,
-    horizontal: ScrollState, vertical: LazyListState? = null, modifier: Modifier = Modifier
+    horizontal: ScrollState?, modifier: Modifier = Modifier, vertical: LazyListState? = null,
+    headerModifier: Modifier = Modifier
 ) {
-    // Sample only the preview, so long tables do not need a full text measurement pass.
-    val sample = rows.take(PreviewRows)
-    val widths = remember(headers, sample) {
+    // Sample only for column widths. Every row is available in the grid.
+    val sample = if (rows.size <= WidthSampleRows) rows else rows.take(WidthSampleRows)
+    val widths = if (headers.size == 1) singleColumn else remember(headers, sample) {
         fun estimate(value: String) = value.take(30).sumOf { if (it.code < 128) 8.0 else 14.0 }.toFloat()
         headers.mapIndexed { column, label ->
             var width = estimate(label)
@@ -178,41 +172,53 @@ private fun TableGrid(
             (width + 26f).coerceIn(88f, 222f)
         }
     }
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        val natural = widths.sum().dp
-        val width = if (headers.size <= 2 || natural < maxWidth * 1.12f) maxWidth else natural
-        // One horizontal viewport wraps the fixed header and every body row.
-        Column(Modifier.horizontalScroll(horizontal).width(width)) {
-            TableLine(headers, widths, alignments, header = true)
-            if (vertical == null) {
-                rows.forEach { TableLine(it, widths, alignments, header = false) }
-            } else {
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = vertical) {
-                    items(rows.size) { TableLine(rows[it], widths, alignments, header = false) }
-                }
+    val content: @Composable ColumnScope.() -> Unit = {
+        TableLine(headers, widths, alignments, header = true, modifier = headerModifier)
+        if (vertical == null) {
+            rows.forEach { TableLine(it, widths, alignments, header = false) }
+        } else {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = vertical) {
+                items(rows.size) { TableLine(rows[it], widths, alignments, header = false) }
             }
+        }
+    }
+    // One or two columns always fit. Inline rows can use the table's existing Column.
+    when {
+        horizontal == null && vertical == null -> content()
+        horizontal == null -> Column(modifier.fillMaxWidth(), content = content)
+        else -> BoxWithConstraints(modifier.fillMaxWidth()) {
+            val natural = widths.sum().dp
+            val viewport = if (natural < maxWidth * 1.12f) Modifier.fillMaxWidth()
+                else Modifier.horizontalScroll(horizontal).width(natural)
+            Column(viewport, content = content)
         }
     }
 }
 
 @Composable
 private fun TableLine(
-    values: List<String>, widths: List<Float>, alignments: List<TextAlign>, header: Boolean
+    values: List<String>, widths: List<Float>, alignments: List<TextAlign>, header: Boolean, modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
     val divider = colors.outlineVariant
     HorizontalDivider(color = divider)
+    val line = modifier.fillMaxWidth().background(if (header) colors.surfaceContainerHigh else colors.surface)
+    if (widths.size == 1) {
+        Box(line.padding(11.dp, 9.dp)) {
+            CellMarkdown(values.firstOrNull().orEmpty(), alignments.firstOrNull() ?: TextAlign.Start, header)
+        }
+        return
+    }
     Row(
-        Modifier.fillMaxWidth().background(if (header) colors.surfaceContainerHigh else colors.surface)
-            .drawBehind {
-                val unit = size.width / widths.sum()
-                var edge = 0f
-                for (i in 0 until widths.lastIndex) {
-                    edge += widths[i] * unit
-                    val x = if (layoutDirection == LayoutDirection.Rtl) size.width - edge else edge
-                    drawLine(divider, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
-                }
+        line.drawBehind {
+            val unit = size.width / widths.sum()
+            var edge = 0f
+            for (i in 0 until widths.lastIndex) {
+                edge += widths[i] * unit
+                val x = if (layoutDirection == LayoutDirection.Rtl) size.width - edge else edge
+                drawLine(divider, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
             }
+        }
     ) {
         widths.forEachIndexed { index, width ->
             val align = alignments.getOrNull(index) ?: TextAlign.Start

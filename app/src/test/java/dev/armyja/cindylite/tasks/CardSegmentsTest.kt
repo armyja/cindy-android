@@ -103,14 +103,37 @@ class CardSegmentsTest {
         assertNull(committedBadLine.parse(live = true))
     }
 
-    @Test fun visibleStreamSuppressesUnfinishedJsonOnly() {
-        val prefix = "介绍\n$open\n$first\n"
+    @Test fun onlyTheActiveCardSeesCommittedOperations() {
+        val reply = StreamingReply()
+        val prefix = "介绍\n$open\n"
+        val before = prefix + first + "\n"
         for (length in 0..append.length) {
-            assertEquals(prefix, visibleStream(prefix + append.take(length)))
+            reply.text = before + append.take(length)
+            assertEquals(prefix, reply.timeline)
+            assertEquals(first + "\n", reply.openCard.value)
         }
-        for (text in listOf("正文", prefix + append + "\n", prefix + close, prefix + close + "\n回复",
+        reply.text += "\n"
+        assertEquals("$first\n$append\n", reply.openCard.value)
+        for (text in listOf("正文", before + close, before + close + "\n回复",
             "````text\n$open\nplaintext", "正文内的 $open 示例")) {
-            assertEquals(text, visibleStream(text))
+            reply.text = text
+            assertEquals(text, reply.timeline)
+            assertNull(reply.openCard.value)
         }
+    }
+
+    @Test fun streamingInSingleCharactersHandlesClosuresAndNewCardOrPrefixReplacements() {
+        val reply = StreamingReply()
+        val message = fenced(first) + "\n说明\n$open\n$first\n$append\n"
+        message.forEach { reply.text += it }
+        assertEquals(fenced(first) + "\n说明\n$open\n", reply.timeline)
+        assertEquals("$first\n$append\n", reply.openCard.value)
+        reply.text = "$open\npartial"
+        assertEquals("", reply.openCard.value)
+        reply.text = fenced(first)
+        assertNull(reply.openCard.value)
+        assertEquals(fenced(first), reply.timeline)
+        reply.text = ""
+        assertEquals("", reply.timeline)
     }
 }

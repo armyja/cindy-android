@@ -22,11 +22,14 @@ import androidx.compose.ui.unit.dp
 /** Reuse the list's display list. Only the dock-sized copy is composited offscreen. */
 internal class DockBackdrop(val content: GraphicsLayer) {
     var origin by mutableStateOf(Offset.Zero)
-    fun capture(modifier: Modifier) = modifier
-        .onGloballyPositioned { origin = it.positionInRoot() }
+}
+
+internal fun Modifier.captureDock(backdrop: DockBackdrop?): Modifier {
+    if (backdrop == null) return this
+    return onGloballyPositioned { backdrop.origin = it.positionInRoot() }
         .drawWithContent {
-            content.record { this@drawWithContent.drawContent() }
-            drawLayer(content)
+            backdrop.content.record { this@drawWithContent.drawContent() }
+            drawLayer(backdrop.content)
         }
 }
 

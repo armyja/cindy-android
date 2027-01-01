@@ -23,6 +23,8 @@ import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tasks.*
 import dev.armyja.cindylite.tr
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,7 +32,11 @@ import org.json.JSONObject
 /** Parse only visible cards. Reuse the final tree across recycling and the stream-to-history handoff. */
 internal class CardLayoutCache {
     private val cards = LinkedHashMap<String, AnswerCard>(12, .75f, true)
-    operator fun get(source: String) = cards[source]
+    private var latest: Pair<String, AnswerCard>? = null
+    operator fun get(source: String) = latest?.takeIf { it.first == source }?.second ?: cards[source]
+    fun preview(source: String, value: AnswerCard) {
+        latest = source to value
+    }
     fun save(source: String, value: AnswerCard) {
         if (value.incomplete || source.length > 64000) return
         cards[source] = value
@@ -42,23 +48,39 @@ internal class CardLayoutCache {
 @Composable
 internal fun InlineAnswer(
     part: CardSegment, live: Boolean, vm: LiteModel?, messageId: String = "", ordinal: Int = -1,
-    cache: CardLayoutCache? = null
+    cache: CardLayoutCache? = null, liveCard: StateFlow<String?>? = null
 ) {
     val colors = MaterialTheme.colorScheme
     val partial = part.open && live
     val source = if (partial) part.text.substring(0, part.text.lastIndexOf('\n') + 1) else part.text
-    val address = if (live) null else vm?.cardAddress(messageId, ordinal)
+    // A live card receives the controller only for a host-provided, unoccupied message ID.
+    // Its local field values can survive persistence. Sending still requires persisted text.
+    val address = vm?.cardAddress(messageId, ordinal)
     var parsed by remember(address, cache) {
         mutableStateOf<Pair<String, AnswerCard?>?>(if (partial) null else cache?.get(source)?.let { source to it })
     }
     val parser = remember(address, cache) { CardStreamParser() }
-    LaunchedEffect(source, partial, address, cache) {
-        if (!partial && parsed?.first == source && parsed?.second?.incomplete == false) return@LaunchedEffect
-        val next = withContext(Dispatchers.Default) {
-            parser.advance(source, partial)?.takeIf { renderableCard(it.roots) }
+    LaunchedEffect(source, partial, address, cache, liveCard) {
+        suspend fun accept(body: String, open: Boolean) {
+            if (body.isEmpty()) {
+                parsed = null
+                return
+            }
+            val previous = parsed
+            if (previous?.first == body && previous.second?.incomplete == false) return
+            val next = cache?.get(body) ?: withContext(Dispatchers.Default) {
+                // The feed contains only complete JSON lines. Cache the last full operation so
+                // closing the fence and persisting the reply can reuse its exact tree.
+                parser.advance(body, open && !body.endsWith('\n'))?.takeIf { renderableCard(it.roots) }
+            }
+            if (next != null && !next.incomplete) {
+                if (open) cache?.preview(body, next) else cache?.save(body, next)
+            }
+            parsed = body to next
         }
-        if (next != null && !part.open) cache?.save(source, next)
-        parsed = source to next
+        if (partial && liveCard != null) {
+            liveCard.filterNotNull().collect { accept(it, true) }
+        } else accept(source, partial)
     }
     val result = parsed
     val card = result?.second
@@ -70,7 +92,7 @@ internal fun InlineAnswer(
     val input = remember(fields, width) { derivedStateOf { fields.values + (widthKey to width) } }
     val task = vm?.selected
     val canSend = !live && !part.open && result?.first == source && card?.incomplete == false &&
-        address != null && vm != null && vm.cardActions.ready && task != null && vm.connected && !vm.sending &&
+        address != null && vm.cardActions.ready && task != null && vm.connected && !vm.sending &&
         !vm.readingBuddy && !task.archived && !vm.verifyingLink && vm.attachments.isEmpty() && vm.draft.isEmpty()
     var send by remember(address, source, canSend) { mutableStateOf<String?>(null) }
     Surface(Modifier.fillMaxWidth().padding(vertical = 5.dp), shape = RoundedCornerShape(16.dp),

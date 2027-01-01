@@ -120,7 +120,7 @@ internal class AgentRelay(
         if (!closed.get()) fail(when (response?.code) {
             401, 403 -> LinkError("ACCESS_REVOKED")
             429 -> LinkError("RATE_LIMITED")
-            else -> IOException(tr(R.string.lite_agent_relay))
+            else -> LinkError("RELAY_UNAVAILABLE")
         })
     }
 
