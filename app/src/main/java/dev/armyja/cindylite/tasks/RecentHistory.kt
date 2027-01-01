@@ -31,6 +31,7 @@ internal class RecentHistory(private val budget: Int = 1_200_000) {
 
     fun put(key: Key, messages: List<Message>, cursor: String?, clearedAt: Long = 0,
             latest: TaskApi.HistoryPage? = null, paging: Boolean = false) {
+        if (paging && messages.size > 350) return
         val rows = messages.filterNot { it.id.startsWith("pending/") }
         if (rows.size > 350 || rows.sumOf { it.charCount() } > budget / 2) {
             // Preserve a real database cursor. Never synthesize one from a message id.
@@ -57,6 +58,22 @@ internal class RecentHistory(private val budget: Int = 1_200_000) {
     fun clear() = pages.clear()
 }
 
+/** One small set for the fetched page. Existing windows already have unique IDs.
+ * Keep the more recent copy of an overlap, including any local correction. */
+internal fun prependHistory(older: List<Message>, existing: List<Message>): List<Message> {
+    if (older.isEmpty()) return existing
+    val preceding = LinkedHashMap<String, Message>(older.size)
+    for (row in older) preceding.putIfAbsent(row.id, row)
+    for (row in existing) {
+        preceding.remove(row.id)
+        if (preceding.isEmpty()) return existing
+    }
+    return buildList(preceding.size + existing.size) {
+        addAll(preceding.values)
+        addAll(existing)
+    }
+}
+
 /** Do not drop pages the reader fetched when a quiet update replaces the newest page.
  * An empty response, a gap or a new clear boundary takes precedence over local history. */
 internal fun WorkerPreview.mergeWorkerPage(
@@ -65,7 +82,7 @@ internal fun WorkerPreview.mergeWorkerPage(
     val existing = if (clearedAt == 0L) messages else messages.filter { it.createdAt > clearedAt }
     val fresh = if (clearedAt == 0L) page.messages else page.messages.filter { it.createdAt > clearedAt }
     if (before != null) {
-        val combined = (fresh + existing).distinctBy { it.id }
+        val combined = prependHistory(fresh, existing)
         val next = page.before?.takeIf { it != before && (fresh.isEmpty() || combined.size > existing.size) }
         return RecentHistory.Window(combined, next, clearedAt)
     }

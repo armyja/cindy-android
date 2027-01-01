@@ -2246,7 +2246,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val before = if (older) historyCursor ?: return else null
         if (!older) historyWindow.started(android.os.SystemClock.elapsedRealtime())
         historyBusy = true
-        if (!quiet) loading = true
+        if (!quiet && !older) loading = true
         val opened = visit
         val address = keyFor(id)
         val owner = auth.accountId
@@ -2284,7 +2284,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         restore?.cancel()
                         cachedText = emptyList()
                         if (older) {
-                            val combined = (rows + messages).distinctBy { it.id }
+                            val combined = prependHistory(rows, messages)
                             historyCursor = history.before?.takeIf { it != before && (rows.isEmpty() || combined.size > messages.size) }
                             messages = combined
                         } else {

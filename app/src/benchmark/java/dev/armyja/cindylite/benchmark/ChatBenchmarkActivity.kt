@@ -635,10 +635,15 @@ class ChatBenchmarkActivity : ComponentActivity() {
     private fun PagingConversation(streaming: Boolean, onReset: () -> Unit) {
         val scope = rememberCoroutineScope()
         val pageSize = 20
+        val toolPages = intent.getBooleanExtra("toolPages", false)
+        val failOnce = intent.getBooleanExtra("failPage", false)
+        val delayMs = intent.getIntExtra("pageDelayMs", 300).coerceIn(0, 10_000).toLong()
+        var failed by remember { mutableStateOf(false) }
         val sample = remember {
-            List(4 * pageSize) { index ->
+            List((if (toolPages) 10 else 4) * pageSize) { index ->
                 val number = index + 1
-                Message("page-$number", if (number % 2 == 1) "user" else "assistant",
+                if (toolPages && number % 5 in 2..4) sampleTool(number)
+                else Message("page-$number", if (number % 2 == 1) "user" else "assistant",
                     "第 $number 条模拟消息", 1_735_689_600_000L + index * 30_000L)
             }
         }
@@ -662,17 +667,19 @@ class ChatBenchmarkActivity : ComponentActivity() {
         }
         ChatScreen(
             task = task, messages = history, live = live, draft = "",
-            connected = true, sending = false, loading = loading, hasOlder = count < sample.size,
-            readOnly = true, readOnlyHint = "离线分页测试",
+            connected = true, sending = false, loading = false, hasOlder = count < sample.size,
+            historyBusy = loading, failed = failed, readOnly = true, readOnlyHint = "离线分页测试",
             onBack = { finish() }, onRefresh = onReset, onDraft = {}, onSend = {}, onStop = {},
             onOlder = {
                 // Count callbacks even if a duplicate arrives while the same page is in flight.
                 requests++
                 if (!loading && count < sample.size) {
                     loading = true
+                    failed = false
+                    val request = requests
                     scope.launch {
-                        delay(300)
-                        count += pageSize
+                        delay(if (request == 2) delayMs else 300L)
+                        if (failOnce && request == 2) failed = true else count += pageSize
                         loading = false
                     }
                 }

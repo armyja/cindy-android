@@ -263,7 +263,7 @@ adb shell dumpsys gfxinfo dev.armyja.cindylite.benchmark reset
 
 附加 `--ez panes true` 可在平板上用模拟私聊和群聊验证伙伴分栏、横竖屏切换与返回。
 
-附加 `--ez paging true` 可自动翻阅四页共 80 条模拟消息，配合 `--ez streaming true` 测试流式回复期间向上翻页。附加 `--ez table true` 可测试 80 行流式表格，`--ez tools true --ez streaming false` 用于工具详情，`--ez controls true` 提供离线的任务滑动、长按和排队操作样本。这些测试都不访问真实账号。
+附加 `--ez paging true` 可自动翻阅四页共 80 条模拟消息，配合 `--ez streaming true` 测试流式回复期间向上翻页。追加 `--ez toolPages true` 切到 10 页共 200 条的密集工具调用样本。用 `--ei pageDelayMs 5000` 延迟第二次翻页，或用 `--ez failPage true` 使该次加载失败并检查重试。附加 `--ez table true` 可测试 80 行流式表格，`--ez tools true --ez streaming false` 用于工具详情，`--ez controls true` 提供离线的任务滑动、长按和排队操作样本。这些测试都不访问真实账号。
 
 还可用 `--ez toolAnchor true` 检查工具展开顺序和标题位置，`--ez media true` 检查图片和时长栏，`--ez dock true` 检查浮动底栏。追加 `--ez light true` 使用浅色主题。底栏场景可加 `--ez glass false` 比较关闭磨砂时的表现。`--ez questions true` 和 `--ez options true` 分别测试连续答题和任务菜单；任务菜单追加 `--ei quotaDelay 7000`（即 `--ez options true --ei quotaDelay 7000`）可对比首帧、约 3.5 秒返回的模型和约 7 秒返回的套餐余量，检查 Codex 菜单是否保持固定布局。
 

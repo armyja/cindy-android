@@ -35,6 +35,7 @@ class TaskApi(private val rpc: TaskRpc) {
             "orca-worker-activity-v1"
         )
         private const val PAGE_SIZE = 48
+        private const val OLDER_PAGE_SIZE = 20
     }
 
     internal data class TaskPage(val tasks: List<Task>, val workers: OrcaWorkerSnapshot)
@@ -113,7 +114,9 @@ class TaskApi(private val rpc: TaskRpc) {
     suspend fun history(sessionId: String, before: String? = null): HistoryPage =
         withContext(Dispatchers.Default) {
             var cursor = before
-            var limit = PAGE_SIZE
+            // The newest page is also the reconnect overlap window. Limit older, speculative
+            // reads separately so a long tool payload has fewer round-trips before it fits.
+            var limit = if (before == null) PAGE_SIZE else OLDER_PAGE_SIZE
             val seen = mutableSetOf<String>()
             before?.let(seen::add)
             while (seen.size < 5) {
@@ -123,7 +126,7 @@ class TaskApi(private val rpc: TaskRpc) {
                         ?: throw IOException(tr(R.string.task_conversation_unreadable))
                 } catch (e: LinkError) {
                     if (limit <= 1 || e.code != "PAYLOAD_TOO_LARGE") throw e
-                    limit /= 2
+                    limit = if (before != null && limit <= 5) 1 else limit / 2
                     continue
                 }
                 // Host sends newest first, including internal rows. Preserve insertion order

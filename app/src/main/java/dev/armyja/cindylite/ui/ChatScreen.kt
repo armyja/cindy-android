@@ -60,6 +60,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import dev.armyja.cindylite.tasks.Message
 import dev.armyja.cindylite.tasks.removeAssistantImageMarkup
 import kotlinx.coroutines.flow.StateFlow
@@ -501,7 +504,7 @@ internal fun Timeline(
         TaskAutomationDetail(controller, link) { automation = null }
     }
     val locales = LocalConfiguration.current.locales
-    val slices = remember(locales, workerTimeline) { MessageSlices<Part>() }
+    val projection = remember(stateKey, locales, workerTimeline) { TimelineHistory(workerTimeline) }
     val anchorId = controller?.targetMessage
     val searchQuery = controller?.searchQuery
     val target = remember(messages, anchorId, searchQuery) {
@@ -511,12 +514,9 @@ internal fun Timeline(
         (replyWidth / 15.sp.toDp() * 2).toInt().coerceIn(20, 240)
     }
     val groupChat = room?.target?.group != null
-    val history = remember(messages, expanded, slices, workers, columns, target?.id, groupChat, room) {
-        historyParts(messages, expanded, slices.update(messages) { row ->
-            // Worker history replaces live text often. Keep its line boundaries on handoff.
-            buildList { addParts(row, compactAssistantChunks = workerTimeline) }
-        },
-            workers, if (groupChat) 0 else columns, target?.id, chatColumns = if (room != null) columns else 0)
+    val history = remember(messages, expanded, projection, workers, columns, target?.id, groupChat, room) {
+        projection.project(messages, expanded, workers, if (groupChat) 0 else columns,
+            target?.id, chatColumns = if (room != null) columns else 0)
     }
     // Keep an active transfer alive when its row scrolls off screen.
     val transfers = if (controller != null && remember(history) { history.any { it.delivery != null } }) {
@@ -686,30 +686,27 @@ internal fun Timeline(
         state.requestScrollToItem(fold.neighborIndex(firstIndex), -minOf(top, layout.viewportEndOffset))
         expanded = if (fold.open) expanded - fold.key else expanded + fold.key
     }
-    // Reverse layout puts older messages at the high indices. Wait for the new page to
-    // be measured before looking at the edge again, including after a fast fling.
-    if (hasOlder && connected) {
-        val busy by rememberUpdatedState(historyBusy || loading)
-        val expected by rememberUpdatedState(
-            history.size + stream.size + (if (waiting) 1 else 0) + 1 + 1
-        )
+    // Each successful page advances the database cursor, even for a page of hidden tools.
+    // One read per cursor. No layout barrier between pages, no automatic retry on failure.
+    if (hasOlder && connected && LocalLifecycleOwner.current.lifecycle.currentStateAsState().value
+            .isAtLeast(Lifecycle.State.STARTED)) {
+        val blocked by rememberUpdatedState(historyBusy || loading || failed || room?.sending == true)
+        val contentCount by rememberUpdatedState(history.size + layoutRows.size + if (waiting) 1 else 0)
         val loadPage by rememberUpdatedState(onOlder)
-        LaunchedEffect(state, cursor) {
-            fun closeToTop(): Boolean {
+        LaunchedEffect(state, stateKey, cursor) {
+            snapshotFlow {
+                if (blocked) return@snapshotFlow false
                 val layout = state.layoutInfo
-                val oldest = layout.visibleItemsInfo.lastOrNull()?.index ?: return false
-                return layout.totalItemsCount == expected && expected - oldest <= 8 &&
-                    (state.canScrollBackward || !state.canScrollForward)
-            }
-            // One request per cursor. A failed read can be retried by scrolling away
-            // and back, or directly from the error affordance. A refresh is serialized.
-            while (true) {
-                snapshotFlow { !busy && closeToTop() }.first { it }
-                loadPage()
-                snapshotFlow {
-                    state.layoutInfo.totalItemsCount == expected && !closeToTop()
-                }.first { it }
-            }
+                val visible = layout.visibleItemsInfo
+                val oldest = visible.lastOrNull() ?: return@snapshotFlow false
+                val newest = visible.first()
+                needsOlderPage(contentCount, oldest.index, visible.size,
+                    oldest.offset + oldest.size - newest.offset,
+                    layout.viewportEndOffset - layout.viewportStartOffset,
+                    state.isScrollInProgress && state.lastScrolledForward,
+                    state.canScrollBackward, state.canScrollForward)
+            }.first { it }
+            loadPage()
         }
     }
     // Stable keys already keep the history in place. A reader just inside a long
@@ -902,9 +899,13 @@ private fun Message.isTool() = tool != null
 internal fun historyParts(
     messages: List<Message>, expanded: Set<String>, slices: List<List<Part>>,
     workers: List<WorkerMember> = emptyList(), replyColumns: Int = 0, revealId: String? = null,
-    chatColumns: Int = 0
+    chatColumns: Int = 0, followedByUser: Boolean = false
 ): List<Part> = buildList<Part> {
-    val boundary = if (replyColumns > 0) lastReplyBoundary(messages) else -1
+    val boundary = when {
+        replyColumns <= 0 -> -1
+        followedByUser -> messages.size
+        else -> lastReplyBoundary(messages)
+    }
     // Prefer the answer over its tool copy, within this turn only. Keep media visible
     // when the work log is closed and give each gallery its own stable lazy-list key.
     val images = timelinePictures(messages)
@@ -957,7 +958,7 @@ internal fun historyParts(
             // A page can extend a tool run at either end. Preserve an open run's anchor.
             val key = if (expanded.isEmpty()) null else (start until next)
                 .firstNotNullOfOrNull { i -> "tools/${messages[i].id}".takeIf { it in expanded } }
-            val tail = next == messages.size
+            val tail = !followedByUser && next == messages.size
             val end = (start until next).mapNotNull { messages[it].tool?.result?.createdAt }
                 .maxOrNull()?.takeIf { it >= messages[next - 1].createdAt }
                 ?: messages.getOrNull(next)?.takeIf { it.role == "assistant" }?.createdAt
