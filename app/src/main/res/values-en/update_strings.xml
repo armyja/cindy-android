@@ -1,0 +1,18 @@
+<resources>
+    <string name="update_unavailable">Could not check for updates. Try again later.</string>
+    <string name="update_install_failed">Could not open the system installer.</string>
+    <string name="update_permission">Allow installs from Cindy Lite to continue.</string>
+    <string name="update_changed">The release changed. Please check again.</string>
+    <string name="update_invalid">Package verification failed. Installation stopped.</string>
+    <string name="update_failed">Download failed. Try again.</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_downloading">Downloading %1$d%%</string>
+    <string name="update_none">No public release yet</string>
+    <string name="update_latest">Latest release %1$s</string>
+    <string name="update_install">Install</string>
+    <string name="update_get">Update</string>
+    <string name="update_check">Check again</string>
+    <string name="update_to">Update to %1$s</string>
+    <string name="update_confirm">Download %1$.1f MiB from GitHub. Android will ask you to confirm installation after verification. You may need to allow this source.</string>
+    <string name="update_download">Download and install</string>
+</resources>

@@ -196,7 +196,7 @@ private fun EmptyPanel(icon: ImageVector, title: String, detail: String, action:
 }
 
 @Composable
-private fun Line(icon: ImageVector, title: String, detail: String, onClick: (() -> Unit)? = null,
+internal fun Line(icon: ImageVector, title: String, detail: String, onClick: (() -> Unit)? = null,
                  leading: (@Composable () -> Unit)? = null,
                  trailing: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))
@@ -278,6 +278,10 @@ private fun Settings(vm: LiteModel, back: () -> Unit) {
             Text(tr(R.string.wb_settings), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         }
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+            if (BuildConfig.BUILD_TYPE == "release") {
+                Label(tr(R.string.wb_about))
+                Surface(shape = tile) { UpdatePreference(vm.releases) }
+            }
             Label(tr(R.string.wb_connections))
             Surface(shape = tile) {
                 Column {

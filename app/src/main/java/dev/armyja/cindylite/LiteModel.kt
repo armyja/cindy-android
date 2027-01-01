@@ -38,6 +38,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         .followRedirects(false).retryOnConnectionFailure(false)
         .pingInterval(18, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
     private val auth = CindyAuth(app, http)
+    internal val releases by lazy { dev.armyja.cindylite.update.ReleaseClient() }
     internal val cardActions = AnswerInteractions(viewModelScope, AndroidVault(app, VaultSlot.CARD_RECEIPTS))
     private val buddyPositions = BuddyReadCache(viewModelScope, AndroidVault(app, VaultSlot.BUDDY_READS))
     private val imageDisk = PreviewDisk(app, viewModelScope)
@@ -124,6 +125,24 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private var retryComputers = emptySet<String>()
     private var failedAt = 0L
     private var boardWindow = BoardRefreshWindow()
+    private enum class BoardStage { IDLE, DIRECTORY, CONNECT, LIST, DETAILS, DONE, FAILED }
+    private var boardStage = BoardStage.IDLE
+    private var boardStarted = 0L
+    private var boardElapsed = 0L
+    private var boardFaults = emptyList<BoardFault>()
+    internal var boardProgress by mutableStateOf<String?>(null)
+        private set
+
+    // Opt-in ADB snapshot only. Never expose account IDs, device names, titles or exception text.
+    internal fun syncDiagnostic(): String {
+        if (auth.accountId == null || signingOut) return "signed-out"
+        val protocol = if (encrypted) "AgentNet" else "DeviceLink"
+        val running = collectionJob?.isActive == true
+        val ms = if (running) android.os.SystemClock.elapsedRealtime() - boardStarted else boardElapsed
+        val listing = if (encrypted) identity.listingStatus else "n/a"
+        return "transport=$protocol registration=$listing stage=${boardStage.name} active=$running elapsedMs=$ms " +
+            "desktops=${computers.availableDesktops().size} boards=${collected.size} faults=${boardFaults.joinToString { it.name }}"
+    }
     var collectionIssue by mutableStateOf<String?>(null)
         private set
     private var localRoster by mutableStateOf(emptyMap<Computer, List<Buddy>>())
@@ -585,6 +604,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
 
     // This index outlives individual relay connections. A scope change must not discard it.
     private fun forgetBoards() {
+        boardStage = BoardStage.IDLE
+        boardElapsed = 0L
+        boardFaults = emptyList()
+        boardProgress = null
         searchStore.clear()
         cancelArchives()
         archives = emptyList()
@@ -811,6 +834,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         collectionInterrupted = false
         retryComputers = emptySet()
         loading = true
+        boardStage = BoardStage.DIRECTORY
+        boardStarted = android.os.SystemClock.elapsedRealtime()
+        boardFaults = emptyList()
+        boardProgress = null
         collectionIssue = null
         val owner = auth.accountId
         val protocol = encrypted
@@ -844,11 +871,21 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     pc.id in retryOnly || collected.none { it.computer.id == pc.id }
                 }
                 var failures = emptyList<BoardFailure>()
+                val count = targets.availableDesktops().size
+                var attempt = 0
                 collectBoards(targets, read = { pc ->
+                    boardStage = BoardStage.CONNECT
+                    attempt++
+                    boardProgress = when {
+                        attempt > count -> tr(R.string.board_reconnecting)
+                        count > 1 -> tr(R.string.board_sync_progress, attempt, count)
+                        else -> null
+                    }
                     val account = firstAccount
                     firstAccount = null
                     withBoardLink(pc, account) { link ->
                         connected()
+                        boardStage = BoardStage.LIST
                         val known = localRoster.entries.firstOrNull { it.key.id == pc.id }?.value.orEmpty()
                         val snapshotAt = android.os.SystemClock.elapsedRealtime()
                         val taskPage = TaskApi(link, pc.id).page()
@@ -868,6 +905,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                             unreadRuns = old?.unreadRuns.orEmpty().filterKeys { it in visibleIds }).withoutPrivateRooms(known)
                         val appliedPrimary = primary.copy(tasks = workerActivity.applyTasks(pc.id, primary.tasks))
                         publish(appliedPrimary) { snapshot ->
+                            boardStage = BoardStage.DETAILS
                             collected = mergeBoards(computers, collected, listOf(snapshot)).withWorkerActivity()
                             saveBoards()
                         }
@@ -888,6 +926,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                     failures = failed
+                    boardFaults = failed.map { it.fault }
                     collected = mergeBoards(computers, collected, snapshots).withWorkerActivity()
                 }
                 ensureActive()
@@ -895,6 +934,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 retryComputers = failures.filter { it.fault.retry }.mapTo(mutableSetOf()) { it.computer.id }
                 failedAt = android.os.SystemClock.elapsedRealtime()
                 boardWindow.finished(failedAt, retryOnly.isNotEmpty())
+                boardStage = if (failures.isEmpty()) BoardStage.DONE else BoardStage.FAILED
                 inboxError = if (collected.any { board -> board.inboxUnavailable &&
                     failures.none { it.computer.id == board.computer.id } }) tr(R.string.lite_inbox_partial) else null
                 collectionIssue = when {
@@ -910,10 +950,15 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 ensureActive()
                 checkEnrollment(e)
+                boardStage = BoardStage.FAILED
                 collectionIssue = explain(e)
             } finally {
                 firstAccount?.close()
-                if (isActive) loading = false
+                if (isActive) {
+                    boardElapsed = android.os.SystemClock.elapsedRealtime() - boardStarted
+                    boardProgress = null
+                    loading = false
+                }
             }
         }
     }

@@ -15,8 +15,11 @@
     <string name="lite_inbox_partial">Some computers could not report pending tasks</string>
     <string name="board_issue">%1$s · %2$s</string>
     <string name="board_cached">Showing saved tasks</string>
+    <string name="board_sync_progress">Syncing tasks · Computer %1$d of %2$d</string>
+    <string name="board_reconnecting">Retrying unavailable computers…</string>
     <string name="board_connect_timeout">Connection timed out</string>
     <string name="board_list_timeout">Task list timed out</string>
+    <string name="lite_device_registration_pending">Could not confirm phone registration. Try again shortly.</string>
     <string name="board_connect_failed">Connection failed</string>
     <string name="board_list_failed">Could not update tasks</string>
     <string name="board_offline">Computer offline</string>

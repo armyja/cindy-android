@@ -13,6 +13,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -38,6 +39,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,15 +71,43 @@ internal fun WorkerMember.isRemoteMember(): Boolean =
 
 internal fun workerBarVisible(workers: List<WorkerMember>, visible: Boolean): Boolean = visible
 
-/** Keep the left collaboration pill and right activity pill on one row only when space allows. */
-internal fun floatingBarsSingleRow(
-    widthDp: Float,
-    fontScale: Float,
-    hasCollab: Boolean,
-    hasMetrics: Boolean
-): Boolean {
-    if (!hasCollab || !hasMetrics) return true
-    return widthDp / fontScale.coerceAtLeast(0.5f) >= 360f
+internal enum class BarFit { FULL, COMPACT, STACKED }
+
+internal fun floatingBarsFit(available: Dp, full: Dp, compact: Dp, metrics: Dp): BarFit = when {
+    full + metrics + 8.dp <= available -> BarFit.FULL
+    compact + metrics + 8.dp <= available -> BarFit.COMPACT
+    else -> BarFit.STACKED
+}
+
+@Composable
+private fun workerLabelStyle() = LocalTextStyle.current.copy(
+    fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium
+)
+
+private fun compactWorkerLabel(summary: WorkerBarSummary) =
+    tr(R.string.worker_bar_compact, summary.running, summary.total)
+
+/** Keep a stable time/rate budget even before the first token. No timer reads in the timeline. */
+@Composable
+internal fun rememberBarFit(available: Dp, workers: List<WorkerMember>): BarFit {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val workerStyle = workerLabelStyle()
+    val rateStyle = turnLabelStyle()
+    val summary = workerBarSummary(workers)
+    val full = workerBarLabel(summary)
+    val compact = compactWorkerLabel(summary)
+    val duration = formatDuration(3_599_000L)
+    val rate = tr(R.string.chat_token_rate, "99.9")
+    return remember(measurer, density, available, workerStyle, rateStyle, full, compact, duration, rate) {
+        with(density) {
+            // WorkerStrip's icon, arrow, gap and padding. TurnReadout's padding and separator.
+            fun workerWidth(label: String) = measurer.measure(label, workerStyle, maxLines = 1).size.width.toDp() + 61.dp
+            fun rateWidth(label: String) = measurer.measure(label, rateStyle, maxLines = 1).size.width.toDp()
+            val metrics = rateWidth(duration) + rateWidth("·") + rateWidth(rate) + 36.dp
+            floatingBarsFit(available, workerWidth(full), workerWidth(compact), metrics)
+        }
+    }
 }
 
 internal fun floatingBarsHeight(
@@ -126,13 +156,14 @@ internal fun WorkerBar(
     enabled: Boolean,
     visible: Boolean,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
     controller: LiteModel? = null,
     onOpen: (WorkerMember) -> Unit
 ) {
     if (!workerBarVisible(workers, visible)) return
     val colors = MaterialTheme.colorScheme
     val summary = workerBarSummary(workers)
-    val label = workerBarLabel(summary)
+    val label = if (compact) compactWorkerLabel(summary) else workerBarLabel(summary)
     val description = workerBarDescription(summary)
     var sheet by remember { mutableStateOf(false) }
     var sheetBusy by remember { mutableStateOf(false) }
@@ -226,9 +257,7 @@ private fun WorkerStrip(
                 Icon(leading, null, Modifier.size(17.dp), tint = leadingTint)
                 Text(
                     label,
-                    fontSize = 13.sp,
-                    lineHeight = 17.sp,
-                    fontWeight = FontWeight.Medium,
+                    style = workerLabelStyle(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     color = colors.onSurface

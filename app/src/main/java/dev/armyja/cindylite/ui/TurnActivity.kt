@@ -75,6 +75,13 @@ private fun TurnMetrics(task: Task, vm: LiteModel) {
 }
 
 @Composable
+internal fun turnLabelStyle() = MaterialTheme.typography.labelMedium.copy(
+    fontSize = 12.sp,
+    lineHeight = 16.sp,
+    fontFeatureSettings = "tnum"
+)
+
+@Composable
 internal fun TurnReadout(
     time: String,
     rate: Double?,
@@ -82,11 +89,7 @@ internal fun TurnReadout(
     stats: TurnRateStats = TurnRateStats(latest = rate)
 ) {
     val colors = MaterialTheme.colorScheme
-    val style = MaterialTheme.typography.labelMedium.copy(
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        fontFeatureSettings = "tnum"
-    )
+    val style = turnLabelStyle()
     val shownRate = (stats.latest ?: rate)?.takeIf { it.isFinite() && it >= 0.0 }
     val rateText = shownRate?.let { tr(R.string.chat_token_rate, formatTokenRate(it)) }
     val popoverMode = remember { mutableStateOf(RatePopoverMode.CLOSED) }
@@ -128,6 +131,7 @@ internal fun TurnReadout(
         ) {
             Text(
                 time,
+                modifier = Modifier.weight(1f, fill = false),
                 style = style,
                 color = colors.onSurfaceVariant,
                 maxLines = 1,

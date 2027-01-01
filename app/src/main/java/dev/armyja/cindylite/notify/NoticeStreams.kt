@@ -5,10 +5,9 @@ import dev.armyja.cindylite.im.ChatApi
 import dev.armyja.cindylite.im.ChatError
 import dev.armyja.cindylite.net.LoginRequired
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
+import dev.armyja.cindylite.net.withCancellableCall
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -20,7 +19,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
@@ -144,37 +142,6 @@ private class NoticeRun(
     }
 
     private class NoticeOwnerChanged : IOException("OWNER_CHANGED")
-
-    /**
-     * Run one blocking OkHttp call on IO while an unstructured-free guard coroutine cancels it
-     * when this scope is cancelled. The guard starts undispatched on an unconfined dispatcher, so
-     * cancellation still reaches [okhttp3.Call.cancel] even if the IO pool is saturated.
-     */
-    private suspend fun <T> withCancellableCall(
-        client: OkHttpClient, request: Request, block: suspend (Response) -> T
-    ): T = coroutineScope {
-        val call = client.newCall(request)
-        val guard = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
-            try {
-                awaitCancellation()
-            } finally {
-                call.cancel()
-            }
-        }
-        try {
-            withContext(Dispatchers.IO) {
-                val response = call.execute()
-                try {
-                    block(response)
-                } finally {
-                    response.close()
-                }
-            }
-        } finally {
-            guard.cancel()
-            call.cancel()
-        }
-    }
 
     private suspend fun chatSource(stop: () -> Unit) {
         val triggers = Channel<Unit>(Channel.CONFLATED)

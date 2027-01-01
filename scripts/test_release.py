@@ -30,6 +30,16 @@ def draft(tag="v0.4.24"):
 
 
 class PolicyTest(TestCase):
+    def test_withdrawn_release_stays_out_and_still_counts_that_day(self):
+        withdrawn = draft("v0.4.23") | {"published_at": "2027-01-02T08:00:00Z"}
+        for prerelease in (False, True):
+            rows = [withdrawn | {"prerelease": prerelease}]
+            self.assertTrue(r.published_today(rows, DAY))
+            self.assertFalse(r.published_today(rows, date(2027, 1, 3)))
+            self.assertEqual([], r.pending(rows))
+            self.assertEqual((0, 4, 23), r.latest(rows))
+            self.assertEqual([draft()], r.pending(rows + [draft()]))
+
     def test_midnight_in_beijing_and_drafts(self):
         self.assertFalse(r.published_today([public(), draft()], DAY))
         self.assertTrue(r.published_today([public(when="2027-01-01T16:00:00Z")], DAY))
