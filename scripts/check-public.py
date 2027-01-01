@@ -66,7 +66,13 @@ blocked.update(worker_ids)
 # Fast feedback before Gradle. Android Lint resolves owners, multiline calls and constant arguments.
 production = [path for path in allowed if path.startswith((b"app/src/main/", b"app/src/release/"))]
 kotlin = [path for path in production if path.endswith((b".kt", b".java"))]
-blocked_calls = r"(Thread\.sleep|runBlocking|newWakeLock)[[:space:]]*\(|GlobalScope\.|scheduleAtFixedRate[[:space:]]*\("
+# Kotlin can omit the argument list before a trailing lambda. Match whole
+# identifiers so a suffix like customGlobalScope does not stop the build.
+blocked_calls = (
+    r"(^|[^[:alnum:]_$])("
+    r"((Thread|SystemClock)[[:space:]]*\.[[:space:]]*sleep|newWakeLock|scheduleAtFixedRate)[[:space:]]*\("
+    r"|runBlocking[[:space:]]*[({]|GlobalScope[[:space:]]*\.)"
+)
 for start in range(0, len(kotlin), 128):
     found = paths(git("grep", "--cached", "-IlzE", "-e", blocked_calls, "--",
                       *kotlin[start:start + 128], no_matches_ok=True))

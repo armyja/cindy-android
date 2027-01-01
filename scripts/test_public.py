@@ -40,3 +40,18 @@ class StagedPolicyTest(unittest.TestCase):
         bad = good.replace("configureWebView", "otherView")
         self.assertEqual(0, self.check_staged(good, bad).returncode)
         self.assertIn("Review Lint suppression", self.check_staged(good + "\n" + bad).stderr)
+
+    def test_blocking_calls_fail_before_gradle(self):
+        for call in ("runBlocking { fetch() }", "kotlinx.coroutines.runBlocking(io) { read() }",
+                     "SystemClock.sleep(10)", "java.lang.Thread . sleep(10)", "GlobalScope.launch { read() }"):
+            with self.subTest(call=call):
+                result = self.check_staged("fun work() = " + call, "fun work() = Unit")
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("blocking or unscoped", result.stderr)
+
+    def test_background_check_matches_whole_names_and_production_sources_only(self):
+        fixture = self.repo / "app/src/test/java/Fixture.kt"
+        fixture.parent.mkdir(parents=True)
+        fixture.write_text("fun setup() = runBlocking { seed() }")
+        clean = "fun work() = customGlobalScope.launch { resetThread.sleep(1) }"
+        self.assertEqual(0, self.check_staged(clean).returncode)
