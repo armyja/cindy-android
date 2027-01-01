@@ -765,7 +765,7 @@ internal fun Timeline(
                 } else MessagePart(row, if (streaming) liveCopy else null, showSelection, cardCache,
                     if (!streaming && row.key == entrance?.key) entrance else null,
                     if (streaming && (persistId == null || row.card == null)) null else controller,
-                    if (streaming) null else room, if (streaming) liveCard else null,
+                    if (streaming && room?.target?.actor == null) null else room, if (streaming) liveCard else null,
                     reportOverrides, searchQuery, reportReveal, ::toggleReply, openAutomation,
                     prose = if (streaming && index == 0) prose else null) { id, expanded ->
                         toggleCardExpanded(row.key, id, expanded)
@@ -1148,7 +1148,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
     val label = when {
         user -> tr(R.string.chat_me)
         error -> tr(R.string.chat_failed)
-        liveCopy != null -> tr(R.string.chat_replying)
+        liveCopy != null -> room?.target?.actor?.name ?: tr(R.string.chat_replying)
         part.author != null -> part.author
         part.role == "lead" -> tr(R.string.orca_sender_lead)
         part.role == "worker" -> tr(R.string.orca_sender_worker)

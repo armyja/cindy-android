@@ -1000,6 +1000,8 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                     if (clear > boundary) {
                         stopCompanion()
                         idleChecks = 0
+                        newestSequence = null
+                        sampleSize = 0
                         boundary = clear
                         messages = messages.filter { it.createdAt > clear }
                         lines = lines.filterValues { it.createdAt > clear }
@@ -1033,10 +1035,12 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                 val page = api.history(room, if (older) cursor else null, root)
                 api.checkOwner(owner)
                 readFailures = 0
-                // A read replica can trail the POST. Do not erase the confirmed
-                // row on this first refresh. The next normal poll reconciles it.
-                if (justSentSeq != null && (page.newestSequence == null ||
-                        page.newestSequence.toBigInteger() < justSentSeq.toBigInteger())) {
+                // Once cloud history has taken over a companion reply, a lagging
+                // replica must not remove it. The raw sequence includes tombstones.
+                // Explicit clears reset the floor above. Older pages are independent.
+                val floorSeq = justSentSeq ?: newestSequence.takeIf { current.actor != null && !older }
+                if (floorSeq != null && (page.newestSequence == null ||
+                        page.newestSequence.toBigInteger() < floorSeq.toBigInteger())) {
                     idleChecks = 0
                     return@launch
                 }
