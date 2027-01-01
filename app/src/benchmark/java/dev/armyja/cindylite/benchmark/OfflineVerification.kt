@@ -18,6 +18,13 @@ import dev.armyja.cindylite.ui.LocalContinuousMotion
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
+internal fun countVisible(view: android.view.View, text: String): Int {
+    fun count(node: SemanticsNode): Int =
+        (node.config.getOrNull(SemanticsProperties.Text)?.count { it.text == text } ?: 0) +
+            node.children.sumOf { count(it) }
+    return (view as? RootForTest)?.semanticsOwner?.unmergedRootSemanticsNode?.let(::count) ?: 0
+}
+
 private fun SemanticsNode.countLabels(visible: MutableSet<String>) {
     config.getOrNull(SemanticsProperties.Text)?.forEach { visible.remove(it.text) }
     children.forEach { it.countLabels(visible) }
@@ -59,11 +66,13 @@ internal fun OfflineVerification(done: () -> Unit) {
     val motion by rememberUpdatedState(LocalContinuousMotion.current)
     var rings by remember { mutableStateOf("") }
     var stream by remember { mutableStateOf("") }
+    var buddy by remember { mutableStateOf("") }
     when {
+        buddy.isEmpty() -> OfflineCompanionReplies { buddy = it }
         rings.isEmpty() -> OfflineRunning { rings = "motion=$motion $it" }
         stream.isEmpty() -> OfflineSmooth { stream = it }
         else -> OfflineCommands {
-            Log.i("CindyLiteQA", "$rings $stream $it")
+            Log.i("CindyLiteQA", "$buddy $rings $stream $it")
             done()
         }
     }

@@ -31,6 +31,7 @@ required = {
     "dev.armyja.cindylite.im.BuddyReadReceiptTest",
     "dev.armyja.cindylite.im.ChatFilesTest",
     "dev.armyja.cindylite.im.ChatPollingTest",
+    "dev.armyja.cindylite.im.CompanionStreamTest",
     "dev.armyja.cindylite.im.GroupStateTest",
     "dev.armyja.cindylite.im.GroupTopicsTest",
     "dev.armyja.cindylite.tasks.AutomationTriggerTest",

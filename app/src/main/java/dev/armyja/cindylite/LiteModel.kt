@@ -12,6 +12,8 @@ import dev.armyja.cindylite.auth.VaultSlot
 import dev.armyja.cindylite.agentnet.AgentIdentity
 import dev.armyja.cindylite.agentnet.AgentAccount
 import dev.armyja.cindylite.agentnet.enrollmentRevoked
+import dev.armyja.cindylite.im.CompanionActor
+import dev.armyja.cindylite.im.streamCompanion
 import dev.armyja.cindylite.ui.preloadBuddyAvatars
 import dev.armyja.cindylite.ui.BoardSearchHit
 import dev.armyja.cindylite.ui.SearchScope
@@ -380,6 +382,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private var membershipResult: CompletableDeferred<String>? = null
 
     init {
+        conversations.companionSource = ::observeCompanion
         auth.chooseMembership = { choices ->
             withContext(Dispatchers.Main.immediate) {
                 val result = CompletableDeferred<String>()
@@ -1381,6 +1384,28 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         if (!allDevices || collected.none { it.computer.id == pc.id }) return
         choose(pc)
         page = Page.CREATE
+    }
+
+    private suspend fun observeCompanion(actor: CompanionActor, receive: (List<TaskChange>) -> Unit) {
+        val owner = auth.accountId ?: return
+        val protocol = encrypted
+        val room = conversations.target ?: return
+        fun current() = foreground && !signingOut && page == Page.ROOM &&
+            owner == auth.accountId && protocol == encrypted && room === conversations.target &&
+            actor == room.actor && conversations.currentOwner == owner
+        fun host() = computers.singleOrNull { it.id == actor.homeDeviceId && it.enabled && it.online }
+        val pc = snapshotFlow { if (current()) host() else null }.first { it != null } ?: return
+        withPeer(pc) { link ->
+            coroutineScope {
+                val heartbeat = if (!protocol && sessionRpc !== link) launch { link.monitor() } else null
+                try {
+                    streamCompanion(actor, pc.id, link, link.companionInbox,
+                        { current() && host() != null && link.isOpen }, receive)
+                } finally {
+                    heartbeat?.cancel()
+                }
+            }
+        }
     }
 
     fun openRoom(room: ConversationTarget) {

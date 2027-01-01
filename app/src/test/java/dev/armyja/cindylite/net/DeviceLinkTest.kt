@@ -1,6 +1,8 @@
 package dev.armyja.cindylite.net
 
 import dev.armyja.cindylite.LocalizedTest
+import dev.armyja.cindylite.im.CompanionActor
+import dev.armyja.cindylite.im.streamCompanion
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import okhttp3.OkHttpClient
@@ -151,6 +153,48 @@ class DeviceLinkTest : LocalizedTest() {
         val push = link.events.receive()
         assertEquals("valid", push.channel)
         assertEquals(9, (push.data as JSONObject).getInt("n"))
+    }
+
+    @Test fun companionSnapshotBeforeAckAndBoardPushesShareOneConnection() = session {
+        connect()
+        val actor = CompanionActor("cloud", "bot", "Luna", "computer")
+        val texts = Channel<String>(4)
+        val visit = launch {
+            streamCompanion(actor, "computer", link, link.companionInbox, { true }) { batch ->
+                batch.mapNotNull { it.text }.forEach { texts.trySend(it) }
+            }
+        }
+        suspend fun invocation(name: String): String {
+            val frame = next("invoke")
+            val payload = frame.getJSONObject("payload")
+            assertEquals(name, payload.getString("channel"))
+            if (name.startsWith("device-link:")) {
+                val topics = payload.getJSONArray("args").getJSONObject(0).getJSONArray("topics")
+                assertEquals(listOf("session:main"), List(topics.length(), topics::getString))
+            }
+            return frame.getString("id")
+        }
+        val rosterId = invocation("maker:remote-resources:list")
+        send(fromComputer("invoke-result", """{"ok":true,"result":{"collectionId":"teammates","items":[
+            {"ref":{"id":"bot","kind":"bot","collectionId":"teammates"},"display":{"title":"Luna"},
+            "links":[{"rel":"conversation","target":{"kind":"session","sessionId":"main"}}]}]}}""", rosterId))
+        val registration = invocation("device-link:subscribe")
+        fun push(channel: String, session: String, value: String) = fromComputer("push",
+            """{"channel":"$channel","payload":{"sessionId":"$session","event":{"type":"text","data":{"text":"$value"}}}}""")
+        send(push("maker:event", "main", "wrong").put("src", "unrelated"))
+        send(push("maker:session-sync", "main", "snapshot"))
+        send(push("maker:event", "task", "other"))
+        send(fromComputer("invoke-result", """{"ok":true}""", registration))
+        send(push("maker:event", "main", "delta"))
+        assertEquals("snapshot", texts.receive())
+        assertEquals("delta", texts.receive())
+        assertEquals("task", (link.events.receive().data as JSONObject).getString("sessionId"))
+        assertTrue(link.events.tryReceive().isFailure)
+        visit.cancel()
+        val removal = invocation("device-link:unsubscribe")
+        send(fromComputer("invoke-result", """{"ok":true}""", removal))
+        visit.join()
+        assertTrue(link.isOpen)
     }
 
     @Test fun overlappingInvocationsMatchByIdKindAndPeerAndUnwrapGzip() = session {

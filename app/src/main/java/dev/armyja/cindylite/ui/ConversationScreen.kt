@@ -9,6 +9,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.LiteModel
+import dev.armyja.cindylite.Conversations
 import dev.armyja.cindylite.tasks.BuddyModelTarget
 import dev.armyja.cindylite.tasks.buddyModelStatus
 import kotlinx.coroutines.CancellationException
@@ -20,10 +21,6 @@ import dev.armyja.cindylite.tasks.Task
 fun ConversationScreen(vm: LiteModel) {
     val state = vm.conversations
     val room = state.target ?: return
-    val kind = tr(if (room.group == null) R.string.wb_buddy else R.string.wb_group)
-    val task = remember(room, kind) {
-        Task(room.key, room.name, null, "", kind, 0L, false, "")
-    }
     val source = room.actor?.let { actor -> vm.computers.firstOrNull { it.id == actor.homeDeviceId }?.name }
     val target = remember(room.actor) { room.actor?.let {
         BuddyModelTarget(it.homeDeviceId, it.externalId, it.id, it.name, it.avatar)
@@ -56,15 +53,7 @@ fun ConversationScreen(vm: LiteModel) {
         val holder = rememberSaveableStateHolder()
         val root = state.thread
         val content = @Composable {
-            ChatScreen(task, state.messages, "", state.draft, state.ready, state.sending,
-                state.loading, state.hasOlder, { state.draft = it }, vm::back, { state.refresh() },
-                { state.refresh(older = true) }, state::send, {}, source.orEmpty(),
-                historyCursor = state.cursor, historyBusy = state.historyBusy, failed = state.error != null,
-                group = state, readOnly = state.readOnly, readOnlyHint = tr(when {
-                    state.thread?.locked == true -> R.string.group_panel_locked
-                    room.group?.archived == true -> R.string.chat_readonly
-                    else -> R.string.group_api_manager
-                }))
+            RoomTimeline(state, source.orEmpty(), vm::back)
         }
         val provided = @Composable {
             CompositionLocalProvider(LocalBuddyModelControl provides control, content = content)
@@ -77,4 +66,22 @@ fun ConversationScreen(vm: LiteModel) {
             BuddyModelSheet(vm, target, onSummary = { label, id -> modelLabel = label; providerId = id }) { modelOpen = false }
         }
     }
+}
+
+@Composable
+internal fun RoomTimeline(state: Conversations, deviceName: String, onBack: () -> Unit) {
+    val room = state.target ?: return
+    val kind = tr(if (room.group == null) R.string.wb_buddy else R.string.wb_group)
+    val task = remember(room, kind, state.running) {
+        Task(room.key, room.name, null, "", kind, 0L, state.running, "")
+    }
+    ChatScreen(task, state.messages, state.live, state.draft, state.ready, state.sending,
+        state.loading, state.hasOlder, { state.draft = it }, onBack, { state.refresh() },
+        { state.refresh(older = true) }, state::send, {}, deviceName,
+        historyCursor = state.cursor, historyBusy = state.historyBusy, failed = state.error != null,
+        group = state, readOnly = state.readOnly, readOnlyHint = tr(when {
+            state.thread?.locked == true -> R.string.group_panel_locked
+            room.group?.archived == true -> R.string.chat_readonly
+            else -> R.string.group_api_manager
+        }))
 }

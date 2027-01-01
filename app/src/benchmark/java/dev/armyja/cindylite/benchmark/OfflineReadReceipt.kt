@@ -23,15 +23,16 @@ import dev.armyja.cindylite.tasks.BuddyReadCache
 import dev.armyja.cindylite.Conversations
 import dev.armyja.cindylite.im.ChatApi
 import dev.armyja.cindylite.im.CompanionActor
+import dev.armyja.cindylite.tasks.TaskChange
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.Buddy
 import dev.armyja.cindylite.tasks.BuddyUnread
 import dev.armyja.cindylite.tasks.CloudPartner
-import dev.armyja.cindylite.tasks.Task
 import dev.armyja.cindylite.tasks.buildBuddyRoster
-import dev.armyja.cindylite.ui.ChatScreen
+import dev.armyja.cindylite.ui.RoomTimeline
 import dev.armyja.cindylite.ui.RosterRow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.isActive
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -305,33 +306,9 @@ private fun ReadReceiptSample(cache: BuddyReadCache?, onReset: () -> Unit) {
                 }
             }
             if (room != null) {
-                val task = remember(room.key) {
-                    Task(room.key, room.name, null, "", "伙伴", 0L, false, "")
-                }
                 Box(Modifier.fillMaxWidth().weight(1f)) {
                     key(room.key) {
-                        SampleBuddyModelProvider { ChatScreen(
-                            task = task,
-                            messages = state.messages,
-                            live = "",
-                            draft = state.draft,
-                            connected = state.ready,
-                            sending = state.sending,
-                            loading = state.loading,
-                            hasOlder = state.hasOlder,
-                            onDraft = { state.draft = it },
-                            onBack = { backToList() },
-                            onRefresh = { state.refresh() },
-                            onOlder = { state.refresh(older = true) },
-                            onSend = state::send,
-                            onStop = {},
-                            deviceName = "",
-                            readOnly = state.readOnly,
-                            historyCursor = state.cursor,
-                            historyBusy = state.historyBusy,
-                            failed = state.error != null,
-                            group = state
-                        ) }
+                        SampleBuddyModelProvider { RoomTimeline(state, "", ::backToList) }
                     }
                 }
             } else {
@@ -375,6 +352,46 @@ private fun ReadReceiptSample(cache: BuddyReadCache?, onReset: () -> Unit) {
 }
 
 /** In-memory fake server. It never calls chain.proceed; unknown routes are rejected offline. */
+@Composable
+internal fun OfflineCompanionReplies(checked: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val fixture = remember { ReadReceiptFixture() }
+    val state = remember {
+        val http = OkHttpClient.Builder().addInterceptor(fixture).build()
+        Conversations(scope, ChatApi(http, { SAMPLE_OWNER }) { "offline-fixture" })
+    }
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(state) { onDispose { state.clear() } }
+    LaunchedEffect(state) {
+        val prefix = "伙伴正在"
+        val full = prefix + "逐段回复"
+        var frames = 0
+        state.companionSource = { _, sink ->
+            delay(250)
+            sink(listOf(TaskChange("main", false, true, prefix, true)))
+            delay(550)
+            if (countVisible(view, prefix) == 1) frames++
+            sink(listOf(TaskChange("main", false, true, full.removePrefix(prefix), true)))
+            delay(550)
+            if (countVisible(view, full) == 1) frames++
+            fixture.addIncoming(full)
+            sink(listOf(TaskChange("main", running = false)))
+            awaitCancellation()
+        }
+        state.open(ConversationTarget(CompanionActor(fixture.peerId, "writer", "小安", "offline-mac")))
+        repeat(50) {
+            delay(100)
+            if (state.live.isEmpty() && state.messages.lastOrNull()?.text == full) {
+                repeat(4) { withFrameNanos { } }
+                checked("buddy=$frames/2 committed=" + countVisible(view, full) + " unmatched=" + fixture.unmatched.get())
+                return@LaunchedEffect
+            }
+        }
+        checked("buddy=$frames/2 committed=timeout")
+    }
+    SampleBuddyModelProvider { RoomTimeline(state, "", {}) }
+}
+
 private class ReadReceiptFixture : Interceptor {
     private fun id(n: Int) = UUID(0L, n.toLong()).toString()
     val selfId = id(1)
@@ -425,10 +442,10 @@ private class ReadReceiptFixture : Interceptor {
         directoryRevision++
     }
 
-    fun addIncoming() = synchronized(lock) {
+    fun addIncoming(text: String? = null) = synchronized(lock) {
         snapshotIsStale = false
         nextSeq++
-        rows = listOf(message(nextSeq, peerId, "bot", "新消息 #$nextSeq")) + rows
+        rows = listOf(message(nextSeq, peerId, "bot", text ?: "新消息 #$nextSeq")) + rows
         directoryRevision++
     }
 

@@ -1,6 +1,6 @@
 # Cindy Lite
 
-**0.4.22** · 面向 [Cindy 国际版](https://cindy.app/) 的非官方 Android 客户端。手机界面用 Kotlin 和 Jetpack Compose 独立实现，任务在所选电脑上执行。包名为 `dev.armyja.cindylite`，可与官方应用并存。支持 Android 9 及以上的 `arm64-v8a` 设备。
+**0.4.23** · 面向 [Cindy 国际版](https://cindy.app/) 的非官方 Android 客户端。手机界面用 Kotlin 和 Jetpack Compose 独立实现，任务在所选电脑上执行。包名为 `dev.armyja.cindylite`，可与官方应用并存。支持 Android 9 及以上的 `arm64-v8a` 设备。
 
 ## 连接电脑
 
@@ -149,7 +149,7 @@ Lead 会话里的 Orca 协作消息会标明发送方：`content`（对象或序
 
 点击分享时，应用会在单独的私有目录暂存完整文件，只向通过系统面板选定的应用授予临时读取权限。临时副本最多 6 份且合计不超过 512 MiB，启动、查看缓存或再次分享时清理超过一小时的副本。退出或切换账号也会清理。
 
-云端伙伴和群聊使用国际版聊天服务，独立于电脑连接方式。
+云端伙伴私聊和群聊通过国际版聊天服务发消息、收附件和同步历史。打开伙伴私聊时，如果归属电脑在线且已授权，Lite 会根据伙伴标识核对其专属会话，通过当前连接（默认 AgentNet）订阅实时文字。电脑返回的增量和完整文本快照复用任务页的流式排版。云端记录到达后接替临时文字，只有正式记录会推进已读位置。离开会话或进入后台即取消订阅。电脑离线或无法核对会话时仍可收发云端消息，此时只能看到已同步的内容。临时读取失败后会自动重试。
 
 应用单独生成安装标识，同一账号登录后会在设备列表中形成独立记录。相机用于扫码和拍照，拍摄的临时附件存放在专用缓存目录，读取或取消后清理。邮箱登录可能在 WebView 中加载安全验证。刷新令牌和 AgentNet 身份密钥使用 Android Keystore 中的密钥加密，存放在应用的非备份目录。点击「我的」顶部账号可切换账号。切换会断开电脑、清空会话缓存，保留本机加密的登录信息。可在登录页选已有账号或登录其他账号。使用保存的账号时会先核对服务端返回的会员标识。登录提供多个身份时可自行选择。退出登录只移除当前账号的会话，保留设备身份及其他已保存账号。登录页的移除操作只清除本机保存的登录信息。请仅连接你信任的电脑。
 
@@ -208,7 +208,7 @@ adb shell am start -S -W -n dev.armyja.cindylite.benchmark/.ChatBenchmarkActivit
 adb shell dumpsys gfxinfo dev.armyja.cindylite.benchmark reset
 ```
 
-附加 `--ez commands true` 可查看六条示例命令和原文。附加 `--ez verify true` 可自动检查运行圆环、正文流式展示和命令摘要，测试结束后自动退出。通过 `adb logcat -d -s CindyLiteQA:I` 查看样例统计，另加 `--ez noMotion true` 可对照关闭动效的情况。
+附加 `--ez commands true` 可查看六条示例命令和原文。附加 `--ez verify true` 可自动检查伙伴私聊分段显示与历史去重、运行圆环、正文流式展示和命令摘要，测试结束后自动退出。通过 `adb logcat -d -s CindyLiteQA:I` 查看样例统计，另加 `--ez noMotion true` 可对照关闭动效的情况。
 
 模拟回复默认每 50 毫秒追加 8 个字符。上下滑动长对话、回到底部并输入文字，再用 `adb shell dumpsys gfxinfo dev.armyja.cindylite.benchmark` 查看帧耗时和卡顿统计。在启动命令末尾加上 `--ez streaming false` 可对照静态列表。结果仅反映当前设备的界面负载，不包含实际网络延迟。
 

@@ -3,6 +3,7 @@ package dev.armyja.cindylite
 import androidx.compose.runtime.*
 import dev.armyja.cindylite.im.*
 import dev.armyja.cindylite.tasks.Message
+import dev.armyja.cindylite.tasks.TaskChange
 import dev.armyja.cindylite.tasks.BuddyReadCache
 import dev.armyja.cindylite.tasks.RecentHistory
 import dev.armyja.cindylite.tasks.RosterPartnerKey
@@ -15,12 +16,20 @@ import dev.armyja.cindylite.tasks.validateAttachments
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import java.io.IOException
 import java.math.BigInteger
 import java.util.TreeMap
 
 private const val MAX_PARTNER_READ_AT = 8_640_000_000_000_000L
 private const val MAX_DISPLAYED_ROOMS = 64
 private const val MAX_DISPLAYED_LINES = 32
+
+private fun Exception.retryableRoomRead() = when (this) {
+    is dev.armyja.cindylite.net.LoginRequired -> false
+    is ChatError -> status == 408 || status == 429 || status in 500..599 ||
+        code == "NETWORK" || code == "INVALID_CHAT_RESPONSE"
+    else -> this is IOException
+}
 
 data class ConversationTarget(val actor: CompanionActor? = null, val group: ChatGroup? = null) {
     init { require((actor == null) != (group == null)) }
@@ -414,6 +423,15 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
     private var rosterActive = true
     private var rosterInterrupted = false
     private var visitOwner: String? = null
+    internal var companionSource: (suspend (CompanionActor, (List<TaskChange>) -> Unit) -> Unit)? = null
+    private var companionJob: Job? = null
+    private val companion = CompanionStream()
+    private var syncPending = false
+    private var readFailures = 0
+    internal var live by mutableStateOf("")
+        private set
+    internal var running by mutableStateOf(false)
+        private set
     private val panels = GroupPages(scope, api) {
         target?.group?.id?.takeIf { roomVisible && api.belongsTo(visitOwner) }
     }
@@ -870,6 +888,7 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         roomVisible = active
         updates?.cancel()
         if (!active) {
+            stopCompanion()
             panels.stop()
             // A send or an explicit page request may still finish. Stop all automatic reads.
             if (quietRead) {
@@ -883,13 +902,76 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         }
     }
 
+    private fun publishCompanion() {
+        live = companion.text
+        running = companion.running
+    }
+
+    private fun stopCompanion() {
+        companionJob?.cancel()
+        companionJob = null
+        syncPending = false
+        companion.reset()
+        publishCompanion()
+    }
+
+    private fun followCompanion() {
+        val source = companionSource ?: return
+        val visit = target ?: return
+        val actor = visit.actor ?: return
+        val owner = visitOwner ?: return
+        fun visible() = roomVisible && ready && target === visit && api.belongsTo(owner) && currentPartner(actor)
+        if (!visible() || companionJob?.isActive == true) return
+        companionJob = scope.launch {
+            var attempt = 0
+            while (isActive && visible()) {
+                var received = false
+                try {
+                    source(actor) { changes ->
+                        if (isActive && visible()) {
+                            received = true
+                            val sync = companion.accept(changes, newestSequence)
+                            if (sync) companion.reconcile(lines.values, actor.id, historyRead = false)
+                            publishCompanion()
+                            if (sync && !syncPending) {
+                                syncPending = true
+                                if (!historyBusy && !sending) scheduleUpdate()
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    ensureActive()
+                    // The cloud room remains usable when the desktop is unreachable.
+                }
+                if (!isActive || !visible()) break
+                if (received) {
+                    companion.disconnected()
+                    publishCompanion()
+                    if (!historyBusy && !sending) scheduleUpdate()
+                }
+                delay(1_500L shl attempt.coerceAtMost(5))
+                attempt++
+            }
+        }
+    }
+
     private fun scheduleUpdate() {
         updates?.cancel()
-        if (!roomVisible || sending || !ready || error != null) return
+        val retry = readFailures > 0 && target?.actor != null
+        if (!roomVisible || sending || !api.belongsTo(visitOwner) ||
+            (!ready || error != null && target?.actor == null) && !retry) return
+        val quick = syncPending || companion.nextCheckMillis != null
+        val wait = when {
+            retry -> 2_000L shl (readFailures - 1).coerceAtMost(4)
+            syncPending -> 350L
+            quick -> requireNotNull(companion.nextCheckMillis)
+            idleChecks >= 5 -> 12_000L
+            else -> 6_000L
+        }
         updates = scope.launch {
-            delay(if (idleChecks >= 5) 12_000L else 6_000L)
+            delay(wait)
             updates = null
-            read(older = false, quiet = true, poll = true)
+            read(older = false, quiet = true, poll = ready && !quick && !retry)
         }
     }
 
@@ -901,6 +983,7 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         if (!roomVisible || sending || reader?.isActive == true || older && cursor == null || !api.belongsTo(owner)) return
         val root = thread?.id
         val deepPoll = poll && idleChecks % 5 == 0
+        if (!older) syncPending = false
         updates?.cancel()
         quietRead = quiet
         historyBusy = true
@@ -915,6 +998,7 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                     val clear = api.clearBoundary(actor)
                     ensureActive()
                     if (clear > boundary) {
+                        stopCompanion()
                         idleChecks = 0
                         boundary = clear
                         messages = messages.filter { it.createdAt > clear }
@@ -948,6 +1032,7 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                 }
                 val page = api.history(room, if (older) cursor else null, root)
                 api.checkOwner(owner)
+                readFailures = 0
                 // A read replica can trail the POST. Do not erase the confirmed
                 // row on this first refresh. The next normal poll reconciles it.
                 if (justSentSeq != null && (page.newestSequence == null ||
@@ -1024,6 +1109,11 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                 }
                 ready = true
                 error = null
+                if (!older && current.actor != null) {
+                    companion.reconcile(visible, current.actor.id)
+                    publishCompanion()
+                    followCompanion()
+                }
                 val sequenceChanged = previousNewest != page.newestSequence || previousSample != page.sampleSize
                 if (poll && root == null && current.group != null &&
                     (deepPoll || !unchanged || sequenceChanged)) {
@@ -1031,11 +1121,17 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                 }
             } catch (e: Exception) {
                 ensureActive()
-                if (e is ChatError && root != null && (e.code == "THREAD_UNAVAILABLE" || e.status in setOf(404, 410))) {
+                if (current.actor != null && !older && api.belongsTo(owner) && e.retryableRoomRead()) {
+                    readFailures++
+                    if (ready && quiet && readFailures < 3) return@launch
+                } else if (e is ChatError && root != null && (e.code == "THREAD_UNAVAILABLE" || e.status in setOf(404, 410))) {
                     forgetMessage(current, root, null)
                     ready = false
                     reloadMain = true
-                } else if (e is ChatError && e.status in setOf(401, 403, 404, 410)) {
+                } else if (e is ChatError && (e.status in setOf(401, 403, 404, 410) || e.code == "OWNER_CHANGED") ||
+                    e is dev.armyja.cindylite.net.LoginRequired || !api.belongsTo(owner)) {
+                    stopCompanion()
+                    readFailures = 0
                     main?.let(::restoreMain)
                     lines = emptyMap()
                     panels.clear()
@@ -1219,6 +1315,8 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
     fun dismissSendError() { sendError = null }
 
     fun close() {
+        stopCompanion()
+        readFailures = 0
         reactions.reset()
         target?.let { current ->
             saveText(draftKey(current, thread), beforeEdit?.text ?: draft)

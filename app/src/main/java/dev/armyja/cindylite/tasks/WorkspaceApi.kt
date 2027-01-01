@@ -53,7 +53,16 @@ class WorkspaceApi(private val rpc: TaskRpc) {
     private val recent = ConcurrentHashMap<Conversation, Delegations>()
     private val slots = Semaphore(4)
 
-    suspend fun buddies(): List<Buddy> {
+    suspend fun buddies(): List<Buddy> = roster().distinctBy { it.id }
+
+    /** Resolve only a unique main conversation from this host, never a followed task. */
+    internal suspend fun companionSession(botId: String): String? {
+        val rows = roster()
+        val id = rows.singleOrNull { it.id == botId }?.sessionId?.takeIf { it.isNotBlank() } ?: return null
+        return id.takeIf { rows.count { it.sessionId == id } == 1 }
+    }
+
+    private suspend fun roster(): List<Buddy> {
         val request = JSONObject().put("collectionId", "teammates").put("client", buddyClient()).put("limit", 200)
         val reply = rpc.invoke("maker:remote-resources:list", JSONArray().put(request)) as? JSONObject
         val items = reply?.takeIf { it.string("collectionId") == "teammates" }?.optJSONArray("items")
@@ -68,7 +77,7 @@ class WorkspaceApi(private val rpc: TaskRpc) {
             val conversation = item.optJSONArray("links")?.objects()
                 ?.filter { it.string("rel") == "conversation" }
                 ?.mapNotNull { it.optJSONObject("target") }
-                ?.firstOrNull { it.string("kind") == "session" }?.string("sessionId")
+                ?.singleOrNull { it.string("kind") == "session" }?.string("sessionId")
             val activity = display.optJSONObject("teammateActivity")
             val status = when {
                 activity?.optBoolean("hasPendingChoice") == true -> tr(R.string.task_buddy_choice)
@@ -95,7 +104,7 @@ class WorkspaceApi(private val rpc: TaskRpc) {
             Buddy(id, name.take(120), listOfNotNull(status, description).distinct().joinToString(" · ").take(200),
                 conversation, display.avatarValue(), preview, unread, referenceable && name.length <= 120,
                 time?.takeIf { it in 1..253402300799999L && preview.isNotBlank() })
-        }.distinctBy { it.id }.toList()
+        }.toList()
     }
 
     /** Optional second pass after publishing the task list. Only explicit relationships count. */

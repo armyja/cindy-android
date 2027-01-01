@@ -13,8 +13,8 @@ android {
         applicationId = "dev.armyja.cindylite"
         minSdk = 28
         targetSdk = 36
-        versionCode = 28
-        versionName = "0.4.22"
+        versionCode = 29
+        versionName = "0.4.23"
         ndk { abiFilters += "arm64-v8a" }
     }
 

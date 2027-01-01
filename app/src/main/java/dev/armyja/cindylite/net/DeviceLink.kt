@@ -88,6 +88,7 @@ class DeviceLink(
     private val closed = AtomicBoolean()
     private val ended = CompletableDeferred<Throwable>()
     val events = Channel<Push>(256)
+    internal val companionInbox = SessionInbox()
     @Volatile private var socket: WebSocket? = null
     @Volatile private var linked = false
     internal val isOpen get() = linked && !closed.get()
@@ -213,7 +214,10 @@ class DeviceLink(
                             else -> "NOT_CONNECTED"
                         }))
                         "push" -> synchronized(events) {
-                            if (linked && !parked) events.trySend(Push(body.optString("channel"), body.opt("payload")))
+                            if (linked && !parked) {
+                                val push = Push(body.optString("channel"), body.opt("payload"))
+                                if (!companionInbox.route(push)) events.trySend(push)
+                            }
                         }
                     }
                 }
@@ -318,6 +322,7 @@ class DeviceLink(
         linked = false
         hello.completeExceptionally(e)
         pending.values.forEach { it.response.completeExceptionally(e) }
+        companionInbox.close()
         events.close()
         ended.complete(e)
         relay?.close()
