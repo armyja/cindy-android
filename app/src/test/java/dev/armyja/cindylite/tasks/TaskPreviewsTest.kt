@@ -103,6 +103,24 @@ class TaskPreviewsTest : LocalizedTest() {
         assertEquals("工作记录", cache.resolve(key, ready, (old + workRow).applyWorkPatch(patch)).preview)
     }
 
+    @Test fun workLineUpdatesUseOnlyTheFinalOperationAndNeverSurfaceItsPayload() {
+        val payload = JSONObject("""{"version":1,"baseRevision":"one","item":{"type":"work","key":"g",
+            "summary":{"key":"g","firstMessageId":"a","lastMessageId":"b","revision":"two",
+            "contentRevision":"body","toolCount":2,"lines":[{"kind":"thinking","text":"private"},
+            {"kind":"tool","toolName":"Edit","descriptor":{"path":"private.txt","diff":"private"}}]}}}""")
+        val patch = requireNotNull(payload.workPatch("s"))
+        assertEquals("body", patch.work.contentRevision)
+        val cache = TaskPreviews()
+        cache.push(key, task, listOf(TaskChange("s", workPatch = patch, historyOnly = true)))
+        assertEquals("编辑文件", cache.displayed(key, task))
+        val row = Message("a", "work", "", 55, work = patch.work)
+        assertEquals("编辑文件", cache.resolve(key, task, listOf(row)).preview)
+        val lines = payload.getJSONObject("item").getJSONObject("summary").getJSONArray("lines")
+        lines.put(JSONObject("""{"kind":"thinking","text":"private"}"""))
+        assertNull(payload.workPatch("s")!!.work.lastToolName)
+        assertEquals("工作记录", row.copy(work = patch.work.copy(lastToolName = "private")).previewText())
+    }
+
     @Test fun boundCreatedMessageAndAttachmentOnlyReceiptUpdateTheRow() {
         val cache = TaskPreviews()
         val frame = JSONObject("""{"sessionId":"s","message":{"sessionId":"s","role":"user",

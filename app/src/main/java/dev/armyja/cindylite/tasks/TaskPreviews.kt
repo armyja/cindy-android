@@ -7,7 +7,13 @@ import dev.armyja.cindylite.tr
 private val Task.previewRevision get() = activityAt ?: updatedAt
 internal val Message.previewAt get() = maxOf(createdAt, tool?.result?.createdAt ?: 0, work?.end ?: 0)
 
-private fun HistoryWork.preview() = tr(if (streaming) R.string.chat_working else R.string.chat_work_log)
+private fun HistoryWork.preview(): String {
+    if (lastToolName != null) {
+        val label = ToolCall(lastId, null, lastToolName, null).label()
+        if (label.kind != ToolKind.OTHER) return label.action
+    }
+    return tr(if (streaming) R.string.chat_working else R.string.chat_work_log)
+}
 
 internal fun Message.previewText(): String = when {
     tool != null -> tool.label().action
