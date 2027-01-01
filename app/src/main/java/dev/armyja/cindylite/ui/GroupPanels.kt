@@ -1,16 +1,11 @@
 package dev.armyja.cindylite.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -20,14 +15,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -188,10 +179,11 @@ internal fun GroupThreadList(
         }
     }
     Column(modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(tr(R.string.group_panel_topics), Modifier.weight(1f).semantics { heading() },
-                style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        var searching by remember(group.id) { mutableStateOf(query.isNotEmpty()) }
+        WorkbenchSearch(query.takeIf { searching }, tr(R.string.group_panel_search), { value ->
+            searching = value != null
+            if (value.orEmpty() != query) filterBy(filter, value.orEmpty())
+        }, actions = {
             if (canCreate) TextButton({
                 onDismiss?.invoke()
                 onNewTopic()
@@ -200,8 +192,10 @@ internal fun GroupThreadList(
                 Text(tr(R.string.group_panel_new))
             }
             if (onDismiss != null) IconButton(onDismiss) { Icon(Icons.Rounded.Close, tr(R.string.wb_close)) }
+        }) {
+            Text(tr(R.string.group_panel_topics), Modifier.padding(start = 6.dp).semantics { heading() },
+                style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        ThreadSearch(query) { filterBy(filter, it) }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(filter == ChatThreadScope.MINE, { filterBy(ChatThreadScope.MINE, query) },
                 label = { Text(tr(R.string.group_panel_related)) })
@@ -235,33 +229,6 @@ internal fun GroupThreadList(
             }
             if (state.hasOlderThreads && error == null && !state.threadsLoading) item {
                 TextButton({ load(true) }, Modifier.fillMaxWidth()) { Text(tr(R.string.group_panel_more)) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ThreadSearch(query: String, change: (String) -> Unit) {
-    val focus = LocalFocusManager.current
-    val colors = MaterialTheme.colorScheme
-    val style = MaterialTheme.typography.bodyMedium
-    val hint = tr(R.string.group_panel_search)
-    BasicTextField(query, change, Modifier.fillMaxWidth().padding(horizontal = 14.dp)
-        .semantics { contentDescription = hint }, singleLine = true,
-        textStyle = style.copy(color = colors.onSurface), cursorBrush = SolidColor(colors.primary),
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() })) { field ->
-        Row(Modifier.fillMaxWidth().background(colors.surfaceContainerHigh, CircleShape)
-            .heightIn(min = 40.dp).padding(start = 13.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
-            Box(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 5.dp)) {
-                if (query.isEmpty()) Text(hint, style = style, color = colors.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                field()
-            }
-            if (query.isNotEmpty()) IconButton({ change("") }, Modifier.size(38.dp)) {
-                Icon(Icons.Rounded.Close, tr(R.string.group_panel_clear_search), Modifier.size(18.dp))
             }
         }
     }

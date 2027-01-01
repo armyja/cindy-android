@@ -24,7 +24,7 @@ internal fun OfflineProfile(narrow: Boolean) {
         )
     }
     var index by remember { mutableIntStateOf(0) }
-    var query by remember { mutableStateOf("") }
+    var query by remember(index) { mutableStateOf<String?>(null) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = if (narrow) 320.dp else 640.dp).fillMaxWidth()
             .verticalScroll(rememberScrollState())) {

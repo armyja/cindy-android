@@ -16,7 +16,7 @@
     <string name="group_panel_related">与我相关</string>
     <string name="group_panel_all">全部</string>
     <string name="group_panel_search">搜索话题、回复或成员</string>
-    <string name="group_panel_clear_search">清空搜索</string>
+    <string name="search_clear">清空搜索</string>
     <string name="group_panel_none_related">暂无与你相关的话题</string>
     <string name="group_panel_no_results">未找到匹配的话题</string>
 </resources>

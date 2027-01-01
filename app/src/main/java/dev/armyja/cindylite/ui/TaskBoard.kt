@@ -21,8 +21,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -37,9 +35,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
@@ -48,7 +43,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -257,13 +251,11 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
         val visible = if (archived) boards.filter { it.computer.id in archiveTargets } else boards
         boardEntries(visible, archived)
     }
-    var searching by rememberSaveable(scope) { mutableStateOf(false) }
-    var searchFocused by remember(scope) { mutableStateOf(false) }
-    var query by rememberSaveable(scope) { mutableStateOf("") }
+    var query by rememberSaveable(scope) { mutableStateOf<String?>(null) }
     var project by rememberSaveable(scope) { mutableStateOf<String?>(null) }
     var period by rememberSaveable(scope) { mutableStateOf<Period?>(null) }
     var folded by rememberSaveable(scope) { mutableIntStateOf(0) }
-    val term = if (searching) query.trim() else ""
+    val term = query.orEmpty().trim()
     val search = rememberBoardSearch(vm, term, archived)
     val devices = if (all) vm.computers else listOfNotNull(vm.computer)
     val rows = if (term.isEmpty()) entries else {
@@ -289,43 +281,13 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
         folded = 0
         scroll.requestScrollToItem(0)
     }
-    val closeSearch = {
-        searching = false
-        if (query.isNotEmpty()) {
-            query = ""
-            resetPosition()
-        }
+    fun changeSearch(value: String?) {
+        if (query.orEmpty() != value.orEmpty()) resetPosition()
+        query = value
     }
-    BackHandler(enabled = searching && (!detail || searchFocused), onBack = closeSearch)
-    BackHandler(enabled = exposed != null) { exposed = null }
     Column(Modifier.fillMaxSize().background(colors.background)) {
-        Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 2.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            if (searching) {
-                val focus = remember { FocusRequester() }
-                OutlinedTextField(query, { query = it; resetPosition() },
-                    modifier = Modifier.weight(1f).focusRequester(focus).onFocusChanged { searchFocused = it.isFocused },
-                    singleLine = true,
-                    shape = RoundedCornerShape(20.dp), placeholder = {
-                        Text(tr(R.string.board_search_hint), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    },
-                    leadingIcon = { Icon(Icons.Rounded.Search, null) },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { manager.clearFocus() }))
-                TextButton(onClick = closeSearch) { Text(tr(R.string.wb_cancel)) }
-                LaunchedEffect(Unit) { if (!detail || query.isEmpty()) focus.requestFocus() }
-            } else {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    ScopePicker(vm) { pc ->
-                        vm.fromTaskList(pc) {
-                            resetPosition()
-                            vm.chooseScope(pc)
-                        }
-                    }
-                }
-                if (entries.isNotEmpty() || devices.any { it.enabled && it.online }) IconButton(onClick = { searching = true }) {
-                    Icon(Icons.Rounded.Search, tr(R.string.wb_search_tasks), Modifier.size(22.dp))
-                }
+        WorkbenchSearch(query, tr(R.string.board_search_hint), ::changeSearch,
+            searchLabel = tr(R.string.wb_search_tasks), detailVisible = detail, actions = {
                 if (canCreate) Box {
                     var picker by remember { mutableStateOf(false) }
                     IconButton(onClick = { if (all) picker = true else vm.fromTaskList { vm.newTask() } }) {
@@ -342,8 +304,15 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                         }
                     }
                 }
+            }) {
+            ScopePicker(vm) { pc ->
+                vm.fromTaskList(pc) {
+                    resetPosition()
+                    vm.chooseScope(pc)
+                }
             }
         }
+        BackHandler(enabled = exposed != null) { exposed = null }
         BoardFilters(projects, project, status, period,
             { project = it; resetPosition() }, { status = it; resetPosition() }, { period = it; resetPosition() })
         val content: @Composable () -> Unit = {
@@ -389,7 +358,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                             else if (filtered && !emptyArchive) TextButton(onClick = {
                                 project = null; period = null
                                 if (!archived) status = null
-                                closeSearch(); resetPosition()
+                                query = null; resetPosition()
                             }) { Text(tr(R.string.wb_clear_filters)) }
                         }
                     }

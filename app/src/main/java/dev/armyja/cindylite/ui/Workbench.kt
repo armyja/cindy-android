@@ -13,12 +13,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -404,10 +398,15 @@ private fun GroupedRow(index: Int, count: Int, click: (() -> Unit)?, onLongClick
 @Composable
 private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
     val cloud = vm.conversations
-    var query by remember { mutableStateOf("") }
-    val term = query.trim()
-    BackHandler(query.isNotEmpty()) { query = "" }
-    RosterSearch(query) { query = it }
+    var query by rememberSaveable { mutableStateOf<String?>(null) }
+    val term = query.orEmpty().trim()
+    val normalScroll = rememberLazyListState()
+    val resultScroll = rememberLazyListState()
+    RosterSearch(query) {
+        val next = it.orEmpty().trim()
+        if (next.isNotEmpty() && next != term) resultScroll.requestScrollToItem(0)
+        query = it
+    }
     val rows = remember(roster, term) {
         if (term.isEmpty()) roster else roster.filter { it.title.contains(term, true) }
     }
@@ -421,7 +420,11 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
     val dates = rememberBoardDates()
     fun stamp(time: Long?) = dates.stamp(time?.takeIf { it in 1..253402300799999L }
         ?.let { Instant.ofEpochMilli(it).atZone(zone) }, today)
-    var folded by rememberSaveable { mutableIntStateOf(0) }
+    // Searching a collapsed section should still reveal matches. Preserve the
+    // unfiltered list's original groups and scroll position on cancellation.
+    val normalFolds = rememberSaveable { mutableIntStateOf(0) }
+    val searchFolds = remember(term) { mutableIntStateOf(0) }
+    var folded by if (term.isEmpty()) normalFolds else searchFolds
     var models by remember { mutableStateOf<BuddyModelTarget?>(null) }
     val refresh = { cloud.refreshRoster(); vm.refreshPeople() }
     val loading = vm.buddyLoading || cloud.rosterLoading || (vm.allDevices && vm.loading)
@@ -437,7 +440,8 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
     (cloud.rosterError ?: vm.buddyError)?.let { Issue(it, refresh) }
     Box(Modifier.fillMaxSize()) {
         PullToRefreshBox(isRefreshing = false, onRefresh = refresh) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = dockClearance)) {
+            LazyColumn(Modifier.fillMaxSize(), state = if (term.isEmpty()) normalScroll else resultScroll,
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = dockClearance)) {
                 if (!loading && term.isNotEmpty() && count == 0 && groups.isEmpty())
                     item { RosterEmpty(tr(R.string.roster_no_match)) }
                 if (term.isEmpty() || count > 0) item {
@@ -484,32 +488,10 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
 }
 
 @Composable
-internal fun RosterSearch(query: String, change: (String) -> Unit) {
-    val focus = LocalFocusManager.current
-    val hint = tr(R.string.roster_search)
-    val type = MaterialTheme.typography.bodyMedium
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 14.dp, top = 2.dp).heightIn(min = 48.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Text(tr(R.string.wb_buddies), style = MaterialTheme.typography.titleMedium, maxLines = 1)
-        Spacer(Modifier.width(12.dp))
-        BasicTextField(query, change, Modifier.weight(1f), singleLine = true,
-            textStyle = type.copy(color = c.onSurface), cursorBrush = SolidColor(c.primary),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() })) { field ->
-            Row(Modifier.fillMaxWidth().background(c.surfaceVariant, CircleShape)
-                .heightIn(min = 38.dp).padding(start = 13.dp, end = 6.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = c.onSurfaceVariant)
-                Box(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 5.dp)) {
-                    if (query.isEmpty()) Text(hint, style = type, color = c.onSurfaceVariant, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis)
-                    field()
-                }
-                if (query.isNotEmpty()) IconButton({ change("") }, Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.Close, tr(R.string.wb_clear_filters), Modifier.size(18.dp))
-                }
-            }
-        }
+internal fun RosterSearch(query: String?, change: (String?) -> Unit) {
+    WorkbenchSearch(query, tr(R.string.roster_search), change) {
+        Text(tr(R.string.wb_buddies), Modifier.padding(start = 6.dp),
+            style = MaterialTheme.typography.titleMedium, maxLines = 1)
     }
 }
 
