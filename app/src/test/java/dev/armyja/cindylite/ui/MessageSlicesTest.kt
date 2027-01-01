@@ -25,6 +25,27 @@ class MessageSlicesTest {
         assertNotSame(first[0], cache.update(listOf(rows[0]), ::split)[0])
     }
 
+    @Test fun streamingOnlyChangesTheOpenItemUntilTheNextChunkOrCorrection() {
+        val stream = StreamChunks()
+        val prefix = "a".repeat(760)
+        stream.update(prefix)
+        val initial = stream.layoutRows
+        assertEquals(prefix + "xy", stream.update(prefix + "xy").first().text)
+        assertSame(initial, stream.layoutRows)
+        stream.update(prefix + "x".repeat(20))
+        val longer = stream.layoutRows
+        assertNotSame(initial, longer)
+        val current = stream.update(prefix + "x".repeat(25))
+        assertSame(longer, stream.layoutRows)
+        assertSame(longer.last(), current.last())
+        assertEquals("x".repeat(17), current.first().text)
+        stream.update("z".repeat(785))
+        assertNotSame(longer, stream.layoutRows)
+        assertEquals("z".repeat(768), stream.layoutRows.last().text)
+        stream.update("")
+        assertTrue(stream.layoutRows.isEmpty())
+    }
+
     @Test fun keepToolsOutOfBodyCacheAndRefreshMetadata() {
         val cache = MessageSlices<String>()
         val row = Message("m", "assistant", "same", 42, author = "old")

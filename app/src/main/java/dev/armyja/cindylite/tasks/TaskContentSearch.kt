@@ -48,7 +48,10 @@ internal suspend fun TaskRpc.searchTaskContent(
                 ?: result.optJSONArray("contentHits")?.optJSONObject(0)
             if (content != null && (!content.inScope() ||
                     !content.isNull("sessionId") && content.opt("sessionId") != id)) continue
-            val snippet = previewLine(content?.string("preview").orEmpty())
+            // The preview starts at the beginning of a message. The snippet is the
+            // host-projected window around the keyword, which may be many screens later.
+            val excerpt = content?.string("snippet")?.take(1200)?.replace("<mark>", "")?.replace("</mark>", "")
+            val snippet = previewLine(excerpt.orEmpty()).ifBlank { previewLine(content?.string("preview").orEmpty()) }
             val clientId = content?.string("messageClientId")?.trim()?.takeIf { it.searchId() }
             if (snippet.isEmpty() && clientId == null && result.string("matchKind") !in titleMatches) continue
             seen += id

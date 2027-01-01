@@ -8,6 +8,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SearchContextLayoutTest : LocalizedTest() {
+    @Test fun bothTimelineOrdersOpenTheChunkWithTheKeyword() {
+        val target = Message("row", "assistant", "previous text ".repeat(560) + "Needle", 123)
+        val layout = SearchContextLayout(SearchContext(listOf(ContextMessage(target, false)), 0), "needle")
+        val chunks = layout.chunks.single()
+        assertTrue(layout.focus > 0)
+        assertTrue(chunks[layout.focus].text.contains("Needle"))
+        val timeline = chunks.asReversed()
+        assertEquals(0, timeline.matchingPart("row", "needle"))
+        assertEquals(timeline.lastIndex, timeline.matchingPart("row", "different"))
+        assertEquals(-1, timeline.matchingPart("absent", "Needle"))
+    }
+
     @Test fun startsAtFirstMatchingChunkAfterLongMessagesAndCards() {
         fun row(id: String, text: String) = ContextMessage(Message(id, "assistant", text, 42), partial = false)
         val previous = row("previous", "Before\n```cindy-ui\n{}\n```\n" + "long text ".repeat(350))

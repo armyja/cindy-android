@@ -29,14 +29,16 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Count actual display chunks, including tables and cards, before the matched message. */
-internal class SearchContextLayout(window: SearchContext) {
+internal class SearchContextLayout(window: SearchContext, keyword: String = "") {
     val chunks = window.rows.map { row -> buildList<Part> { addParts(row.message) } }
-    val focus = chunks.take(window.focus).sumOf { it.size }
+    val focus = chunks.take(window.focus).sumOf { it.size } + chunks[window.focus].indexOfFirst {
+        keyword.isNotEmpty() && it.text.contains(keyword, ignoreCase = true)
+    }.coerceAtLeast(0)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SearchContextSheet(rpc: TaskRpc, taskId: String, clientId: String, dismiss: () -> Unit) {
+internal fun SearchContextSheet(rpc: TaskRpc, taskId: String, clientId: String, keyword: String, dismiss: () -> Unit) {
     key(rpc, taskId, clientId) {
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         var attempt by remember { mutableIntStateOf(0) }
@@ -58,16 +60,16 @@ internal fun SearchContextSheet(rpc: TaskRpc, taskId: String, clientId: String, 
             containerColor = MaterialTheme.colorScheme.surface,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(.85f)) {
-                ContextContent(window, failed, { attempt++ }, dismiss)
+                ContextContent(window, keyword, failed, { attempt++ }, dismiss)
             }
         }
     }
 }
 
 @Composable
-private fun ContextContent(window: SearchContext?, failed: Boolean, retry: () -> Unit, dismiss: () -> Unit) {
+private fun ContextContent(window: SearchContext?, keyword: String, failed: Boolean, retry: () -> Unit, dismiss: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val layout = remember(window) { window?.let(::SearchContextLayout) }
+    val layout = remember(window, keyword) { window?.let { SearchContextLayout(it, keyword) } }
     val focus = layout?.focus ?: 0
     val state = key(window) { rememberLazyListState(initialFirstVisibleItemIndex = focus) }
     val away by remember(state, focus) {

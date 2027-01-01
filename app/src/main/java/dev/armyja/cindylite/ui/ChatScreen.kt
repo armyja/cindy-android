@@ -368,24 +368,34 @@ private fun Timeline(
             richParts(Message(persistId ?: "stream", "assistant", live, 0), segments, streaming = true)
         }.asReversed()
     }
+    // A delta inside the open chunk must not invalidate every lazy item and its key.
+    // Keep metadata stable and observe the changing text only in the newest item.
+    val layoutRows = if (segments.isEmpty()) chunks.layoutRows else stream
+    val newest by rememberUpdatedState(stream.firstOrNull())
     val waiting = controller == null && running && stream.isEmpty() && !loading
     val anchorId = controller?.targetMessage
+    val searchQuery = controller?.searchQuery
     val rpc = controller?.sessionRpc
-    var contextId by remember(rpc, controller?.visit) { mutableStateOf<String?>(null) }
-    if (contextId != null && rpc != null && controller.selected != null) {
-        SearchContextSheet(rpc, checkNotNull(controller.selected).id, checkNotNull(contextId)) { contextId = null }
+    var context by remember(rpc, controller?.visit) { mutableStateOf<Pair<String, String>?>(null) }
+    context?.let { (id, keyword) ->
+        val task = controller?.selected
+        if (task != null && rpc != null) SearchContextSheet(rpc, task.id, id, keyword) { context = null }
     }
-    LaunchedEffect(anchorId, messages, loading, connected, rpc, controller?.verifyingLink) {
+    LaunchedEffect(anchorId, searchQuery, messages, loading, connected, rpc, controller?.verifyingLink) {
         if (anchorId != null && !loading && connected && !controller.verifyingLink) {
-            val row = if (controller.searchAnchor) messages.singleOrNull { it.clientId == anchorId }
+            val row = if (searchQuery != null) messages.singleOrNull { it.clientId == anchorId }
                 else messages.firstOrNull { it.id == anchorId || it.clientId == anchorId }
-            val index = if (row != null) history.indexOfFirst { it.key == row.id + "/0" } else -1
+            val index = when {
+                row == null -> -1
+                searchQuery != null -> history.matchingPart(row.id, searchQuery)
+                else -> history.indexOfFirst { it.key == row.id + "/0" }
+            }
             if (index >= 0) {
                 pinned = null
                 follow = false
                 state.scrollToItem(index + stream.size)
-            } else if (controller.searchAnchor && rpc != null) {
-                contextId = anchorId
+            } else if (searchQuery != null && rpc != null) {
+                context = anchorId to searchQuery
             } else controller.notices.trySend(tr(R.string.chat_message_unloaded))
             controller.consumeTarget()
         }
@@ -451,22 +461,22 @@ private fun Timeline(
                         color = MaterialTheme.colorScheme.primary)
                 }
             }
-            fun partAt(index: Int) = if (index < stream.size) stream[index] else history[index - stream.size]
+            fun partAt(index: Int) = if (index < layoutRows.size) layoutRows[index] else history[index - layoutRows.size]
             items(
-                count = stream.size + history.size,
+                count = layoutRows.size + history.size,
                 key = { index ->
                     val row = partAt(index)
-                    if (index < stream.size && (persistId == null || row.card == null)) "live/" + row.key
+                    if (index < layoutRows.size && (persistId == null || row.card == null)) "live/" + row.key
                     else "history/" + row.key
                 },
                 contentType = { index -> partAt(index).let { if (it.card != null) "card" else it.role } }
             ) { index ->
-                val row = partAt(index)
-                val streaming = index < stream.size
+                val streaming = index < layoutRows.size
+                val row = if (streaming && index == 0) newest ?: partAt(index) else partAt(index)
                 val marks = row.marks
                 if (marks != null) {
                     val open = row.key in expanded
-                    ToolSummary(row.createdAt, row.workEnd, running && row.atTail && stream.isEmpty(), open, marks) {
+                    ToolSummary(row.createdAt, row.workEnd, running && row.atTail && layoutRows.isEmpty(), open, marks) {
                         val header = state.layoutInfo.visibleItemsInfo.firstOrNull { info -> info.key == "history/" + row.key }
                         follow = false
                         pinned = header?.let { info ->
@@ -475,7 +485,7 @@ private fun Timeline(
                         expanded = if (open) expanded - row.key else expanded + row.key
                     }
                 } else if (row.tool != null) {
-                    ToolEntry(row.tool, running && row.atTail && row.tool.result == null && stream.isEmpty()) {
+                    ToolEntry(row.tool, running && row.atTail && row.tool.result == null && layoutRows.isEmpty()) {
                         detailId = row.tool.rowId
                     }
                 } else MessagePart(row, if (streaming) liveCopy else null, showSelection, cardCache,
@@ -534,6 +544,18 @@ internal data class Part(
     val mediaLabels: Map<String, String> = emptyMap(), val card: CardSegment? = null,
     val cardMessage: String = "", val cardIndex: Int = -1
 )
+
+// The timeline is reversed. Prefer the earliest chunk containing the literal
+// query and fall back to the first chunk for fuzzy or structured matches.
+internal fun List<Part>.matchingPart(rowId: String, query: String): Int {
+    val first = indexOfFirst { it.key == rowId + "/0" }
+    if (first < 0 || query.isEmpty()) return first
+    for (i in first downTo 0) {
+        if (this[i].key.substringBeforeLast('/') != rowId) break
+        if (this[i].text.contains(query, ignoreCase = true)) return i
+    }
+    return first
+}
 
 private fun Message.isTool() = tool != null
 
@@ -596,7 +618,9 @@ private fun ToolSummary(start: Long, end: Long?, active: Boolean, open: Boolean,
 
 // The finished parts are immutable. On append, only split the open tail again.
 // A correction, a hidden card, or a truncated window can replace the prefix.
-private class StreamChunks {
+internal class StreamChunks {
+    var layoutRows: List<Part> = emptyList()
+        private set
     private var source = ""
     private var parts = emptyList<Part>()
 
@@ -610,7 +634,10 @@ private class StreamChunks {
             }
         }
         source = text
-        return parts.asReversed()
+        val rows = parts.asReversed()
+        if (tail == null || rows.size != layoutRows.size || rows.firstOrNull()?.key != layoutRows.firstOrNull()?.key)
+            layoutRows = rows
+        return rows
     }
 }
 

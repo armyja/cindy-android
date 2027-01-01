@@ -138,10 +138,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     val scopeId get() = if (allDevices) "all" else if (origins.isNotEmpty()) origins.first().pc?.id else computer?.id
     var verifyingLink by mutableStateOf(false)
         private set
-    private data class MessageTarget(val id: String, val search: Boolean)
+    private class MessageTarget(val id: String, val query: String? = null)
     private var messageTarget by mutableStateOf<MessageTarget?>(null)
     val targetMessage get() = messageTarget?.id
-    internal val searchAnchor get() = messageTarget?.search == true
+    internal val searchQuery get() = messageTarget?.query
     fun consumeTarget() { messageTarget = null }
     private var resolveJob: Job? = null
     private var enrichment: Job? = null
@@ -818,7 +818,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val reserved = buddyLists.entries.firstOrNull { it.key.id == pc.id }?.value.orEmpty()
             .mapNotNullTo(hashSetOf()) { it.sessionId }
         return rows.filterNot { it.task.id in reserved }
-            .map { BoardSearchHit(pc, it.task, it.snippet, it.clientId, expected) }
+            .map { BoardSearchHit(pc, it.task, it.snippet, it.clientId, expected, keyword) }
     }
 
     internal fun openSearchHit(hit: BoardSearchHit) {
@@ -828,7 +828,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val id = hit.task.id
         if (buddyLists.any { (pc, list) -> pc.id == target.id && list.any { it.sessionId == id } }) return
         if (page == Page.CHAT && selected?.id == id && computer?.id == target.id) {
-            messageTarget = hit.clientId?.let { MessageTarget(it, true) }
+            messageTarget = hit.clientId?.let { MessageTarget(it, hit.keyword) }
             return
         }
         val listed = (if (hit.task.archived) archivedBoards else boards).singleOrNull { it.computer.id == target.id }
@@ -839,7 +839,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             devicesJob?.cancel()
         }
         depart(target)
-        messageTarget = hit.clientId?.let { MessageTarget(it, true) }
+        messageTarget = hit.clientId?.let { MessageTarget(it, hit.keyword) }
         loading = true
         verifyingLink = listed == null
         enterTask(listed ?: hit.task, false, ChatVisit())
@@ -2155,7 +2155,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (pc.id == computer?.id && selected?.id == ref.sessionId) {
-            messageTarget = ref.messageId?.let { MessageTarget(it, false) }
+            messageTarget = ref.messageId?.let { MessageTarget(it) }
             return
         }
         if (origins.size >= 12) { notices.trySend(tr(R.string.lite_link_depth)); return }
@@ -2164,7 +2164,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         if (from.task == null) conversations.foreground(false)
         depart(pc)
         verifyingLink = true
-        messageTarget = ref.messageId?.let { MessageTarget(it, false) }
+        messageTarget = ref.messageId?.let { MessageTarget(it) }
         loading = true
         enterTask(Task(ref.sessionId, tr(R.string.lite_linked_task), null, "", "", 0L, false, ""), false, ChatVisit())
         if (!connected) startLink()

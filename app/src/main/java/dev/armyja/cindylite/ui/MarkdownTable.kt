@@ -172,13 +172,20 @@ private fun ColumnScope.TableGrid(
             (width + 26f).coerceIn(88f, 222f)
         }
     }
+    // The parser receives a fresh string on every delta. Keep equivalent lists stable
+    // so Compose can skip the cells of rows that were already displayed.
+    val labels = remember(headers) { headers }
+    val alignment = remember(alignments) { alignments }
     val content: @Composable ColumnScope.() -> Unit = {
-        TableLine(headers, widths, alignments, header = true, modifier = headerModifier)
+        TableLine(labels, widths, alignment, header = true, modifier = headerModifier)
         if (vertical == null) {
-            rows.forEach { TableLine(it, widths, alignments, header = false) }
+            rows.forEach { row -> TableLine(remember(row) { row }, widths, alignment, header = false) }
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = vertical) {
-                items(rows.size) { TableLine(rows[it], widths, alignments, header = false) }
+                items(rows.size) {
+                    val row = rows[it]
+                    TableLine(remember(row) { row }, widths, alignment, header = false)
+                }
             }
         }
     }

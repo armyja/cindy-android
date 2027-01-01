@@ -135,6 +135,15 @@ class TaskContentSearchTest : LocalizedTest() {
         assertTrue(matches.all { it.snippet.length == 300 && it.clientId == null })
     }
 
+    @Test fun showsTheKeywordWindowInsteadOfAnUnrelatedMessagePrefix() = runTest {
+        val result = search(page(hit().apply {
+            getJSONObject("contentHit").put("preview", "prefix ".repeat(120))
+                .put("snippet", "...discussed <mark>Earlier</mark> in this task...")
+        })).single()
+        assertEquals("...discussed Earlier in this task...", result.snippet)
+        assertEquals("", result.task.preview)
+    }
+
     @Test fun outOfPageHitsAreRecheckedWhenOpened() = runTest {
         val row = hit().getJSONObject("session")
         val rpc = TaskRpc { channel, args ->

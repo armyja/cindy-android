@@ -13,7 +13,7 @@ import kotlinx.coroutines.sync.withPermit
 
 internal data class BoardSearchHit(
     val computer: Computer, val task: Task, val snippet: String, val clientId: String?,
-    internal val scope: SearchScope? = null
+    internal val scope: SearchScope? = null, internal val keyword: String = ""
 ) {
     override fun toString() = "BoardSearchHit"
 }
