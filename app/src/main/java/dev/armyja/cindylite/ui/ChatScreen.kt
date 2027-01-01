@@ -484,7 +484,7 @@ internal fun Timeline(
     controller: dev.armyja.cindylite.LiteModel?, cursor: String?, historyBusy: Boolean, failed: Boolean,
     room: dev.armyja.cindylite.Conversations?, liveCard: StateFlow<String?>?, liveMessageId: String?,
     stateKey: String = "", workers: List<WorkerMember> = emptyList(), bottomInset: Dp = 0.dp,
-    replyWidth: Dp = 0.dp
+    replyWidth: Dp = 0.dp, workerTimeline: Boolean = false
 ) {
     val reading = LocalChatVisit.current?.reading
     var expanded by remember(stateKey) { mutableStateOf(reading?.expanded.orEmpty()) }
@@ -501,7 +501,7 @@ internal fun Timeline(
         TaskAutomationDetail(controller, link) { automation = null }
     }
     val locales = LocalConfiguration.current.locales
-    val slices = remember(locales) { MessageSlices<Part>() }
+    val slices = remember(locales, workerTimeline) { MessageSlices<Part>() }
     val anchorId = controller?.targetMessage
     val searchQuery = controller?.searchQuery
     val target = remember(messages, anchorId, searchQuery) {
@@ -512,7 +512,10 @@ internal fun Timeline(
     }
     val groupChat = room?.target?.group != null
     val history = remember(messages, expanded, slices, workers, columns, target?.id, groupChat, room) {
-        historyParts(messages, expanded, slices.update(messages) { row -> buildList { addParts(row) } },
+        historyParts(messages, expanded, slices.update(messages) { row ->
+            // Worker history replaces live text often. Keep its line boundaries on handoff.
+            buildList { addParts(row, compactAssistantChunks = workerTimeline) }
+        },
             workers, if (groupChat) 0 else columns, target?.id, chatColumns = if (room != null) columns else 0)
     }
     // Keep an active transfer alive when its row scrolls off screen.
@@ -593,7 +596,7 @@ internal fun Timeline(
         segments.isEmpty() && (scrolling || follow && atEnd) && selection == null && detailId == null,
         scrolling)
     val newest by rememberUpdatedState(stream.firstOrNull())
-    val waiting = controller == null && running && stream.isEmpty() && !loading
+    val waiting = !workerTimeline && controller == null && running && stream.isEmpty() && !loading
     val rpc = controller?.sessionRpc
     var context by remember(rpc, controller?.visit, stateKey) { mutableStateOf<Pair<String, String?>?>(null) }
     if (connected && !loading && !failed && anchorId == null && context == null && detailId == null &&
@@ -1063,7 +1066,7 @@ internal class StreamChunks {
             if (tail != null) addAll(parts.subList(0, parts.lastIndex))
             if (text.isNotEmpty()) {
                 splitMessage(Message("stream", "assistant", text, 0), text,
-                    maxChars = 768, resume = tail, streaming = true)
+                    maxChars = LIVE_CHUNK_SIZE, resume = tail, streaming = true)
             }
         }
         source = text
@@ -1074,21 +1077,24 @@ internal class StreamChunks {
     }
 }
 
-internal fun MutableList<Part>.addParts(message: Message) {
+private const val LIVE_CHUNK_SIZE = 768
+
+internal fun MutableList<Part>.addParts(message: Message, compactAssistantChunks: Boolean = false) {
     if (message.role !in visibleRoles) return
     val body = if (message.taskImages.isEmpty()) message.text else
         removeAssistantImageMarkup(message.text, message.taskImages).trim().let {
             if (it == tr(R.string.lite_image) || it == tr(R.string.lite_attachment)) "" else it
         }
     val segments = if (message.role == "assistant") cardSegments(body) else emptyList()
-    if (segments.isEmpty()) splitMessage(message, body, maxChars = 1536)
-    else richParts(message, segments, streaming = false)
+    val limit = if (compactAssistantChunks && message.role == "assistant") LIVE_CHUNK_SIZE else 1536
+    if (segments.isEmpty()) splitMessage(message, body, maxChars = limit)
+    else richParts(message, segments, streaming = false, limit = limit)
 }
 
 private fun List<CardSegment>.copyText() =
     joinToString("") { if (it.card) tr(R.string.lite_interactive) + "\n" else it.text }.trim()
 
-private fun MutableList<Part>.richParts(message: Message, segments: List<CardSegment>, streaming: Boolean) {
+private fun MutableList<Part>.richParts(message: Message, segments: List<CardSegment>, streaming: Boolean, limit: Int = LIVE_CHUNK_SIZE) {
     val parts = buildList<Part> {
         var ordinal = 0
         segments.forEach { segment ->
@@ -1096,7 +1102,7 @@ private fun MutableList<Part>.richParts(message: Message, segments: List<CardSeg
                 add(Part("", message.role, message.createdAt, "", "", false, false, false, 0,
                     author = message.author, card = segment, cardMessage = message.id, cardIndex = ordinal++))
             } else if (segment.text.isNotBlank()) {
-                splitMessage(message, segment.text.trimEnd(), maxChars = if (streaming) 768 else 1536)
+                splitMessage(message, segment.text.trimEnd(), maxChars = limit)
             }
         }
     }

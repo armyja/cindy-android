@@ -50,6 +50,7 @@ import dev.armyja.cindylite.tasks.WorkerMember
 import dev.armyja.cindylite.tasks.WorkerPreview
 import dev.armyja.cindylite.tasks.WorkerTarget
 import dev.armyja.cindylite.tasks.resolveOrcaSenders
+import dev.armyja.cindylite.tasks.visibleWorkerHistory
 import dev.armyja.cindylite.tr
 
 internal data class WorkerBarSummary(
@@ -285,9 +286,9 @@ internal fun WorkerPreviewScreen(
     val table = remember(workers, preview.worker.id) {
         workers.ifEmpty { listOf(preview.worker) }
     }
-    val messages = remember(preview.messages, table, preview.worker.id) {
+    val messages = remember(preview.messages, table, preview.worker.id, preview.liveId, preview.live.isNotEmpty()) {
         val ownName = workerDisplayName(preview.worker)
-        resolveOrcaSenders(preview.messages, table).map { row ->
+        resolveOrcaSenders(preview.visibleWorkerHistory(), table).map { row ->
             when (row.role) {
                 "assistant" -> if (row.author.isNullOrBlank()) row.copy(author = ownName) else row
                 "lead" -> if (row.author.isNullOrBlank()) row.copy(author = tr(R.string.orca_sender_lead)) else row
@@ -371,7 +372,8 @@ internal fun WorkerPreviewScreen(
                     liveCard = null,
                     liveMessageId = preview.liveId,
                     stateKey = preview.leadSessionId + "/" + preview.worker.id,
-                    workers = table
+                    workers = table,
+                    workerTimeline = true
                 )
                 if (issue != null) {
                     Row(

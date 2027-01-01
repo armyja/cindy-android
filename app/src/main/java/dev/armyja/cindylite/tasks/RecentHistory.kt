@@ -74,6 +74,21 @@ internal fun WorkerPreview.mergeWorkerPage(
     return RecentHistory.Window((existing.take(overlap) + fresh).distinctBy { it.id }, cursor, clearedAt)
 }
 
+internal fun WorkerPreview.persistedPrefix(id: String?): String? {
+    if (id.isNullOrBlank()) return null
+    return messages.lastOrNull { it.role == "assistant" && (it.id == id || it.clientId == id) }?.text
+}
+
+/** A partial snapshot and its later live delta are one bubble. Preserve the stored
+ * row for paging, but let the live copy own its slot until history catches up. */
+internal fun WorkerPreview.visibleWorkerHistory(): List<Message> {
+    val id = liveId?.takeIf { it.isNotBlank() && live.isNotEmpty() } ?: return messages
+    return messages.filterNot { row ->
+        row.role == "assistant" && (row.id == id || row.clientId == id) && row.tool == null &&
+            row.taskImages.isEmpty() && row.deliveredFiles.isEmpty() && row.imageIds.isEmpty()
+    }
+}
+
 /** A subscribed Worker may start streaming before its first history request finishes. */
 internal fun WorkerPreview.unconfirmedText(rows: List<Message>): String {
     if (live.isEmpty()) return ""

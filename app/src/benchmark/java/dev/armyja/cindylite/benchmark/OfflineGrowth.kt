@@ -17,6 +17,10 @@ import dev.armyja.cindylite.tasks.Message
 import dev.armyja.cindylite.tasks.ToolCall
 import dev.armyja.cindylite.ui.LocalContinuousMotion
 import dev.armyja.cindylite.ui.Timeline
+import dev.armyja.cindylite.ui.WorkerPreviewScreen
+import dev.armyja.cindylite.tasks.WorkerMember
+import dev.armyja.cindylite.tasks.WorkerPreview
+import dev.armyja.cindylite.tasks.WorkerTarget
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -24,6 +28,64 @@ private fun SemanticsNode.findNode(match: (SemanticsNode) -> Boolean): Semantics
     if (match(this)) return this
     for (child in children) child.findNode(match)?.let { return it }
     return null
+}
+
+/** Measure an existing bubble through delta, partial snapshot, commit, tool and report updates. */
+@Composable
+internal fun OfflineWorkerGrowth(done: () -> Unit) {
+    val root = LocalView.current as? RootForTest
+    val motion by rememberUpdatedState(LocalContinuousMotion.current)
+    val worker = remember { WorkerMember("member", "session", "developer", "QA", "running", "sample", null,
+        null, null, null, null, WorkerTarget.Local("session")) }
+    var preview by remember { mutableStateOf(WorkerPreview(1L, "lead", worker, worker.target, "离线测试",
+        messages = List(50) { Message("history$it", "user", "上文 $it", 1) },
+        running = true, loading = false)) }
+    WorkerPreviewScreen(preview, listOf(worker), {}, {}, {})
+    LaunchedEffect(root) {
+        fun y() = root?.semanticsOwner?.unmergedRootSemanticsNode?.findNode { node ->
+            node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "上文 49" } == true
+        }?.positionInRoot?.y?.roundToInt()
+        val prefix = "第一行"
+        val full = prefix + "\n第二行\n第三行"
+        val committed = Message("live", "assistant", full, 2)
+        val initial = preview.messages
+        val rows = initial + committed
+        val withTool = rows + Message("tool", "tool_use", "", 3, tool = ToolCall("tool", null, "shell", "{}"))
+        val withReport = withTool + Message("report", "worker", full + "\n第四行", 4, author = "测试成员")
+        delay(650)
+        var ok = true
+        val counts = mutableListOf<Int>()
+        suspend fun step(next: WorkerPreview, stable: Boolean = false, shrink: Boolean = false) {
+            val values = mutableListOf<Int>()
+            fun sample() {
+                val value = y()
+                if (value == null) ok = false
+                else if (value != values.lastOrNull()) values.add(value)
+            }
+            sample()
+            val start = withFrameNanos { it }
+            preview = next
+            do {
+                val elapsed = withFrameNanos { it } - start
+                sample()
+            } while (elapsed < 440_000_000L)
+            counts.add(values.size)
+            ok = ok && if (stable) values.size == 1 else {
+                values.zipWithNext().all { (old, new) -> if (shrink) old < new else old > new } &&
+                    if (motion) values.size > 2 else values.size == 2
+            }
+        }
+        step(preview.copy(live = prefix, liveId = "live"))
+        step(preview.copy(live = full))
+        step(preview.copy(messages = initial + committed.copy(text = prefix)), stable = true)
+        step(preview.copy(messages = rows, live = "", liveId = null), stable = true)
+        step(preview.copy(messages = withTool))
+        step(preview.copy(messages = withReport))
+        step(preview.copy(running = false), stable = true)
+        step(preview.copy(messages = withTool + withReport.last().copy(text = prefix)), shrink = true)
+        Log.i("CindyLiteQA", "workerGrowth=$ok motion=$motion positions=$counts")
+        done()
+    }
 }
 
 /** Measure actual positions in the offline Compose tree without changing device input settings. */

@@ -27,7 +27,18 @@ internal fun arrivalHeights(
     // A live chunk that just moved up may also have changed its split boundary.
     // Its text has already been revealed. Never roll it back to zero.
     if (next[anchor].startsWith("live/stream/") && next[0].startsWith("live/stream/")) return emptyMap()
-    if (removed.size > 1 && anchor > 1) return emptyMap()
+    if (removed.size > 1 && anchor > 1) {
+        // Replacing a multi-chunk reply should retain each measured chunk separately.
+        // Anchor from the oldest chunk, so extra rows (e.g. a tool) grow below it.
+        if (!removed.all { it.first.startsWith("live/stream/") }) return emptyMap()
+        return buildMap {
+            for (i in 0 until anchor) put(next[i], 0)
+            removed.asReversed().forEachIndexed { index, (_, height) ->
+                val key = next[(anchor - 1 - index).coerceAtLeast(0)]
+                put(key, getValue(key) + height)
+            }
+        }
+    }
     return buildMap {
         for (i in 0 until anchor) put(next[i], 0)
         if (removed.isNotEmpty()) put(next[anchor - 1], removed.sumOf { it.second })
@@ -56,7 +67,7 @@ internal fun rememberArrivals(
 /** One measured height drives both clipping and reverse-list placement. The spring
  * only requests frames while pixels are missing. There is no concurrent scroll job. */
 private class RowGrowth(private val scope: CoroutineScope, start: Int?) {
-    private val spring = StreamGrowth().also { if (start != null) it.measure(start, false, 0) }
+    private val spring = StreamGrowth(easeCorrections = true).also { if (start != null) it.measure(start, false, 0) }
     private var frame: Job? = null
     private var pixels by mutableIntStateOf(start ?: 0)
     private var width = -1
@@ -79,7 +90,7 @@ private class RowGrowth(private val scope: CoroutineScope, start: Int?) {
                 }
             }
         }
-        return pixels.coerceAtMost(target)
+        return pixels
     }
 }
 

@@ -3584,7 +3584,11 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             if (change.sessionId != workerTargetSession(current)) continue
             change.running?.let { running -> current = current.copy(running = running) }
             change.text?.let { text ->
-                if (!change.append || change.messageId != null && current.liveId != change.messageId) buffer.clear()
+                if (!change.append || change.messageId != null && current.liveId != change.messageId) {
+                    buffer.clear()
+                    // A refresh can commit the prefix while the same Worker is still streaming.
+                    if (change.append) current.persistedPrefix(change.messageId)?.let { buffer.append(it) }
+                }
                 current = current.copy(liveId = change.messageId ?: current.liveId)
                 buffer.append(text)
                 touchedLive = true

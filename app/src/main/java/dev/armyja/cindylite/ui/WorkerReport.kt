@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,8 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -217,7 +214,7 @@ internal fun WorkerReportPart(
                         })
                     }
         ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(if (automation == null) Icons.Rounded.Groups else Icons.Rounded.Schedule,
                         null, Modifier.size(15.dp), tint = bar)
                     Spacer(Modifier.width(5.dp))
@@ -240,6 +237,16 @@ internal fun WorkerReportPart(
                             fontFamily = FontFamily.Monospace,
                             color = colors.onSurfaceVariant
                         )
+                    }
+                    // The first text measurement decides overflow. A fixed-height header
+                    // keeps that decision from inserting a second row on the next frame.
+                    if (showToggle) {
+                        Text(toggleLabel, Modifier
+                            .clickable(role = Role.Button, onClickLabel = toggleLabel) {
+                                onExpandedChange(reportId, !expanded)
+                            }
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                            maxLines = 1, fontSize = 12.sp, lineHeight = 16.sp, color = colors.primary)
                     }
                     if (automation?.id != null && openAutomation != null) {
                         Row(Modifier.padding(start = 4.dp)
@@ -290,33 +297,6 @@ internal fun WorkerReportPart(
                                 }
                             )
                         }
-                    }
-                }
-                if (showToggle) {
-                    val label = toggleLabel
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable(role = Role.Button, onClickLabel = label) {
-                                onExpandedChange(reportId, !expanded)
-                            }
-                            .semantics { onClick(label) { onExpandedChange(reportId, !expanded); true } }
-                            .heightIn(min = 36.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            label,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.primary
-                        )
-                        Icon(
-                            if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            null,
-                            Modifier.size(17.dp),
-                            tint = colors.primary
-                        )
                     }
                 }
         }

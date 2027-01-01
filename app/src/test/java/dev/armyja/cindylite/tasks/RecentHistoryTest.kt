@@ -15,6 +15,19 @@ class RecentHistoryTest : LocalizedTest() {
     private val row = Message("message", "assistant", "sample text", 100)
     private val open = WorkerPreview(12L, "lead", local, local.target, "Task", messages = listOf(row))
 
+    @Test fun partialHistoryAndLiveDeltasShowOneBubbleWithoutLosingTheCommittedPrefix() {
+        val preview = open.copy(liveId = row.id, live = row.text + " more")
+        assertEquals(emptyList<Message>(), preview.visibleWorkerHistory())
+        assertEquals(row.text, preview.persistedPrefix(row.id))
+        assertNull(preview.persistedPrefix("unrelated"))
+        assertEquals(listOf(row), preview.copy(live = "").visibleWorkerHistory())
+        assertEquals(listOf(row), preview.copy(liveId = null).visibleWorkerHistory())
+        assertEquals(emptyList<Message>(), preview.copy(liveId = "cc",
+            messages = listOf(row.copy(clientId = "cc"))).visibleWorkerHistory())
+        val other = row.copy(role = "lead")
+        assertEquals(listOf(other), preview.copy(messages = listOf(other)).visibleWorkerHistory())
+    }
+
     @Test fun previewSurvivesReturnButCannotCrossWorkersHostsOrLeadTasks() {
         val memory = RecentHistory()
         memory.put(lead, listOf(row.copy(id = "parent")), null)

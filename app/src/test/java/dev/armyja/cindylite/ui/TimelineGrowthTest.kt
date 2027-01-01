@@ -36,6 +36,41 @@ class TimelineGrowthTest {
         assertTrue(arrivalHeights(old, listOf("live/stream/1", "live/stream/0", anchor)).isEmpty())
     }
 
+    @Test fun multipleWorkerChunksStayInPlaceWhenCommittedAlongsideATool() {
+        val old = listOf("live/stream/1" to 70, "live/stream/0" to 90, anchor to 42)
+        val next = listOf("tool", "history/id/1", "history/id/0", anchor)
+        assertEquals(mapOf("tool" to 0, "history/id/1" to 70, "history/id/0" to 90), arrivalHeights(old, next))
+        val text = "第一句。\n".repeat(410)
+        val live = StreamChunks().update(text).asReversed()
+        val history = buildList { addParts(dev.armyja.cindylite.tasks.Message("id", "assistant", text, 1),
+            compactAssistantChunks = true) }
+        assertEquals(live.map { it.offset }, history.map { it.offset })
+        assertEquals(live.map { it.text }, history.map { it.text })
+    }
+
+    @Test fun aShrinkingWorkerRowRetargetsWithoutASnapOrOscillation() {
+        val spring = StreamGrowth(easeCorrections = true)
+        spring.measure(320, true, 0)
+        spring.measure(80, true, 10)
+        assertEquals(320, spring.pixels)
+        spring.advance(26)
+        assertTrue(spring.pixels in 81..319)
+        for (goal in listOf(400, 200, 203, 20)) {
+            val start = spring.pixels
+            spring.measure(goal, true, 26)
+            assertEquals(start, spring.pixels)
+        }
+        for (time in 27L..240L step 5) {
+            val previous = spring.pixels
+            spring.advance(time)
+            assertTrue(spring.pixels in 20..previous)
+        }
+        assertFalse(spring.pending)
+        assertEquals(20, spring.pixels)
+        spring.measure(100, false, 250)
+        assertEquals(100, spring.pixels)
+    }
+
     @Test fun firstMeasurementIsImmediateButNewRowsCanStartAtZeroAndRetarget() {
         val cold = StreamGrowth()
         cold.measure(1024, true, 0)
