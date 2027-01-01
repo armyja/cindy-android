@@ -1,0 +1,10 @@
+<resources>
+    <string name="task_video">Video</string>
+    <string name="video_play">Play video</string>
+    <string name="video_pause">Pause video</string>
+    <string name="video_receiving">Loading video %1$d%%</string>
+    <string name="video_unsupported">This device cannot preview this video</string>
+    <string name="video_limit">Video exceeds the %1$d MB preview limit</string>
+    <string name="video_failed">Could not load video</string>
+    <string name="task_file_unavailable">Preview unavailable for this attachment</string>
+</resources>

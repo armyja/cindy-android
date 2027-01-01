@@ -15,6 +15,40 @@ import java.util.Base64
 import java.util.UUID
 
 class DeliveredFileReadTest {
+    @Test fun taskVideoChecksSessionMetadataDigestAndCancellationBeforePublishing() = runTest {
+        val bytes = ByteArray(280000).apply { "ftyp".toByteArray().copyInto(this, 4) }
+        val url = "xdt-image://s/clip.mp4"
+        val clip = MessageAttachment("clip.mp4", "video/mp4", bytes.size.toLong(), url)
+        fun peer() = Desktop(bytes, url).apply { metadata.put("mimeType", "application/octet-stream") }
+        val desktop = peer()
+        val sink = Sink()
+        desktop.readTaskVideo("s", clip, sink, { true }) { _, _ -> }
+        assertArrayEquals(bytes, sink.toByteArray())
+        assertEquals(listOf(0L, 262144L, bytes.size.toLong()), desktop.offsets)
+        assertEquals("close", desktop.actions.last())
+        for (bad in listOf(clip.copy(ref = "xdt-image://other/clip.mp4"), clip.copy(ref = "/tmp/f.mp4"),
+                clip.copy(size = MAX_VIDEO_BYTES + 1), clip.copy(mime = "application/pdf"))) {
+            val host = peer()
+            assertTrue(runCatching { host.readTaskVideo("s", bad, Sink(), { true }) { _, _ -> } }.isFailure)
+            assertTrue(host.actions.isEmpty())
+        }
+        for (scenario in listOf("digest", "mime", "signature", "size", "revoked", "cancel")) {
+            val host = peer()
+            val file = if (scenario == "digest") clip.copy(digest = "0".repeat(64)) else clip
+            when (scenario) {
+                "mime" -> host.metadata.put("mimeType", "image/png")
+                "signature" -> host.changeBlock = { "AAAAAAAABBBB" + it.drop(12) }
+                "size" -> host.metadata.put("size", MAX_VIDEO_BYTES + 1)
+                "cancel" -> host.before = { if (it == "stream-read") throw kotlinx.coroutines.CancellationException() }
+            }
+            val failed = runCatching {
+                host.readTaskVideo("s", file, Sink(), { scenario != "revoked" || host.offsets.isEmpty() }) { _, _ -> }
+            }.exceptionOrNull()
+            assertTrue(scenario, if (scenario == "cancel") failed is kotlinx.coroutines.CancellationException
+                else failed is IOException)
+            assertEquals("close", host.actions.last())
+        }
+    }
     private class Desktop(
         val bytes: ByteArray = byteArrayOf(1),
         url: String = "xdt-file://open?path=%2Fexports%2Fdemo.zip"

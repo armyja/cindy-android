@@ -100,6 +100,7 @@ class ChatBenchmarkActivity : ComponentActivity() {
                             OfflineHistory(intent.getBooleanExtra("restart", false)) { finish() }
                         else if (intent.getBooleanExtra("opening", false)) OfflineOpening { finish() }
                         else if (intent.getBooleanExtra("coldPage", false)) OfflineColdPage { finish() }
+                        else if (intent.getBooleanExtra("taskVideo", false)) OfflineVideo()
                         else if (intent.getBooleanExtra("historyView", false))
                             OfflineHistoryView(intent.getBooleanExtra("legacy", false)) { finish() }
                         else if (intent.getBooleanExtra("workerGrowth", false)) OfflineWorkerGrowth { finish() }

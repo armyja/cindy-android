@@ -92,7 +92,7 @@ internal suspend fun TaskRpc.enqueueAttachments(
                     .put("originalName", descriptor.getString("name"))
                     .put("mimeType", descriptor.getString("mimeType")))
             } else {
-                documents.put(ref.put("name", descriptor.getString("name"))
+                documents.put(ref.put("name", descriptor.getString("name")).put("mimeType", descriptor.getString("mimeType"))
                     .put("path", descriptor.getString("path")))
             }
         }

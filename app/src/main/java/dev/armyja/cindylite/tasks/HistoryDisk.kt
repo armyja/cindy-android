@@ -21,7 +21,8 @@ internal object HistoryText {
     private fun allowed(row: Message): Boolean {
         if (row.role !in textRoles || row.id.isBlank() || row.id.length > 256 || row.id.startsWith("pending/") ||
             row.text.length !in 1..MAX_BODY || row.text.isBlank() || row.tool != null || row.automation != null ||
-            row.imageIds.isNotEmpty() || row.taskImages.isNotEmpty() || row.deliveredFiles.isNotEmpty()) return false
+            row.imageIds.isNotEmpty() || row.taskImages.isNotEmpty() || row.deliveredFiles.isNotEmpty() ||
+            row.attachments.isNotEmpty()) return false
         return !row.text.contains("cindy-ui", ignoreCase = true) &&
             !row.text.contains("xdt-file:", ignoreCase = true) &&
             !row.text.contains(";base64,", ignoreCase = true)

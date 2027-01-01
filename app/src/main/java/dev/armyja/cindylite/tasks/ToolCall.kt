@@ -90,6 +90,8 @@ internal fun visibleMessages(rows: List<JSONObject>, decode: (JSONObject) -> Mes
         val files = if (result == null || result.failed == true || call.useId in ambiguous) emptyList()
             else deliveredFiles(row, output)
         message.copy(tool = call.copy(result = result), taskImages = images, deliveredFiles = files,
+            attachments = if (result != null && result.failed != true && call.useId !in ambiguous)
+                generatedVideos(output.opt("content")) else emptyList(),
             pictureSizes = pictureSizes(output?.opt("content"), images, tool = true))
     }.distinctBy { it.id }
 }

@@ -807,7 +807,9 @@ internal fun Timeline(
                     val marks = row.marks
                     if (row.delivery != null) {
                         DeliveredFileCard(row.key, row.pictureOwner, row.delivery, transfers,
-                            connected && controller?.verifyingLink != true)
+                            connected && controller?.verifyingLink != true, controller)
+                    } else if (row.role == "videos") {
+                        MessageFiles(row.pictureOwner, row.attachments, controller, false)
                     } else if (row.taskPictures.isNotEmpty()) {
                         if (controller != null) key(controller.visit, controller.sessionRpc) {
                             CloudMedia(row.taskPictures, emptyMap(), connected && !controller.verifyingLink, false,
@@ -901,7 +903,8 @@ internal data class Part(
     val pictureSizes: Map<String, dev.armyja.cindylite.tasks.PictureSize> = emptyMap(),
     val ownTaskInput: Boolean = false,
     val sessionOrigin: dev.armyja.cindylite.tasks.SessionOrigin? = null,
-    val work: HistoryWork? = null, val loadWork: WorkPages? = null
+    val work: HistoryWork? = null, val loadWork: WorkPages? = null,
+    val attachments: List<dev.armyja.cindylite.tasks.MessageAttachment> = emptyList()
 )
 
 // The timeline is reversed. Prefer the earliest chunk containing the literal
@@ -935,6 +938,10 @@ internal fun historyParts(
         images[row.id]?.let { urls ->
             add(Part("media/" + row.id + "/images", "pictures", row.createdAt, "", "", true, true,
                 false, 0, pictureOwner = row.id, taskPictures = urls, pictureSizes = row.pictureSizes))
+        }
+        if (row.tool != null && row.attachments.isNotEmpty()) {
+            add(Part("media/" + row.id + "/videos", "videos", row.createdAt, "", "", true, true,
+                false, 0, pictureOwner = row.id, attachments = row.attachments))
         }
         row.deliveredFiles.forEachIndexed { index, file ->
             add(Part("delivery/${row.id}/$index/file", "file", row.createdAt, "", "", true, true,
@@ -1152,9 +1159,10 @@ internal fun MutableList<Part>.splitMessage(
 ) {
     var start = resume?.offset ?: 0
     if (start == 0 && text.isBlank()) {
-        if (message.imageIds.isNotEmpty() || message.sessionOrigin != null) {
+        if (message.imageIds.isNotEmpty() || message.sessionOrigin != null || message.attachments.isNotEmpty()) {
             add(Part(message.id + "/0", message.role, message.createdAt, "", "", true, true, false, 0,
                 author = message.author, cloudImages = message.imageIds, mediaLabels = message.mediaLabels,
+                client = message.clientId, attachments = message.attachments,
                 pictureSizes = message.pictureSizes, ownTaskInput = message.canFork,
                 sessionOrigin = message.sessionOrigin))
         }
@@ -1187,6 +1195,7 @@ internal fun MutableList<Part>.splitMessage(
             fragment, if (!streaming) text else "",
             start == 0, next == text.length, insideCode, start, message.author, message.tool,
             client = message.clientId, cloudImages = message.imageIds, mediaLabels = message.mediaLabels,
+            attachments = if (start == 0) message.attachments else emptyList(),
             pictureSizes = message.pictureSizes, ownTaskInput = message.canFork,
             sessionOrigin = message.sessionOrigin))
         if (next < text.length && fragment.contains(fence)) {
@@ -1329,7 +1338,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                 }
                 groupLine?.quote?.let { GroupQuote(it.author, it.excerpt) }
             }
-            if (part.first && (part.cloudImages.isNotEmpty() || user && part.client.isNotBlank())) {
+            if (part.first && (part.cloudImages.isNotEmpty() || part.attachments.isNotEmpty() || user && part.client.isNotBlank())) {
                 val local = if (user) controller?.sentPictures(part.client).orEmpty() else emptyList()
                 if (local.isNotEmpty()) {
                     Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 3.dp),
@@ -1337,9 +1346,13 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                         for (file in local) if (file.isImagePreview()) AttachmentPreview(file)
                     }
                 }
+                if (part.attachments.isNotEmpty()) {
+                    MessageFiles(part.key.substringBeforeLast('/'), part.attachments, controller,
+                        local.any { it.isImagePreview() })
+                }
                 if (room != null && part.cloudImages.isNotEmpty()) MessageMedia(part, room, user)
             }
-            if (part.text.isBlank() && part.cloudImages.isNotEmpty()) return@Column
+            if (part.text.isBlank() && (part.cloudImages.isNotEmpty() || part.attachments.isNotEmpty())) return@Column
             if (part.card != null) {
                 InlineAnswer(part.card, liveCopy != null, controller?.takeUnless { it.readingBuddy || room != null },
                     part.cardMessage, part.cardIndex, cardCache, liveCard)

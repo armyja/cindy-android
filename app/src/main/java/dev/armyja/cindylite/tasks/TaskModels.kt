@@ -82,7 +82,8 @@ data class Message(
     val pictureSizes: Map<String, PictureSize> = emptyMap(),
     val automation: AutomationOrigin? = null,
     val sessionOrigin: SessionOrigin? = null,
-    val work: HistoryWork? = null
+    val work: HistoryWork? = null,
+    val attachments: List<MessageAttachment> = emptyList()
 )
 
 // JSONObject.optString may return the literal string "null" for a JSON null on Android.
@@ -161,7 +162,9 @@ internal fun JSONArray.objects(): Sequence<JSONObject> =
 internal fun JSONObject.message(): Message? {
     val id = string("id") ?: return null
     val role = string("role") ?: return null
-    val content = opt("content")
+    val raw = opt("content")
+    val stored = if (role == "user") attachmentObject(opt("persistedContent")) else null
+    val content = if (role == "user") attachmentObject(raw) ?: raw.takeUnless { isNull("content") } ?: stored else raw
     val fields = content as? JSONObject
     val meta = optJSONObject("agentMeta")
     if (meta?.string("parentUuid") != null) return null
@@ -170,8 +173,14 @@ internal fun JSONObject.message(): Message? {
     val orca = if (role == "user") orcaMessage(meta, extractText(content)) else null
     val automation = if (role == "user" && orca == null) meta?.optJSONObject("origin")?.automationOrigin() else null
     val sessionOrigin = if (role == "user" && orca == null && automation == null) meta?.sessionOrigin() else null
+    val attachments = if (role == "user" && orca == null && automation == null && sessionOrigin == null &&
+        (isNull("agentMeta") || meta?.isOwnerInput() == true)) {
+        val session = string("sessionId").orEmpty()
+        fields?.userFiles(session).orEmpty().ifEmpty { stored?.userFiles(session).orEmpty() }
+    } else emptyList()
     val body = (if (orca != null) orca.body else when (role) {
-        "user", "assistant" -> extractText(content)
+        "user", "assistant" -> if (attachments.isNotEmpty() && fields != null && fields.string("text") == null &&
+            fields.isNull("message") && fields.isNull("content")) "" else extractText(content)
         "tool_use" -> tool?.let { tr(R.string.lite_tool_prefix, it.name.take(80)) }
         "error" -> extractText(content) ?: tr(R.string.lite_execution_failed)
         "plan_review" -> tr(R.string.plan_review_title)
@@ -180,7 +189,7 @@ internal fun JSONObject.message(): Message? {
                 ?.objects()?.mapNotNull { it.string("question") }?.joinToString("\n")
         }
         else -> null
-    })?.takeIf { it.isNotBlank() } ?: if (images.isNotEmpty()) "" else return null
+    })?.takeIf { it.isNotBlank() } ?: if (images.isNotEmpty() || attachments.isNotEmpty()) "" else return null
     val displayRole = when {
         orca != null -> orca.role
         sessionOrigin != null -> "session"
@@ -199,7 +208,8 @@ internal fun JSONObject.message(): Message? {
         fields?.optJSONArray("agentReferences") ?: optJSONArray("agentReferences")) else null
     return Message(id, displayRole, buddies?.first ?: body, millis("createdAt") ?: 0, client, author = orca?.author, tool = tool,
         taskImages = images, pictureSizes = pictureSizes(content, images),
-        canFork = own, canEdit = own && buddies == null && (fields == null || fields.isPlainInput()),
+        attachments = attachments, canFork = own,
+        canEdit = own && attachments.isEmpty() && buddies == null && (fields == null || fields.isPlainInput()),
         orcaSenderSessionId = orca?.senderSessionId, automation = automation, sessionOrigin = sessionOrigin)
 }
 

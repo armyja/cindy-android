@@ -1,0 +1,10 @@
+<resources>
+    <string name="task_video">视频</string>
+    <string name="video_play">播放视频</string>
+    <string name="video_pause">暂停视频</string>
+    <string name="video_receiving">正在读取视频 %1$d%%</string>
+    <string name="video_unsupported">这台设备无法预览此视频</string>
+    <string name="video_limit">视频超过 %1$d MB 的预览上限</string>
+    <string name="video_failed">视频读取失败</string>
+    <string name="task_file_unavailable">此附件暂不支持预览</string>
+</resources>

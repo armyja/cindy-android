@@ -1,6 +1,7 @@
 package dev.armyja.cindylite.ui
 
 import android.app.Activity
+import dev.armyja.cindylite.tasks.pendingFile
 import android.content.Intent
 import android.speech.RecognizerIntent
 import android.widget.Toast
@@ -98,12 +99,7 @@ internal fun ModelComposer(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (file in files) if (file.isImagePreview()) {
                     AttachmentPreview(file, if (sending) null else ({ remove(file) }))
-                } else InputChip(selected = true, onClick = { remove(file) },
-                    enabled = !sending, label = { Text(file.name, Modifier.widthIn(max = 135.dp), maxLines = 1,
-                        overflow = TextOverflow.Ellipsis) },
-                    leadingIcon = { Icon(if (file.mime.startsWith("image/")) Icons.Rounded.Image else Icons.Rounded.AttachFile,
-                        null, Modifier.size(16.dp)) },
-                    trailingIcon = { Icon(Icons.Rounded.Close, tr(R.string.chat_remove_attachment), Modifier.size(16.dp)) })
+                } else FilePill(file.pendingFile(), !sending, true) { remove(file) }
             }
             ResizableComposerInput(
                 spec = resizeSpec,

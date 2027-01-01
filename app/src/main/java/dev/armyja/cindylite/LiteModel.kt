@@ -327,6 +327,27 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             sentImages[scope, "task-preview/$url"].firstOrNull()?.pictureSize
     }
 
+    internal suspend fun downloadVideo(
+        row: String, file: MessageAttachment?, delivery: DeliveredFile?,
+        output: java.io.OutputStream, progress: (Long, Long) -> Unit
+    ) {
+        val task = selected ?: throw IOException()
+        val rpc = sessionRpc ?: throw IOException()
+        val scope = keyFor(task.id)
+        val opened = visit
+        if ((file == null) == (delivery == null) || scope.owner.isEmpty() || scope.source.isEmpty()) throw IOException()
+        fun authorized() = foreground && page == Page.CHAT && connected && !verifyingLink &&
+            !signingOut && auth.accountId != null && sessionRpc === rpc && visit === opened &&
+            selected?.id == task.id && scope == keyFor(task.id) && workerPreview == null &&
+            messages.any { it.id == row && !it.id.startsWith("pending/") && when {
+                delivery != null -> it.tool != null && delivery in it.deliveredFiles
+                else -> (it.role == "user" || it.tool != null) && file in it.attachments
+            } }
+        if (!authorized()) throw IOException()
+        if (file != null) rpc.readTaskVideo(task.id, file, output, ::authorized, progress)
+        else rpc.readDeliveryVideo(task.id, requireNotNull(delivery), output, ::authorized, progress)
+    }
+
     internal suspend fun taskPicture(rowId: String, url: String, thumbnail: Boolean): TaskAttachment? {
         val task = selected ?: return null
         val rpc = sessionRpc ?: return null
@@ -335,8 +356,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         fun visible(id: String, ref: String) = foreground && page == Page.CHAT && connected && !verifyingLink &&
             opened === visit && sessionRpc === rpc && id == selected?.id && id == task.id &&
             scope.owner.isNotEmpty() && scope.source.isNotEmpty() && scope == keyFor(id) &&
-            messages.any { it.id == rowId && (it.role == "assistant" || it.tool != null || it.work != null) &&
-                ref in it.taskImages }
+            messages.any { it.id == rowId && (
+                (it.role == "assistant" || it.tool != null || it.work != null) && ref in it.taskImages ||
+                    it.role == "user" && it.attachments.any { file -> file.image && file.ref == ref }) }
         if (!visible(task.id, url)) return null
         val fullKey = "task-media/$url"
         val thumbKey = "task-preview/$url"
@@ -3246,7 +3268,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     ) {
         val client = UUID.randomUUID().toString()
         val display = (files.map { tr(R.string.lite_attachment_named, it.name) } + text).joinToString("\n").trim()
-        val optimistic = Message("pending/$client", "user", display, System.currentTimeMillis(), client)
+        val optimistic = Message("pending/$client", "user", text, System.currentTimeMillis(), client,
+            attachments = files.map { it.pendingFile() })
         if (files.isNotEmpty()) sentImages.put(keyFor(item.id), "sent/$client", files)
         if (item.running || !queueState?.snapshot?.entries.isNullOrEmpty()) {
             sendingInput = QueuedInput(item.id, client, display, QueueStatus.SENDING, files.isNotEmpty(), false, false)

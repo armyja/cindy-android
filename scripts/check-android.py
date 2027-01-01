@@ -59,6 +59,7 @@ required = {
     "dev.armyja.cindylite.tasks.CommandSummaryTest",
     "dev.armyja.cindylite.tasks.ToolLabelsTest",
     "dev.armyja.cindylite.tasks.DeliveredFileReadTest",
+    "dev.armyja.cindylite.tasks.MessageAttachmentsTest",
     "dev.armyja.cindylite.tasks.DeliveredFilesTest",
     "dev.armyja.cindylite.tasks.OrcaMessageSourceTest",
     "dev.armyja.cindylite.tasks.OrcaQueueTest",

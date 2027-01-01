@@ -162,21 +162,31 @@ internal fun rememberFileTransfers(
 
 @Composable
 internal fun DeliveredFileCard(
-    key: String, owner: String, file: DeliveredFile, transfers: FileTransfers?, connected: Boolean
+    key: String, owner: String, file: DeliveredFile, transfers: FileTransfers?, connected: Boolean,
+    controller: LiteModel? = null
 ) {
     val context = LocalContext.current
     val active = transfers?.active == key
+    val video = controller != null && dev.armyja.cindylite.tasks.isVideoFile(file.name)
+    var playing by androidx.compose.runtime.saveable.rememberSaveable(key, file) { mutableStateOf(false) }
+    if (video && playing) {
+        TaskVideoDialog(file.name, { playing = false }) { sink, progress ->
+            controller.downloadVideo(owner, null, file, sink, progress)
+        }
+    }
     val enabled = transfers != null && (active || connected && transfers.active == null)
     val size = remember(file.size, context) { Formatter.formatShortFileSize(context, file.size) }
     val action = tr(if (active) R.string.delivery_cancel else R.string.delivery_save)
     val colors = MaterialTheme.colorScheme
     Surface(Modifier.padding(vertical = 3.dp).widthIn(max = 424.dp).fillMaxWidth(),
         shape = RoundedCornerShape(16.dp), color = colors.surfaceContainer) {
-        Row(Modifier.clickable(enabled = enabled, role = Role.Button, onClickLabel = action) {
-            if (active) transfers?.job?.cancel() else transfers?.start?.invoke(key, owner, file, false)
+        Row(Modifier.clickable(enabled = enabled, role = Role.Button,
+            onClickLabel = if (video && !active) tr(R.string.video_play) else action) {
+            if (active) transfers?.job?.cancel() else if (video) playing = true
+            else transfers?.start?.invoke(key, owner, file, false)
         }.padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Icon(when (file.name.substringAfterLast('.').lowercase()) {
+            Icon(if (video) Icons.Rounded.PlayCircle else when (file.name.substringAfterLast('.').lowercase()) {
                 "apk" -> Icons.Rounded.Android
                 "pdf" -> Icons.Rounded.PictureAsPdf
                 "zip", "tar", "gz", "7z" -> Icons.Rounded.FolderZip
