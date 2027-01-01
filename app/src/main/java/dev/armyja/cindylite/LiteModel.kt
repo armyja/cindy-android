@@ -1359,6 +1359,39 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         return result
     }
 
+    /** A plugin can outlive the first RPC. Pin authority to the original phone and account. */
+    internal fun pluginPageBinding(pc: Computer): () -> Boolean {
+        val owner = auth.accountId
+        val phone = auth.deviceId
+        val protocol = encrypted
+        return {
+            owner != null && !signingOut && auth.accountId == owner && auth.deviceId == phone &&
+                encrypted == protocol && page == Page.TASKS && tab == Tab.PROFILE &&
+                computers.singleOrNull { it.id == pc.id }?.let { it.enabled && it.online } == true
+        }
+    }
+
+    /** Called only after a native confirmation. Resolve on this plugin's computer before
+     * leaving the profile, excluding buddy conversations and auxiliary sessions. */
+    internal suspend fun openPluginTask(pc: Computer, id: String, current: () -> Boolean) {
+        fun available() = current() && foreground && !sending && selected == null &&
+            !verifyingLink && buddyLists.none { (host, list) -> host.id == pc.id && list.any { it.sessionId == id } }
+        if (!available()) throw IOException()
+        val task = readProfileDevice(pc) { rpc ->
+            if (!available()) throw IOException()
+            TaskApi(rpc).visibleTask(id)
+        } ?: throw IOException()
+        currentCoroutineContext().ensureActive()
+        if (!available() || task.id != id) throw IOException()
+        if (allDevices) collectionInterrupted = collectionJob?.isActive == true
+        devicesJob?.cancel()
+        depart(pc)
+        tab = Tab.TASKS
+        loading = true
+        enterTask(task, false, ChatVisit())
+        if (!connected) startLink()
+    }
+
     internal suspend fun <T> readProfileDevice(pc: Computer, read: suspend (TaskRpc) -> T): T {
         val owner = auth.accountId ?: throw LoginRequired()
         val protocol = encrypted
