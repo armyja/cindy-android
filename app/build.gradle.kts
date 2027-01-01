@@ -13,8 +13,8 @@ android {
         applicationId = "dev.armyja.cindylite"
         minSdk = 28
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.4.5"
+        versionCode = 12
+        versionName = "0.4.6"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -33,6 +33,13 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (releaseKey != null) signingConfig = signingConfigs.getByName("localRelease")
+        }
+        // A tester can exercise release optimizations without sharing the production key.
+        create("preview") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+            applicationIdSuffix = ".preview"
+            signingConfig = signingConfigs.getByName("debug")
         }
         create("benchmark") {
             initWith(getByName("release"))
@@ -71,7 +78,10 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 }
 
+// Keep local release credentials out of Cargo build scripts and JVM test workers.
+val signingEnvironmentKeys = setOf("LITE_KEYSTORE", "LITE_STORE_PASSWORD")
 val agentNetNative by tasks.registering(Exec::class) {
+    setEnvironment(environment - signingEnvironmentKeys)
     val scripts = rootProject.file("scripts")
     inputs.files(scripts.resolve("build-agentnet.sh"), scripts.resolve("agentnet-sources.sha256"),
         file("src/main/cpp/agentnet_jni.c"))
@@ -92,6 +102,7 @@ tasks.named("preBuild") { dependsOn(licenseAssets) }
 
 // Enable the encrypted tunnel integration test when a host JNI build is available.
 tasks.withType<Test>().configureEach {
+    setEnvironment(environment - signingEnvironmentKeys)
     inputs.files(fileTree("src/main/res") { include("values*/*.xml") })
     providers.environmentVariable("LITE_NATIVE_TEST_DIR").orNull?.let { dir ->
         systemProperty("java.library.path", dir)

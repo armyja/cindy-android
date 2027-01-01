@@ -2,6 +2,7 @@
 # Prerequisites: rustup toolchain install 1.96.0 --profile minimal --target aarch64-linux-android
 #                sdkmanager 'ndk;28.2.13676358'
 set -euo pipefail
+unset LITE_KEYSTORE LITE_STORE_PASSWORD
 root=$(cd "$(dirname "$0")/.." && pwd)
 revision=993ca27bf86323327936e778c090e55b3abcb43b
 rust=1.96.0
