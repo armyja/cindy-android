@@ -23,7 +23,6 @@ import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -234,8 +233,8 @@ private fun Devices(vm: LiteModel, back: () -> Unit, open: (Computer) -> Unit) {
         Text(tr(R.string.wb_devices), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
     }
     vm.devicesIssue?.let { Issue(it, vm::refreshComputers) }
-    PullToRefreshBox(isRefreshing = vm.devicesLoading, onRefresh = vm::refreshComputers) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)) {
+    BoardRefresh(onRefresh = vm::refreshComputersAndWait) {
+        LazyColumn(Modifier.fillMaxSize(), overscrollEffect = null, contentPadding = PaddingValues(horizontal = 14.dp)) {
             if (vm.computers.isEmpty() && !vm.devicesLoading && vm.devicesIssue == null) item {
                 EmptyPanel(Icons.Rounded.Computer, tr(R.string.wb_devices_empty),
                     tr(R.string.wb_devices_hint))
@@ -478,6 +477,7 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>, dual: Boolean) {
         Unit
     }
     val refresh = { cloud.refreshRoster(); if (vm.page == Page.TASKS) vm.refreshPeople() }
+    val animateRows = term.isEmpty() && vm.animate && LocalContinuousMotion.current
     val loading = vm.buddyLoading || cloud.rosterLoading || (vm.allDevices && vm.loading)
     fun targetOf(row: RosterBuddy): BuddyModelTarget? {
         val actor = row.actor
@@ -488,19 +488,23 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>, dual: Boolean) {
         if (buddy.id.isBlank()) return null
         return BuddyModelTarget(pc.id, buddy.id, null, row.title.ifBlank { buddy.name }, row.avatar)
     }
-    (cloud.rosterError ?: vm.buddyError)?.let { Issue(it, refresh) }
+    val localError = if (vm.allDevices) vm.collectionIssue else vm.buddyError
+    (cloud.rosterError ?: localError)?.let { Issue(it, refresh) }
     Box(Modifier.fillMaxSize()) {
-        PullToRefreshBox(isRefreshing = false, onRefresh = refresh) {
+        BoardRefresh(onRefresh = vm::refreshPeopleAndWait, scopeKey = vm.allDevices to vm.computer?.id) {
             LazyColumn(Modifier.fillMaxSize(), state = if (term.isEmpty()) normalScroll else resultScroll,
+                overscrollEffect = null,
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = dockClearance)) {
                 if (!loading && term.isNotEmpty() && count == 0 && groups.isEmpty())
-                    item { RosterEmpty(tr(R.string.roster_no_match)) }
-                if (term.isEmpty() || count > 0) item {
-                    BuddySectionHeader(tr(R.string.wb_buddies), count, folded and 1 != 0, vm.animate,
-                        onCreate = openCreate) { folded = folded xor 1 }
+                    item(key = "empty/search") { RosterEmpty(tr(R.string.roster_no_match)) }
+                if (term.isEmpty() || count > 0) item(key = "section/buddies", contentType = "section") {
+                    ListTransition(animateRows) {
+                        BuddySectionHeader(tr(R.string.wb_buddies), count, folded and 1 != 0, animateRows,
+                            onCreate = openCreate) { folded = folded xor 1 }
+                    }
                 }
                 if (folded and 1 == 0) {
-                    itemsIndexed(rows, key = { _, row -> row.key }) { i, row ->
+                    itemsIndexed(rows, key = { _, row -> row.key }, contentType = { _, _ -> "buddy" }) { i, row ->
                         val active = if (row.actor != null) room?.actor?.id == row.actor.id
                             else sessionId != null && row.computer?.id == vm.computer?.id && row.buddy?.sessionId == sessionId
                         val open: (() -> Unit)? = when {
@@ -516,27 +520,39 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>, dual: Boolean) {
                             else -> null
                         }
                         val target = targetOf(row)
-                        RosterRow(i, count, row.title, row.detail, false, row.unread, row.avatar,
-                            stamp = stamp(row.messageAt), compact = vm.compact, term = term,
-                            active = active.takeIf { dual },
-                            onLongClick = target?.let { selected -> { vm.fromRoster { models = selected } } }, open = open)
-                    }
-                    if (!loading && term.isEmpty() && count == 0 && cloud.rosterError == null && vm.buddyError == null) item {
-                        RosterEmpty(if (vm.computer == null && !vm.allDevices) tr(R.string.wb_no_cloud_buddies) else tr(R.string.wb_no_buddies))
-                    }
-                }
-                if (term.isEmpty() || groups.isNotEmpty()) item { ListSectionHeader(tr(R.string.wb_groups), groups.size, folded and 2 != 0, vm.animate) { folded = folded xor 2 } }
-                if (folded and 2 == 0) {
-                    itemsIndexed(groups, key = { _, group -> "room/" + group.id }) { i, group ->
-                        val latest = cloud.snippet(group)
-                        RosterRow(i, groups.size, group.name, latest?.text.orEmpty(), true, cloud.unread(group),
-                            avatar = group.avatar, faces = latest?.faces.orEmpty(),
-                            stamp = stamp(latest?.createdAt), compact = vm.compact, term = term,
-                            active = (room?.group?.id == group.id).takeIf { dual }) {
-                            if (room?.group?.id != group.id) vm.fromRoster { vm.openRoom(ConversationTarget(group = group)) }
+                        ListTransition(animateRows) {
+                            RosterRow(i, count, row.title, row.detail, false, row.unread, row.avatar,
+                                stamp = stamp(row.messageAt), compact = vm.compact, term = term,
+                                active = active.takeIf { dual },
+                                onLongClick = target?.let { selected -> { vm.fromRoster { models = selected } } }, open = open)
                         }
                     }
-                    if (!loading && term.isEmpty() && groups.isEmpty() && cloud.rosterError == null) item { RosterEmpty(tr(R.string.wb_no_groups)) }
+                    if (!loading && term.isEmpty() && count == 0 && cloud.rosterError == null && localError == null) item(key = "empty/buddies") {
+                        ListTransition(animateRows) {
+                            RosterEmpty(if (vm.computer == null && !vm.allDevices) tr(R.string.wb_no_cloud_buddies) else tr(R.string.wb_no_buddies))
+                        }
+                    }
+                }
+                if (term.isEmpty() || groups.isNotEmpty()) item(key = "section/groups", contentType = "section") {
+                    ListTransition(animateRows) {
+                        ListSectionHeader(tr(R.string.wb_groups), groups.size, folded and 2 != 0, animateRows) { folded = folded xor 2 }
+                    }
+                }
+                if (folded and 2 == 0) {
+                    itemsIndexed(groups, key = { _, group -> "room/" + group.id }, contentType = { _, _ -> "room" }) { i, group ->
+                        val latest = cloud.snippet(group)
+                        ListTransition(animateRows) {
+                            RosterRow(i, groups.size, group.name, latest?.text.orEmpty(), true, cloud.unread(group),
+                                avatar = group.avatar, faces = latest?.faces.orEmpty(),
+                                stamp = stamp(latest?.createdAt), compact = vm.compact, term = term,
+                                active = (room?.group?.id == group.id).takeIf { dual }) {
+                                if (room?.group?.id != group.id) vm.fromRoster { vm.openRoom(ConversationTarget(group = group)) }
+                            }
+                        }
+                    }
+                    if (!loading && term.isEmpty() && groups.isEmpty() && cloud.rosterError == null) item(key = "empty/groups") {
+                        ListTransition(animateRows) { RosterEmpty(tr(R.string.wb_no_groups)) }
+                    }
                 }
             }
         }

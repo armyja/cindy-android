@@ -74,6 +74,12 @@ internal fun rememberRunningAngle(
         }
     }
     if (!visible) return null
+    return rememberRingPhase()
+}
+
+/** Call only for a visible moving indicator with continuous motion enabled. */
+@Composable
+internal fun rememberRingPhase(): State<Float> {
     val angle = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(angle) {
         while (isActive) {

@@ -29,8 +29,8 @@ internal fun OfflineFilters() {
         }
         BoardFilters(listOf("demo", "sample"), project, status, period,
             { project = it }, { status = it }, { period = it })
-        BoardRefresh(false, { count++ }) {
-            LazyColumn(Modifier.fillMaxSize()) {
+        BoardRefresh(onRefresh = { count++; kotlinx.coroutines.delay(1_600) }) {
+            LazyColumn(Modifier.fillMaxSize(), overscrollEffect = null) {
                 items(30) {
                     if ("Task $it".contains(query.orEmpty().trim(), true))
                         Text("Task $it", Modifier.fillMaxWidth().padding(16.dp))

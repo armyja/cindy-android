@@ -273,7 +273,7 @@ adb shell dumpsys gfxinfo dev.armyja.cindylite.benchmark reset
 
 用 `--ez cache true --ez seed true` 建立虚构图片缓存，冷启动时只传 `--ez cache true` 检查群头像和图片是否命中。清理后再冷启动应显示空缓存。此页还可检查图片和文件卡片的系统分享入口。用 `--ez group true` 长按虚构群消息检查表情回应和成员列表。
 
-用 `--ez composer true` 验证任务和 Worker 的输入框、同名伙伴选择、独立草稿及本地引用回显。用 `--ez pictures true` 比较读取尺寸和显示图片前后的消息位置。用 `--ez roster true` 查看伙伴和群聊的时间、未读点和分组。用 `--ez filters true` 核对搜索框开关、清空和取消，检查下拉刷新前后三个筛选按钮的点击范围。用 `--ez automation true` 测试自动化消息跳转、配置、运行记录和确认提交，所有请求只在本地模拟。用 `--ez readReceipt true` 打开伙伴未读样例，可延迟或放行回执，插入新消息并刷新旧快照。打开模拟伙伴后可测试输入框的模型切换、星标和思考强度。追加 `--ez restart true` 可在强停重启后验证同一个模拟会话的已读位置。用 `--ez answers true` 测试历史长回复的折叠、展开和阅读位置。用 `--ez markdown true` 对照普通、加粗和嵌套的行内代码，加上 `--ez light true` 可查看浅色主题。用 `--ez workers true --ez panel true` 试用协同面板和成员管理，协同读写均在内存里完成。追加 `--ei panelDelay 6000` 可延迟首次响应，对比加载前后的面板位置。用 `--ez picker true` 比较模型面板在加载、读取失败、不同长度列表和多行思考强度下的高度及按钮位置。
+用 `--ez composer true` 验证任务和 Worker 的输入框、同名伙伴选择、独立草稿及本地引用回显。用 `--ez pictures true` 比较读取尺寸和显示图片前后的消息位置。用 `--ez roster true` 查看伙伴和群聊的时间、未读点和分组，连续下拉可验证两秒内只触发一次模拟刷新。用 `--ez filters true` 核对搜索框开关、清空和取消，检查下拉刷新前后三个筛选按钮的点击范围。用 `--ez running true` 和伙伴样例对照分组折叠动画，追加 `--ez noMotion true` 检查关闭动效时的静态提示。用 `--ez automation true` 测试自动化消息跳转、配置、运行记录和确认提交，所有请求只在本地模拟。用 `--ez readReceipt true` 打开伙伴未读样例，可延迟或放行回执，插入新消息并刷新旧快照。打开模拟伙伴后可测试输入框的模型切换、星标和思考强度。追加 `--ez restart true` 可在强停重启后验证同一个模拟会话的已读位置。用 `--ez answers true` 测试历史长回复的折叠、展开和阅读位置。用 `--ez markdown true` 对照普通、加粗和嵌套的行内代码，加上 `--ez light true` 可查看浅色主题。用 `--ez workers true --ez panel true` 试用协同面板和成员管理，协同读写均在内存里完成。追加 `--ei panelDelay 6000` 可延迟首次响应，对比加载前后的面板位置。用 `--ez picker true` 比较模型面板在加载、读取失败、不同长度列表和多行思考强度下的高度及按钮位置。
 
 用 `--ez smooth true` 观察一次批量输入时界面实际显示的字数序列及结束后的完整长度。加 `--ez noMotion true` 对比关闭动效的结果。
 

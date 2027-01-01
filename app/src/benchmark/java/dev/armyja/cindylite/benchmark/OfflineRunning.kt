@@ -34,6 +34,9 @@ import dev.armyja.cindylite.ui.BoardRow
 import dev.armyja.cindylite.ui.Group
 import dev.armyja.cindylite.ui.GroupHeader
 import dev.armyja.cindylite.ui.rememberRunningAngle
+import dev.armyja.cindylite.ui.LocalContinuousMotion
+import dev.armyja.cindylite.ui.ListTransition
+import dev.armyja.cindylite.ui.listPlacement
 import dev.armyja.cindylite.ui.boardEntries
 import dev.armyja.cindylite.ui.boardSections
 import dev.armyja.cindylite.uiLanguageTag
@@ -77,7 +80,9 @@ internal fun OfflineRunning(checked: ((String) -> Unit)? = null) {
     val board = remember(tasks) { BoardSnapshot(pc, tasks, emptyList()) }
     val entries = remember(board) { boardEntries(listOf(board)) }
     val sections = remember(entries, today) { boardSections(entries, today) }
-    val angle = rememberRunningAngle(scroll, sections.groups, folded = 0)
+    var folded by remember { mutableStateOf(0) }
+    val motion = LocalContinuousMotion.current
+    val angle = rememberRunningAngle(scroll, sections.groups, folded)
     if (checked != null) {
         val current by rememberUpdatedState(angle)
         LaunchedEffect(scroll) {
@@ -108,12 +113,17 @@ internal fun OfflineRunning(checked: ((String) -> Unit)? = null) {
             start = 14.dp, end = 14.dp, bottom = 16.dp)) {
             for (section in Group.entries) {
                 val rows = sections.groups[section] ?: continue
+                val mask = 1 shl section.ordinal
+                val collapsed = folded and mask != 0
                 item(key = "offline-section/${section.name}") {
-                    GroupHeader(section, rows.size, collapsed = false, animate = true) {}
+                    ListTransition(motion) {
+                        GroupHeader(section, rows.size, collapsed, motion) { folded = folded xor mask }
+                    }
                 }
+                if (collapsed) continue
                 itemsIndexed(rows, key = { _, entry -> entry.rowKey(section) }) { index, entry ->
                     Box(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        Modifier.listPlacement(this, motion).fillMaxWidth().clip(RoundedCornerShape(16.dp))
                             .background(colors.background)
                     ) {
                         BoardRow(

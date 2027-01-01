@@ -718,6 +718,18 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         } else if (visible && rosterInterrupted) refreshRoster()
     }
 
+    internal suspend fun refreshRosterAndWait() {
+        refreshRoster()
+        val read = roster ?: return
+        read.join()
+        // A large directory can have many cold room previews. Let these finish in
+        // the background after a bounded wait, without cancelling the shared reads.
+        if (roster === read && !read.isCancelled) {
+            val previews = previewReads ?: return
+            withTimeoutOrNull(8_000) { previews.join() }
+        }
+    }
+
     fun refreshRoster() {
         if (rosterOwner != null && !api.belongsTo(rosterOwner)) clear()
         if (!rosterActive) {

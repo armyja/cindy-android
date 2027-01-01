@@ -832,6 +832,11 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    internal suspend fun refreshComputersAndWait() {
+        if (devicesJob?.isActive != true) refreshComputers()
+        devicesJob?.join()
+    }
+
     fun refreshComputers() {
         devicesJob?.cancel()
         devicesLoading = true
@@ -1513,6 +1518,50 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshPeople() {
         if (allDevices) collectAll() else loadBuddies()
+    }
+
+    internal suspend fun refreshPeopleAndWait() = coroutineScope {
+        // The cloud directory (including groups) and local roster are independent reads.
+        launch(start = CoroutineStart.UNDISPATCHED) { conversations.refreshRosterAndWait() }
+        if (page == Page.TASKS) awaitBoardRead(people = true)
+        else if (!allDevices && connected) {
+            if (rosterJob?.isActive != true) loadBuddies()
+            rosterJob?.join()
+        }
+    }
+
+    internal suspend fun refreshTasksAndWait(archived: Boolean) {
+        if (archived) {
+            if (archiveJob?.isActive != true) refreshArchives()
+            archiveJob?.join()
+        } else if (page == Page.TASKS) awaitBoardRead(people = false)
+    }
+
+    /** Join the actual read, including an automatic refresh already in flight.
+     * Never join the connection monitor: it lives until disconnect. */
+    private suspend fun awaitBoardRead(people: Boolean) {
+        if (allDevices) {
+            collectAll()
+            collectionJob?.join()
+            return
+        }
+        if (!connected) {
+            val target = computer?.id ?: return
+            val expectedTab = if (people) Tab.PEOPLE else Tab.TASKS
+            issue = null
+            startLink()
+            // On success startLink starts the appropriate request itself.
+            withTimeoutOrNull(15_000L) {
+                snapshotFlow {
+                    connected || computer?.id != target || allDevices || page != Page.TASKS ||
+                        tab != expectedTab || issue != null
+                }.first { it }
+            }
+            if (!connected || computer?.id != target || allDevices || page != Page.TASKS || tab != expectedTab) return
+        } else if (people) {
+            if (rosterJob?.isActive != true) loadBuddies()
+        } else refreshList()
+        (if (people) rosterJob else listJob)?.join()
     }
 
     internal fun showTaskBesideList(pc: Computer, task: Task) {
