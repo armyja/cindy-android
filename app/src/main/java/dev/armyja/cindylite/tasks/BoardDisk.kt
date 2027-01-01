@@ -15,15 +15,14 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** Called serially on the board I/O queue. A cache failure must never block a remote read. */
-internal class BoardDisk(context: Context) {
-    private val file by lazy { AtomicFile(File(context.noBackupFilesDir, "task-boards")) }
-    private val alias = "cindylite.task-boards.v1"
-
+/** One independent alias per cache. Use only on the cache's serial I/O dispatcher. */
+internal class CacheKey(private val alias: String) {
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    private fun writingKey(): SecretKey {
-        (store().getKey(alias, null) as? SecretKey)?.let { return it }
+    fun existing() = store().getKey(alias, null) as? SecretKey
+    fun delete() = store().deleteEntry(alias)
+    fun writingKey(): SecretKey {
+        existing()?.let { return it }
         val spec = KeyGenParameterSpec.Builder(alias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -35,6 +34,12 @@ internal class BoardDisk(context: Context) {
             generateKey()
         }
     }
+}
+
+/** Called serially on the board I/O queue. A cache failure must never block a remote read. */
+internal class BoardDisk(context: Context) {
+    private val file by lazy { AtomicFile(File(context.noBackupFilesDir, "task-boards")) }
+    private val keys = CacheKey("cindylite.task-boards.v1")
 
     fun read(owner: String, agentNet: Boolean): List<BoardSnapshot> {
         if (owner.isBlank()) return emptyList()
@@ -44,7 +49,7 @@ internal class BoardDisk(context: Context) {
                 if (length !in 1L..BoardArchive.MAX_BYTES.toLong()) return emptyList()
                 ByteArray(length.toInt()).also { DataInputStream(stream).readFully(it) }
             }
-            val key = store().getKey(alias, null) as? SecretKey ?: return emptyList()
+            val key = keys.existing() ?: return emptyList()
             BoardArchive.open(bytes, key, owner, agentNet, System.currentTimeMillis())
         } catch (_: Exception) {
             emptyList()
@@ -55,7 +60,7 @@ internal class BoardDisk(context: Context) {
         if (owner.isBlank()) return
         if (boards.isEmpty()) return clear()
         try {
-            val bytes = BoardArchive.seal(boards, writingKey(), owner, agentNet, System.currentTimeMillis())
+            val bytes = BoardArchive.seal(boards, keys.writingKey(), owner, agentNet, System.currentTimeMillis())
             val stream = file.startWrite()
             try {
                 stream.write(bytes)
@@ -70,7 +75,7 @@ internal class BoardDisk(context: Context) {
 
     fun clear() {
         try { file.delete() } catch (_: Exception) { }
-        try { store().deleteEntry(alias) } catch (_: Exception) { }
+        try { keys.delete() } catch (_: Exception) { }
     }
 }
 

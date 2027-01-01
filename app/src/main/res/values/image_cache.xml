@@ -1,0 +1,8 @@
+<resources>
+    <string name="cache_storage">存储空间</string>
+    <string name="cache_images_clear">清理缓存</string>
+    <string name="cache_images_busy">清理中</string>
+    <string name="cache_images_title">清理缓存？</string>
+    <string name="cache_images_detail">将移除头像、图片预览和分享临时文件。登录、草稿、消息和已保存的文件都会保留。</string>
+    <string name="cache_images_confirm">清理</string>
+</resources>

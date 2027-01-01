@@ -41,6 +41,7 @@ class GroupStateTest : LocalizedTest() {
     @Volatile private var compactReceipt = false
     @Volatile private var staleTip = false
     @Volatile private var mismatchedAck = false
+    @Volatile private var reactionFails = false
     @Volatile private var gate: CompletableDeferred<Unit>? = null
 
     private fun line(n: Int, from: String, text: String) = JSONObject().put("id", id(n))
@@ -87,6 +88,19 @@ class GroupStateTest : LocalizedTest() {
                         if (mismatchedAck) JSONObject(it, arrayOf("id", "seq")).put("authorId", peer)
                         else if (compactReceipt) JSONObject(it, arrayOf("id", "seq")) else it
                     }
+            path.endsWith("/reactions") -> if (req.method == "GET") {
+                check(req.url.queryParameter("emoji") == "👍" && req.url.queryParameter("limit") == "100")
+                JSONArray().put(JSONObject().put("actor_id", peer)).put(JSONObject().put("actor_id", peer))
+                    .put(JSONObject().put("actor_id", self))
+            } else {
+                if (!reactionFails) {
+                    val present = requireNotNull(body).getBoolean("present")
+                    rows.single { it.opt("id") == path.removeSuffix("/reactions").substringAfterLast('/') }
+                        .put("reactions", JSONArray().put(JSONObject().put("emoji", body.getString("emoji"))
+                            .put("me", present).put("count", if (present) 2 else 1)))
+                }
+                JSONObject().put("ok", !reactionFails)
+            }
             path.startsWith("$endpoint/messages/") -> {
                 val message = rows.single { it.getString("id") == path.substringAfterLast('/') }
                 if (req.method == "PATCH" && body != null)
@@ -115,6 +129,69 @@ class GroupStateTest : LocalizedTest() {
         settle(state)
         assertTrue(state.ready)
         return state
+    }
+
+    @Test fun groupReactionsToggleWithoutCreatingMessagesAndLoadPeopleOnlyOnDemand() = runTest {
+        rows[1].put("reactions", JSONArray().put(JSONObject().put("emoji", "👍").put("me", false).put("count", 1)))
+        val state = open()
+        try {
+            val line = state.line(id(2))!!
+            state.reactions.toggle(line.copy(roomId = id(9)), "👍")
+            state.reactions.toggle(line, "bad")
+            assertTrue(writes.isEmpty())
+            state.reactions.toggle(line, "👍")
+            assertEquals(listOf(ChatReaction("👍", 2, true)), state.reactions.shown(line))
+            while (state.line(line.id)?.reactions?.firstOrNull()?.me != true) yield()
+            assertEquals("$endpoint/messages/${line.id}/reactions", routes.last())
+            assertTrue(writes.single().getBoolean("present"))
+            assertTrue(chatUuid.matches(writes.single().getString("operationId")))
+            assertFalse("$endpoint/members" in routes)
+            val updated = state.line(line.id)!!
+            assertEquals(listOf("Peer", "Me"), state.reactors(updated, "👍").map { it.member?.name })
+            state.reactions.toggle(state.line(line.id)!!, "👍")
+            while (writes.size < 2 || state.line(line.id)?.reactions?.firstOrNull()?.me != false) yield()
+            assertFalse(writes.last().getBoolean("present"))
+            assertEquals(2, state.messages.size)
+            assertEquals(1, state.reactions.shown(state.line(line.id)!!).single().count)
+            owner = "other"
+            state.reactions.toggle(state.line(line.id)!!, "🎉")
+            testScheduler.runCurrent()
+            assertEquals(2, writes.size)
+        } finally { state.clear() }
+    }
+
+    @Test fun rejectedReactionsRollBackAndThreadExitDropsInFlightGesture() = runTest {
+        val state = open()
+        try {
+            state.openThread(state.line(id(2))!!)
+            settle(state)
+            val line = state.line(id(3))!!
+            reactionFails = true
+            state.reactions.toggle(line, "❤️")
+            while (state.reactions.failed == null) yield()
+            assertEquals(line.id, state.reactions.failed)
+            assertTrue(state.reactions.shown(line).isEmpty())
+            assertNull(state.sendError)
+            val latch = CompletableDeferred<Unit>()
+            gate = latch
+            state.reactions.toggle(line, "👏")
+            testScheduler.runCurrent()
+            state.closeThread()
+            latch.complete(Unit)
+            settle(state)
+            assertEquals(1, writes.size)
+            assertTrue(state.reactions.shown(line).isEmpty())
+        } finally { state.clear() }
+    }
+
+    @Test fun reactionCountsDoNotDuplicateMeOrRenderArbitraryPayloads() {
+        val row = JSONObject("""{"reactions":[{"emoji":"🔥","count":2,"me":true},{"emoji":"🔥","count":4},
+            {"emoji":"👍","count":-1},{"emoji":"😂","count":2.5},{"emoji":"url","count":1}]}""")
+        val list = row.chatReactions()
+        assertEquals(listOf(ChatReaction("🔥", 2, true)), list)
+        assertSame(list, list.withReaction("🔥", true))
+        assertEquals(listOf(ChatReaction("🔥", 1, false)), list.withReaction("🔥", false))
+        assertTrue(emptyList<ChatReaction>().withReaction("👍", true).withReaction("👍", false).isEmpty())
     }
 
     @Test fun shortSendReceiptShowsOnceAndClearsInputWithoutAnErrorDialog() = runTest {

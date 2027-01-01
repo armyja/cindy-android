@@ -38,6 +38,11 @@ internal fun RoomHeader(state: Conversations, back: () -> Unit, refresh: () -> U
     var browsing by remember(room.key) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr(R.string.wb_back)) }
+        room.group?.let { original ->
+            val group = state.currentGroups.firstOrNull { it.id == original.id } ?: original
+            GroupAvatar(group.name, group.avatar, state.snippet(group)?.faces.orEmpty(), 28.dp)
+            Spacer(Modifier.width(8.dp))
+        }
         Text(room.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (room.group != null) IconButton({ browsing = true }, enabled = state.editing == null && !state.sending) {
@@ -100,26 +105,22 @@ internal fun groupMessageActions(
 }
 
 @Composable
-internal fun GroupActionMenu(line: ChatLine, actions: Map<Int, () -> Unit>) {
-    if (actions.isEmpty()) return
+internal fun GroupActionMenu(line: ChatLine, actions: Map<Int, () -> Unit>, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val thread = actions[R.string.group_thread]
     if (thread != null && line.replyCount > 0) {
         Text(replyCount(line.replyCount), Modifier.clickable(role = Role.Button, onClick = thread)
             .padding(horizontal = 5.dp), style = MaterialTheme.typography.labelSmall, color = colors.primary)
     }
-    Box {
-        var expanded by remember(line.id) { mutableStateOf(false) }
-        Box(Modifier.size(36.dp, 22.dp).clickable(role = Role.Button) { expanded = true },
-            contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.MoreHoriz, tr(R.string.group_actions), Modifier.size(18.dp), tint = colors.onSurfaceVariant)
-        }
-        if (expanded) LiteDropdownMenu(true, { expanded = false }) {
-            for ((label, action) in actions) DropdownMenuItem(text = {
-                Text(tr(label), color = if (label == R.string.group_delete) colors.error else LocalContentColor.current)
-            },
-                onClick = { expanded = false; action() })
-        }
+    MessageMoreButton(open)
+}
+
+@Composable
+internal fun MessageMoreButton(open: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.size(36.dp, 22.dp).clickable(role = Role.Button, onClick = open),
+        contentAlignment = Alignment.Center) {
+        Icon(Icons.Rounded.MoreHoriz, tr(R.string.group_actions), Modifier.size(18.dp), tint = colors.onSurfaceVariant)
     }
 }
 

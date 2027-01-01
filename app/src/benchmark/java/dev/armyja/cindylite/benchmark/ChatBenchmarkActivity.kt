@@ -85,7 +85,8 @@ class ChatBenchmarkActivity : ComponentActivity() {
         val streaming = intent.getBooleanExtra("streaming", !paging && !toolAnchor)
         val light = intent.getBooleanExtra("light", false)
         setContent {
-            LiteTheme(dark = !light, fontStep = intent.getIntExtra("fontStep", 2)) {
+            LiteTheme(dark = !light, fontStep = intent.getIntExtra("fontStep", 2),
+                motion = !intent.getBooleanExtra("noMotion", false)) {
                 Surface(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                     var run by remember { mutableIntStateOf(0) }
                     key(run) {
@@ -95,16 +96,19 @@ class ChatBenchmarkActivity : ComponentActivity() {
                             OfflineReadReceipt(intent.getBooleanExtra("restart", false))
                         else if (intent.getBooleanExtra("markdown", false)) OfflineMarkdown()
                         else if (intent.getBooleanExtra("answers", false)) OfflineAnswers()
+                        else if (intent.getBooleanExtra("smooth", false)) OfflineSmooth()
                         else if (intent.getBooleanExtra("picker", false)) OfflineModelPicker()
                         else if (intent.getBooleanExtra("composer", false)) OfflineComposer()
                         else if (intent.getBooleanExtra("automation", false)) OfflineAutomation()
                         else if (intent.getBooleanExtra("filters", false)) OfflineFilters()
+                        else if (intent.getBooleanExtra("cache", false)) OfflineCache(intent.getBooleanExtra("seed", false))
                         else if (intent.getBooleanExtra("pictures", false)) OfflinePictures()
                         else if (intent.getBooleanExtra("queue", false)) OfflineQueue()
                         else if (intent.getBooleanExtra("roster", false)) OfflineRoster()
                         else if (intent.getBooleanExtra("running", false)) OfflineRunning()
                         else if (intent.getBooleanExtra("group", false)) OfflineGroup()
-                        else if (intent.getBooleanExtra("buddy", false)) OfflineBuddy()
+                        else if (intent.getBooleanExtra("buddy", false)) OfflineBuddy(intent.getBooleanExtra("long", false))
+                        else if (intent.getBooleanExtra("ownMenu", false)) OfflineOwnMenu()
                         else if (intent.getBooleanExtra("files", false)) OfflineFiles()
                         else if (intent.getBooleanExtra("cards", false)) OfflineCards()
                         else if (intent.getBooleanExtra("plan", false)) OfflineApproval(plan = true)

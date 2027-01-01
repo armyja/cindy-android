@@ -28,9 +28,9 @@ import java.util.UUID
 /** --ez buddy true. A cloud companion private conversation with the official + Context sheet
  * and a non-image file message rendered by its authenticated name. */
 @Composable
-internal fun OfflineBuddy() {
+internal fun OfflineBuddy(long: Boolean = false) {
     val scope = rememberCoroutineScope()
-    val demo = remember { BuddySample() }
+    val demo = remember(long) { BuddySample(long) }
     val state = remember {
         val http = OkHttpClient.Builder().addInterceptor(demo).build()
         Conversations(scope, ChatApi(http, { "offline" }) { "sample" })
@@ -61,7 +61,7 @@ internal fun OfflineBuddy() {
     }
 }
 
-private class BuddySample : Interceptor {
+private class BuddySample(long: Boolean) : Interceptor {
     private fun id(n: Int) = UUID(0L, n.toLong()).toString()
     val room = ConversationTarget(actor = CompanionActor(id(400), "offline-buddy", "离线伙伴", "host"))
     private val roomId = id(500)
@@ -80,7 +80,9 @@ private class BuddySample : Interceptor {
         message(1, me, "我", JSONArray().put(text("你好，帮我整理一下附件。"))),
         message(2, peer, "离线伙伴", JSONArray().put(text("请查收"))
             .put(JSONObject().put("type", "media").put("mediaId", media).put("caption", "季度报告.pdf"))),
-        message(3, me, "我", JSONArray().put(text("收到，稍后查看。")))
+        message(3, me, "我", JSONArray().put(text(if (long) {
+            (1..17).joinToString("\n") { "核对事项 $it，打开 https://example.org/ 查看" }
+        } else "收到，稍后查看。")))
     )
     private val fileMeta = JSONObject().put("name", "季度报告.pdf").put("type", "application/pdf")
         .put("size", "12").put("url", "https://oss.cindy.app/fixture/report.pdf?signature=offline")

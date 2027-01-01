@@ -1,0 +1,8 @@
+<resources>
+    <string name="cache_storage">Storage</string>
+    <string name="cache_images_clear">Clear cache</string>
+    <string name="cache_images_busy">Clearing</string>
+    <string name="cache_images_title">Clear cache?</string>
+    <string name="cache_images_detail">Remove avatars, image previews and temporary copies made for sharing. Your sign-in, drafts, messages and saved files will be kept.</string>
+    <string name="cache_images_confirm">Clear</string>
+</resources>

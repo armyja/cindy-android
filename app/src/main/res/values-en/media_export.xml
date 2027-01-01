@@ -1,0 +1,8 @@
+<resources>
+    <string name="share_file">Share file</string>
+    <string name="share_failed">Could not share. Check the file and storage space.</string>
+    <string name="save_picture">Save image</string>
+    <string name="share_picture">Share image</string>
+    <string name="save_preview">Save preview</string>
+    <string name="share_preview">Share preview</string>
+</resources>

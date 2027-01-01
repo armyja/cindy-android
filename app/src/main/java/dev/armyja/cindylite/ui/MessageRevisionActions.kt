@@ -14,9 +14,9 @@ import dev.armyja.cindylite.tr
 
 internal enum class Revision { FORK, EDIT }
 
-private fun LiteModel.revisionRow(selection: MessageSelection): Message? {
+private fun List<Message>.revisionRow(selection: MessageSelection): Message? {
     if (selection.rowId == null || selection.clientId.isBlank()) return null
-    return messages.singleOrNull {
+    return singleOrNull {
         it.id == selection.rowId && it.clientId == selection.clientId && it.text == selection.text &&
             it.role == "user" && it.canFork && !it.id.startsWith("pending/")
     }
@@ -25,16 +25,20 @@ private fun LiteModel.revisionRow(selection: MessageSelection): Message? {
 private fun LiteModel.revisionsAvailable() = selected != null && sessionRpc != null &&
     connected && !verifyingLink && !readingBuddy && !sending
 
-private fun LiteModel.canBranch(message: Message, hasOlder: Boolean) =
-    hasOlder || messages.firstOrNull { it.role == "user" } != message
+private fun List<Message>.canBranch(message: Message, hasOlder: Boolean) =
+    hasOlder || firstOrNull { it.role == "user" } != message
 
 /** The system toolbar is created outside composition. Recheck transient blockers in the dialog. */
 internal fun revisionOptions(vm: LiteModel, selection: MessageSelection, hasOlder: Boolean): Set<Revision> {
     if (!vm.revisionsAvailable()) return emptySet()
-    val original = vm.revisionRow(selection) ?: return emptySet()
+    return revisionOptions(vm.messages, selection, hasOlder)
+}
+
+internal fun revisionOptions(messages: List<Message>, selection: MessageSelection, hasOlder: Boolean): Set<Revision> {
+    val original = messages.revisionRow(selection) ?: return emptySet()
     return buildSet {
-        if (vm.canBranch(original, hasOlder)) add(Revision.FORK)
-        if (original.canEdit && original == vm.messages.lastOrNull { it.role == "user" }) add(Revision.EDIT)
+        if (messages.canBranch(original, hasOlder)) add(Revision.FORK)
+        if (original.canEdit && original == messages.lastOrNull { it.role == "user" }) add(Revision.EDIT)
     }
 }
 
@@ -44,7 +48,7 @@ internal fun MessageRevisionActions(
 ) {
     val editing = action == Revision.EDIT
     val task = vm.selected
-    val original = remember(vm, selection) { vm.revisionRow(selection) }
+    val original = remember(vm, selection) { vm.messages.revisionRow(selection) }
     val sessionId = remember(vm, selection) { task?.id }
     val connection = remember(vm, selection) { vm.sessionRpc }
     var replacement by remember(selection, action) { mutableStateOf(selection.text) }
@@ -53,7 +57,7 @@ internal fun MessageRevisionActions(
         task == null || task.id != sessionId || connection !== vm.sessionRpc || !vm.revisionsAvailable() ->
             R.string.selection_task_changed
         original == null || original !in vm.messages -> R.string.selection_message_changed
-        !editing -> if (vm.canBranch(original, hasOlder)) null else R.string.selection_unsupported_history
+        !editing -> if (vm.messages.canBranch(original, hasOlder)) null else R.string.selection_unsupported_history
         original != vm.messages.lastOrNull { it.role == "user" } -> R.string.selection_edit_latest
         !original.canEdit -> R.string.selection_edit_rich
         task.running || task.needsInput || vm.live.isNotEmpty() || queue == null || queue.paused ||

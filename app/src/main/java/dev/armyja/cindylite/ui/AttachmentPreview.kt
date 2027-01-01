@@ -25,6 +25,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -39,6 +40,7 @@ import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.TaskAttachment
 import dev.armyja.cindylite.tasks.PictureSize
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -85,7 +87,7 @@ internal fun decodePreview(bytes: ByteArray, maxEdge: Int): ImageBitmap? {
     }
 }
 
-private class Preview(val image: ImageBitmap?)
+private class Preview(val image: ImageBitmap?, val file: TaskAttachment? = null)
 
 @Composable
 private fun preview(bytes: ByteArray, maxEdge: Int): Preview? {
@@ -116,6 +118,10 @@ internal fun AttachmentPreview(file: TaskAttachment, onRemove: (() -> Unit)? = n
     val colors = MaterialTheme.colorScheme
     val actual = remember(photo) { photo?.let { PictureSize.of(it.width, it.height) } }
     if (actual != null && file.pictureSize == null) SideEffect { file.pictureSize = actual }
+    if (photo != null && original != null) LaunchedEffect(file.bytes, photo) {
+        // Reuse the bounded, orientation-correct decode. No second decode or full-size write.
+        if (file.previewTicket?.save(photo.asAndroidBitmap()) != null) file.previewTicket = null
+    }
     val bounds = frame ?: remember(file.bytes) { pictureFrame(file.pictureSize, 124.dp, 72.dp) }
     val image = if (actual == null) bounds else pictureFrame(actual, bounds.width, bounds.height)
     Box(Modifier.widthIn(min = if (onRemove == null) 0.dp else 36.dp).height(bounds.height),
@@ -182,9 +188,20 @@ private fun ZoomablePhoto(name: String, photo: ImageBitmap, zoom: PreviewZoom, m
 @Composable
 private fun PreviewDialog(file: TaskAttachment, thumb: ImageBitmap,
                           original: (suspend () -> TaskAttachment?)?, dismiss: () -> Unit) {
-    val full by produceState<Preview?>(null, file.bytes) {
-        val source = if (original == null) file else original()
-        value = withContext(previewDecoder) { Preview(source?.let { decodePreview(it.bytes, 2048) }) }
+    var attempt by remember(file.bytes) { mutableIntStateOf(0) }
+    val full by produceState<Preview?>(null, file.bytes, attempt) {
+        value = null
+        val source = try {
+            if (original == null) file else original()?.takeIf { it.isImagePreview() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        value = withContext(previewDecoder) {
+            val bitmap = source?.let { decodePreview(it.bytes, 2048) }
+            Preview(bitmap, source.takeIf { bitmap != null })
+        }
     }
     val photo = full?.image ?: thumb
     val zoom = remember(file.bytes) { PreviewZoom() }
@@ -194,17 +211,26 @@ private fun PreviewDialog(file: TaskAttachment, thumb: ImageBitmap,
         Column(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.safeDrawing)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = dismiss) { Icon(Icons.Rounded.Close, tr(R.string.wb_close_preview), tint = Color.White) }
-                Text(file.name, Modifier.weight(1f), color = Color.White, maxLines = 1,
+                Text(full?.file?.name ?: file.name, Modifier.weight(1f), color = Color.White, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                CompositionLocalProvider(LocalContentColor provides Color.White) {
+                    ImageActions(full?.let { it.file ?: file }, preview = full != null && full?.file == null)
+                }
                 IconButton(onClick = { zoom.toggle(photo) }) {
                     Icon(if (enlarged) Icons.Rounded.ZoomOut else Icons.Rounded.ZoomIn,
                         if (enlarged) tr(R.string.wb_zoom_reset) else tr(R.string.wb_zoom_in), tint = Color.White)
                 }
             }
-            ZoomablePhoto(file.name, photo, zoom, Modifier.fillMaxWidth().weight(1f), dismiss) {
+            ZoomablePhoto(full?.file?.name ?: file.name, photo, zoom, Modifier.fillMaxWidth().weight(1f), dismiss) {
                 if (full != null && full?.image == null) {
-                    Text(tr(R.string.wb_thumbnail_only), Modifier.align(Alignment.BottomCenter).padding(12.dp),
-                        color = Color.White, style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.align(Alignment.BottomCenter).background(Color.Black.copy(alpha = .65f))
+                        .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr(R.string.wb_thumbnail_only), Modifier.weight(1f, fill = false),
+                            color = Color.White, style = MaterialTheme.typography.bodySmall)
+                        if (original != null) TextButton({ attempt++ }) {
+                            Text(tr(R.string.wb_retry), color = Color.White)
+                        }
+                    }
                 }
             }
         }

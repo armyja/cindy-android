@@ -38,7 +38,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private val auth = CindyAuth(app, http)
     internal val cardActions = AnswerInteractions(viewModelScope, AndroidVault(app, VaultSlot.CARD_RECEIPTS))
     private val buddyPositions = BuddyReadCache(viewModelScope, AndroidVault(app, VaultSlot.BUDDY_READS))
-    val conversations = Conversations(viewModelScope, dev.armyja.cindylite.im.ChatApi(http, auth), buddyPositions) {
+    private val imageDisk = PreviewDisk(app, viewModelScope)
+    val conversations = Conversations(viewModelScope, dev.armyja.cindylite.im.ChatApi(http, auth), buddyPositions, imageDisk) {
         preloadBuddyAvatars(app, it)
     }
     private val directory = Directory(http, auth::accessToken)
@@ -196,7 +197,18 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
 
     private val recent = RecentHistory()
     private val sentImages = PreviewImages()
+    internal val imageCache = ImageCache(app, imageDisk, viewModelScope) {
+        sentImages.clear()
+        conversations.clearImages()
+    }
     internal fun sentPictures(client: String) = selected?.let { sentImages[keyFor(it.id), "sent/$client"] }.orEmpty()
+    internal fun canShareDelivery(opened: ChatVisit, rowId: String, file: DeliveredFile): Boolean {
+        val task = selected ?: return false
+        return visit === opened && foreground && page == Page.CHAT && connected && !verifyingLink &&
+            !signingOut && auth.accountId != null && file.validForSession(task.id) &&
+            messages.any { it.id == rowId && it.tool != null && file in it.deliveredFiles }
+    }
+
     internal suspend fun downloadTaskFile(
         rowId: String, file: DeliveredFile, output: java.io.OutputStream, progress: (Long, Long) -> Unit
     ) {
@@ -239,6 +251,13 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val thumbKey = "task-preview/$url"
         sentImages[scope, fullKey].firstOrNull()?.let { return it }
         if (thumbnail) sentImages[scope, thumbKey].firstOrNull()?.let { return it }
+        val ticket = if (thumbnail) imageDisk.ticket(scope, url) else null
+        val hit = ticket?.read()
+        if (!visible(task.id, url)) return null
+        if (hit != null) {
+            sentImages.put(scope, thumbKey, listOf(hit))
+            return hit
+        }
         val file = try {
             if (thumbnail) rpc.readTaskImagePreview(task.id, url, ::visible)
             else rpc.readTaskImage(task.id, url, ::visible)
@@ -248,6 +267,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             return null
         }
         if (!visible(task.id, url)) return null
+        file.previewTicket = ticket
         sentImages.put(scope, if (file.name == "preview.webp") thumbKey else fullKey, listOf(file))
         return file
     }
@@ -522,7 +542,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         NoticeBackground.onLogout(getApplication())
         conversations.clear()
         buddyPositions.clear()
-        dev.armyja.cindylite.ui.clearBuddyAvatarCache(getApplication())
+        imageCache.clear()
         recent.clear()
         if (keep) cardActions.clearInputs() else cardActions.clear()
         previews.clear()
@@ -611,6 +631,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val allowed = mergeBoards(roster, collected)
         if (allowed.size < collected.size) {
             sentImages.clear()
+            val allowedIds = roster.filter { it.enabled }.mapTo(hashSetOf()) { it.id }
+            val revoked = collected.map { it.computer.id }.filterNot { it in allowedIds }
+            auth.accountId?.let { owner -> if (revoked.isNotEmpty()) imageDisk.revoke(owner, revoked) }
             recent.clear()
             cardActions.clearInputs()
             previews.clear()
@@ -1228,6 +1251,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 previews.remove(key)
                 recent.remove(key)
                 sentImages.remove(key)
+                imageDisk.remove(key)
                 origins.removeAll { it.pc?.id == pc.id && it.task?.id == id }
                 // Leave the deleted session without caching its last visible row on back.
                 selected = null
@@ -1411,6 +1435,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 delay(5_000)
                 if (sending || conversations.sending) delay(10_000)
                 if (!foreground) {
+                    sentImages.trimDownloads()
+                    conversations.clearImages()
                     stopUsage()
                     devicesJob?.cancel()
                     devicesLoading = false

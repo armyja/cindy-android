@@ -27,6 +27,7 @@ import dev.armyja.cindylite.auth.AccountPortrait
 import dev.armyja.cindylite.auth.accountAvatarUrl
 import dev.armyja.cindylite.auth.publicAvatarUrl
 import dev.armyja.cindylite.im.imageUploads
+import dev.armyja.cindylite.im.GroupFace
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -63,6 +64,22 @@ import kotlin.coroutines.resumeWithException
 internal fun BuddyAvatar(name: String, avatar: String?, size: Dp) {
     val url = remember(avatar) { buddyAvatarUrl(avatar) }
     Avatar(name, avatar, size, url, buddyPhotos, "")
+}
+
+@Composable
+internal fun GroupAvatar(name: String, avatar: String?, faces: List<GroupFace>, size: Dp) {
+    when {
+        avatar != null || faces.isEmpty() -> BuddyAvatar(name, avatar, size)
+        faces.size == 1 -> BuddyAvatar(faces[0].name.ifBlank { name }, faces[0].avatar, size)
+        else -> Box(Modifier.size(size)) {
+            for (index in 0..1) {
+                val face = faces[index]
+                Box(Modifier.align(if (index == 0) Alignment.TopStart else Alignment.BottomEnd)) {
+                    BuddyAvatar(face.name.ifBlank { name }, face.avatar, size * .64f)
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -132,8 +149,10 @@ private fun firstGlyph(text: String): String? {
 
 internal fun buddyAvatarUrl(value: String?): HttpUrl? = publicAvatarUrl(value)
 
-private val buddyPhotos = AvatarStore("public-avatars-v1", ::buddyAvatarUrl)
-private val accountPhotos = AvatarStore("account-avatars-v1", ::accountAvatarUrl, maxCount = 2)
+internal const val PUBLIC_AVATAR_FOLDER = "public-avatars-v1"
+private const val ACCOUNT_AVATAR_FOLDER = "account-avatars-v1"
+private val buddyPhotos = AvatarStore(PUBLIC_AVATAR_FOLDER, ::buddyAvatarUrl)
+private val accountPhotos = AvatarStore(ACCOUNT_AVATAR_FOLDER, ::accountAvatarUrl, maxCount = 2)
 
 // Exposed only to the existing diagnostic dump. No URL, account ID or exception text.
 internal fun profileImageStatus(portrait: AccountPortrait?): String {
@@ -146,10 +165,15 @@ internal fun preloadBuddyAvatars(context: Context, values: List<String?>) {
     if (values.isNotEmpty()) buddyPhotos.cache(context.applicationContext).preload(values)
 }
 
-internal fun clearBuddyAvatarCache(context: Context? = null) {
-    buddyPhotos.clear(context?.applicationContext)
-    accountPhotos.clear(context?.applicationContext)
+internal suspend fun avatarDiskBytes(context: Context): Long = withContext(Dispatchers.IO) {
+    listOf(PUBLIC_AVATAR_FOLDER, ACCOUNT_AVATAR_FOLDER).sumOf { folder ->
+        File(context.cacheDir, folder).listFiles()?.sumOf { it.length() } ?: 0L
+    }
 }
+
+internal fun clearBuddyAvatarCache(context: Context): List<Job> = listOf(
+    buddyPhotos.clear(context.applicationContext), accountPhotos.clear(context.applicationContext)
+)
 
 private class AvatarStore(
     private val folder: String, private val validate: (String?) -> HttpUrl?, private val maxCount: Int = 192
@@ -175,24 +199,24 @@ private class AvatarStore(
     }
 
     @Synchronized
-    fun clear(context: Context?) {
+    fun clear(context: Context): Job {
         val old = current
         current = null
         activeOwner = ""
         val prior = clearing
         old?.cancel()
         // A new account cannot read the directory until every older writer has exited.
-        clearing = housekeeping.launch {
+        return housekeeping.launch {
             prior?.join()
             try {
                 if (old != null) old.purge()
-                else if (context != null) AvatarFiles(File(context.cacheDir, folder)).clear()
+                else AvatarFiles(File(context.cacheDir, folder)).clear()
             } catch (_: IOException) {
                 // The OS may already have removed the cache directory.
             } catch (_: SecurityException) {
                 // No alternate storage outside the app cache.
             }
-        }
+        }.also { clearing = it }
     }
 }
 

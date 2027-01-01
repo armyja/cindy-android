@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.text.format.Formatter
-import android.webkit.MimeTypeMap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -22,6 +21,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.armyja.cindylite.LiteModel
+import dev.armyja.cindylite.ChatVisit
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tasks.DeliveredFile
 import dev.armyja.cindylite.tr
@@ -90,51 +90,66 @@ internal class FileTransfers {
     var percent by mutableIntStateOf(0)
     var selecting: CompletableDeferred<Uri?>? = null
     var job: Job? = null
-    lateinit var start: (String, String, DeliveredFile) -> Unit
+    lateinit var start: (String, String, DeliveredFile, Boolean) -> Unit
 }
 
 @Composable
-internal fun rememberFileTransfers(vm: LiteModel): FileTransfers {
-    val context = LocalContext.current.applicationContext
+internal fun rememberFileTransfers(vm: LiteModel) = rememberFileTransfers(
+    visit = { vm.visit }, download = vm::downloadTaskFile, canShare = vm::canShareDelivery,
+    notice = { vm.notices.trySend(tr(it)) }
+)
+
+@Composable
+internal fun rememberFileTransfers(
+    visit: () -> ChatVisit,
+    download: suspend (String, DeliveredFile, OutputStream, (Long, Long) -> Unit) -> Unit,
+    canShare: (ChatVisit, String, DeliveredFile) -> Boolean,
+    notice: (Int) -> Unit
+): FileTransfers {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state = remember { FileTransfers() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val pending = state.selecting
         if (pending != null) pending.complete(result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK })
     }
-    state.start = start@{ key, rowId, file ->
+    state.start = start@{ key, rowId, file, share ->
         if (state.active != null) return@start
-        val opened = vm.visit
+        val opened = visit()
         state.active = key
         state.percent = 0
         state.job = scope.launch {
             try {
-                stageDelivery({ context.cacheDir }, file.size, { output ->
-                    vm.downloadTaskFile(rowId, file, output) { size, total ->
+                val receive: suspend (OutputStream) -> Unit = { output ->
+                    download(rowId, file, output) { size, total ->
                         state.percent = (100 * size / total).toInt()
                     }
-                }) { input ->
+                }
+                val mime = fileMime(file.name)
+                if (share) {
+                    shareFile(context, file.name, file.size, mime, { canShare(opened, rowId, file) }, receive)
+                    return@launch
+                }
+                stageDelivery({ context.cacheDir }, file.size, receive) { input ->
                     val answer = CompletableDeferred<Uri?>()
                     state.selecting = answer
-                    val mime = MimeTypeMap.getSingleton()
-                        .getMimeTypeFromExtension(file.name.substringAfterLast('.', "").lowercase())
                     picker.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
-                        type = mime ?: "application/octet-stream"
+                        type = mime
                         putExtra(Intent.EXTRA_TITLE, file.name)
                     })
                     val target = answer.await() ?: return@stageDelivery
-                    if (!validDeliverySaveUri(target.toString()) || vm.visit !== opened) throw IOException()
+                    if (!validDeliverySaveUri(target.toString()) || visit() !== opened) throw IOException()
                     withContext(Dispatchers.IO) {
                         saveDeliveryStream(input, { context.contentResolver.openOutputStream(target, "w") })
                     }
-                    vm.notices.trySend(tr(R.string.delivery_saved))
+                    notice(R.string.delivery_saved)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 ensureActive()
-                vm.notices.trySend(tr(R.string.delivery_failed))
+                notice(if (share) R.string.share_failed else R.string.delivery_failed)
             } finally {
                 state.active = null
                 state.selecting = null
@@ -158,7 +173,7 @@ internal fun DeliveredFileCard(
     Surface(Modifier.padding(vertical = 3.dp).widthIn(max = 424.dp).fillMaxWidth(),
         shape = RoundedCornerShape(16.dp), color = colors.surfaceContainer) {
         Row(Modifier.clickable(enabled = enabled, role = Role.Button, onClickLabel = action) {
-            if (active) transfers?.job?.cancel() else transfers?.start?.invoke(key, owner, file)
+            if (active) transfers?.job?.cancel() else transfers?.start?.invoke(key, owner, file, false)
         }.padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Icon(when (file.name.substringAfterLast('.').lowercase()) {
@@ -178,8 +193,19 @@ internal fun DeliveredFileCard(
                 }, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Icon(if (active) Icons.Rounded.Close else Icons.Rounded.Download, action, Modifier.size(22.dp),
-                tint = if (enabled) colors.primary else colors.onSurfaceVariant.copy(alpha = .5f))
+            Row {
+                if (!active) IconButton({
+                    transfers?.start?.invoke(key, owner, file, true)
+                }, enabled = enabled) {
+                    Icon(Icons.Rounded.Share, tr(R.string.share_file), Modifier.size(20.dp))
+                }
+                IconButton({
+                    if (active) transfers?.job?.cancel() else transfers?.start?.invoke(key, owner, file, false)
+                }, enabled = enabled) {
+                    Icon(if (active) Icons.Rounded.Close else Icons.Rounded.Download, action, Modifier.size(22.dp),
+                        tint = if (enabled) colors.primary else colors.onSurfaceVariant.copy(alpha = .5f))
+                }
+            }
         }
     }
 }

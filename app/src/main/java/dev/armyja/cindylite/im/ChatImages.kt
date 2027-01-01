@@ -230,6 +230,7 @@ private suspend fun ChatApi.resolveMedia(
         checkOwner(owner)
         val image = TaskAttachment(name, type, bytes)
         image.checkedImageType()
+        image.receivedOriginal = media.opt("variant") != "thumbnail"
         image.pictureSize = dimensions ?: withContext(Dispatchers.Default) { readPictureBounds(bytes) }
         checkOwner(owner)
         if (thumbnail && dimensions == null) image.pictureSize?.let(onSize)

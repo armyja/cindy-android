@@ -1,6 +1,7 @@
 package dev.armyja.cindylite.im
 
 import dev.armyja.cindylite.R
+import dev.armyja.cindylite.auth.publicAvatarUrl
 import dev.armyja.cindylite.tasks.previewLine
 import dev.armyja.cindylite.tr
 import kotlinx.coroutines.Dispatchers
@@ -16,14 +17,43 @@ internal data class RoomHead(
     val id: String, val direct: Boolean, val updatedAt: Long, val head: String?, val revision: Long?
 )
 
-/** Only retain the text shown in the roster, never a full room snapshot or media credentials. */
+internal data class GroupFace(val name: String, val avatar: String?)
+
+/** Use only members of the verified snapshot. A missing picture needs no extra roster request. */
+internal fun JSONObject.groupFaces(self: String): List<GroupFace> {
+    val room = optJSONObject("room") ?: return emptyList()
+    if (room.opt("kind") != "group") return emptyList()
+    room.groupPicture()?.let { return listOf(GroupFace(room.optString("name"), it)) }
+    val members = optJSONArray("members") ?: return emptyList()
+    val faces = ArrayList<GroupFace>(2)
+    val seen = mutableSetOf(self)
+    for (kind in listOf("bot", "human")) {
+        for (i in 0 until members.length()) {
+            val member = members.optJSONObject(i) ?: continue
+            if (member.opt("kind") != kind || member.opt("state") != "joined" || member.optBoolean("assistant")) continue
+            val id = member.opt("id") as? String ?: continue
+            if (!chatUuid.matches(id) || !seen.add(id)) continue
+            val avatar = sequenceOf("groupAvatar", "avatar", "defaultAvatarUrl").mapNotNull {
+                publicAvatarUrl(member.opt(it) as? String)?.toString()
+            }.firstOrNull()
+            val name = sequenceOf("nickname", "displayName", "name").mapNotNull { member.opt(it) as? String }
+                .firstOrNull { it.isNotBlank() }.orEmpty().take(96)
+            if (name.isNotBlank() || avatar != null) faces.add(GroupFace(name, avatar))
+            if (faces.size == 2) return faces
+        }
+    }
+    return faces
+}
+
+/** Only retain fields shown in the roster, never a full room snapshot or media credentials. */
 internal class ChatSnippet(
     val actorId: String?,
     line: ChatLine?,
     val head: RoomHead? = null,
     val clearedAt: Long = 0L,
     val reads: ChatReads? = null,
-    val partnerReadAt: Long? = null
+    val partnerReadAt: Long? = null,
+    val faces: List<GroupFace> = emptyList()
 ) {
     val messageId = line?.id
     val createdAt = line?.createdAt ?: 0L
@@ -61,7 +91,8 @@ internal suspend fun ChatApi.readSnippet(
         val preview = last ?: if (data.getJSONArray("messages").length() > 0)
             latestMainMessage(owner, room.id, self) else null
         val visible = if (preview != null && last == null) lines + preview else lines
-        return@withContext ChatSnippet(null, preview, room, reads = ChatReads.from(data, room.id, null, visible))
+        return@withContext ChatSnippet(null, preview, room, reads = ChatReads.from(data, room.id, null, visible),
+            faces = data.groupFaces(self))
     }
     if (last == null) return@withContext ChatSnippet(actorId, null, room,
         reads = ChatReads.from(data, room.id, actorId, emptyList()))

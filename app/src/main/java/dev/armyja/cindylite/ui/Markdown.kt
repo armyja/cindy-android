@@ -445,14 +445,16 @@ internal fun ReplyPreview(source: String) {
 }
 
 @Composable
-internal fun MarkdownBody(source: String, startsInCode: Boolean, error: Boolean) {
+internal fun MarkdownBody(source: String, startsInCode: Boolean, error: Boolean, motion: ProseMotion? = null) {
     val blocks = remember(source, startsInCode) { markdownBlocks(source, startsInCode) }
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         for (block in blocks) when (block) {
             is Block.Prose -> {
                 val paragraph = styledText(block.value, false)
-                InlineLinkTargets(paragraph) {
+                if (motion != null && !error && block === blocks.last()) key(block.offset) {
+                    SmoothProse(paragraph, motion)
+                } else InlineLinkTargets(paragraph) {
                     Text(paragraph, color = if (error) colors.error else colors.onSurface,
                         fontSize = 15.sp, lineHeight = 22.sp, letterSpacing = 0.sp)
                 }

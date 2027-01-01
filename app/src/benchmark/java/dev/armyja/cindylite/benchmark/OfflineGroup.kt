@@ -85,7 +85,8 @@ private class GroupSample : Interceptor {
         // Topic B is related to me. "design"/"layout"/"界面"/"按钮"/"Mika" find it.
         message(4, me, "界面设计评审").put("title", "Design review").put("replyCount", 2),
         message(5, peer, "按钮颜色已核对").put("threadRootId", id(4)),
-        message(6, me, "普通消息不会出现在话题列表"),
+        message(6, me, "普通消息不会出现在话题列表").put("reactions",
+            JSONArray().put(JSONObject().put("emoji", "👍").put("count", 1).put("me", false))),
         message(7, mika, "Mika checked the layout").put("threadRootId", id(4))
     )
 
@@ -126,6 +127,27 @@ private class GroupSample : Interceptor {
                 .put("capabilities", JSONObject().put("groupThreadIndex", 1)
                     .put("groupMessageDelete", 1).put("independentReplies", 1))
             path == "$base/members" -> JSONArray().put(member(me)).put(member(peer)).put(member(mika))
+            path.startsWith("$base/messages/") && path.endsWith("/reactions") -> {
+                val id = path.removeSuffix("/reactions").substringAfterLast('/')
+                val row = rows.single { it.getString("id") == id }
+                val emoji = body?.getString("emoji") ?: requireNotNull(request.url.queryParameter("emoji"))
+                val items = row.optJSONArray("reactions") ?: JSONArray()
+                val other = id == this.id(6) && emoji == "👍"
+                val index = (0 until items.length()).firstOrNull { items.getJSONObject(it).getString("emoji") == emoji }
+                if (body == null) JSONArray().apply {
+                    if (other) put(JSONObject().put("actor_id", peer))
+                    if (index != null && items.getJSONObject(index).optBoolean("me"))
+                        put(JSONObject().put("actor_id", me))
+                } else {
+                    check(body.has("operationId"))
+                    val active = body.getBoolean("present")
+                    if (index != null) items.remove(index)
+                    if (active || other) items.put(JSONObject().put("emoji", emoji).put("me", active)
+                        .put("count", if (active && other) 2 else 1))
+                    row.put("reactions", items)
+                    JSONObject().put("ok", true)
+                }
+            }
             path == "$base/threads" -> {
                 val scope = request.url.queryParameter("scope") ?: "all"
                 val q = request.url.queryParameter("q").orEmpty().trim().lowercase()

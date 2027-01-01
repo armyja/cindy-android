@@ -1,0 +1,10 @@
+<resources>
+    <string name="group_more_reactions">更多表情</string>
+    <string name="group_select_text">选择文本</string>
+    <string name="group_reactors">回应成员</string>
+    <string name="group_reaction_failed">回应失败，请重试</string>
+    <string name="group_reactors_failed">暂时无法读取成员</string>
+    <string name="group_reactors_empty">暂无回应</string>
+    <string name="group_reactor_left">已离开的成员</string>
+    <string name="group_reactors_limit">仅展示前 100 位</string>
+</resources>

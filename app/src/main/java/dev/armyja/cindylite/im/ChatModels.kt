@@ -17,7 +17,8 @@ data class ChatGroup(
     val archived: Boolean,
     val description: String,
     val topicMode: Boolean,
-    val canPostTopic: Boolean = true
+    val canPostTopic: Boolean = true,
+    val avatar: String? = null
 )
 
 data class ChatLine(
@@ -44,7 +45,8 @@ data class ChatLine(
     val canDelete: Boolean = false,
     internal val imported: Boolean = false,
     internal val mentionsSelf: Boolean = false,
-    internal val pictureSizes: Map<String, PictureSize> = emptyMap()
+    internal val pictureSizes: Map<String, PictureSize> = emptyMap(),
+    val reactions: List<ChatReaction> = emptyList()
 )
 
 /** Messages are oldest first. The opaque decimal cursor may exceed Long.MAX_VALUE. */
@@ -79,8 +81,12 @@ internal fun JSONObject.group(id: String) = ChatGroup(
     optBoolean("archived") || field("dissolved_at") != null,
     field("description") ?: field("topic").orEmpty(), opt("chat_mode") == "topic",
     !optBoolean("archived") && isNull("dissolved_at") && (opt("chat_mode") != "topic" ||
-        opt("topic_post_permission") != "managers" || field("role") in setOf("owner", "admin"))
+        opt("topic_post_permission") != "managers" || field("role") in setOf("owner", "admin")),
+    if (opt("kind") == "group") groupPicture() else null
 )
+
+internal fun JSONObject.groupPicture(): String? =
+    dev.armyja.cindylite.auth.publicAvatarUrl(field("avatar"))?.toString()
 
 internal fun JSONArray.chatPage(self: String, before: String?, roomId: String, threadRootId: String? = null,
                                supportsDelete: Boolean = false): ChatPage {
@@ -205,6 +211,6 @@ internal fun JSONObject.chatLine(self: String, roomId: String, threadRootId: Str
         opt("locked") == true, revision, editable, if (editable) words.joinToString("\n") else "", quote, roomId, canDelete,
         opt("origin") == "import", optJSONArray("mentions")?.let { ids ->
             (0 until ids.length()).any { ids.opt(it) == self }
-        } == true, sizes.orEmpty()
+        } == true, sizes.orEmpty(), chatReactions()
     )
 }

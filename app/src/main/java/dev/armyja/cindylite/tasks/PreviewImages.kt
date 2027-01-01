@@ -1,7 +1,7 @@
 package dev.armyja.cindylite.tasks
 
-/** Bounded, process-local attachment previews. The list and disk caches never own these bytes. */
-internal class PreviewImages(private val maxBytes: Int = 16 * 1024 * 1024) {
+/** Process-local attachment bytes. Disk stores a separately encoded, reduced preview only. */
+internal class PreviewImages(private val maxBytes: Int = 8 * 1024 * 1024) {
     private data class Key(val room: RecentHistory.Key, val id: String)
     private val images = LinkedHashMap<Key, List<TaskAttachment>>(16, .75f, true)
     // Dimensions are much cheaper than decoded media. Retain them across byte evictions
@@ -36,6 +36,13 @@ internal class PreviewImages(private val maxBytes: Int = 16 * 1024 * 1024) {
     fun remove(room: RecentHistory.Key) {
         sizes.keys.removeAll { it.room == room }
         for (key in images.keys.filter { it.room == room }) size -= images.remove(key).orEmpty().sumOf { it.bytes.size }
+    }
+
+    // Outgoing computer attachments have no retrievable preview ID. Keep those within
+    // the normal byte cap when the app goes into the background.
+    fun trimDownloads() {
+        for (key in images.keys.filterNot { it.id.startsWith("sent/") })
+            size -= images.remove(key).orEmpty().sumOf { it.bytes.size }
     }
 
     fun clear() {

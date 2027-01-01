@@ -16,12 +16,13 @@ internal enum class TaskMenuAction(val status: String) {
 }
 
 /** Match Cindy's link grammar, including punctuation that Markdown might trim. */
-internal fun taskLink(sessionId: String, deviceId: String): String? {
-    if (sessionId.length + deviceId.length > 8192) return null
+internal fun taskLink(sessionId: String, deviceId: String, messageId: String? = null): String? {
+    if (sessionId.length.toLong() + deviceId.length + messageId.orEmpty().length > 8192) return null
     fun part(id: String) = URLEncoder.encode(id, "UTF-8")
         .replace("+", "%20").replace(".", "%2E").replace("*", "%2A").replace("%7E", "~")
-    val link = "cindy://session/${part(sessionId)}?device=${part(deviceId)}"
-    return link.takeIf { parseTaskReference(it) == TaskReference(sessionId, deviceId) }
+    val link = "cindy://session/${part(sessionId)}?device=${part(deviceId)}" +
+        messageId?.let { "&message=${part(it)}" }.orEmpty()
+    return link.takeIf { parseTaskReference(it) == TaskReference(sessionId, deviceId, messageId = messageId) }
 }
 
 private fun menuChanged(): Nothing = throw IOException(tr(R.string.task_action_task_updated))

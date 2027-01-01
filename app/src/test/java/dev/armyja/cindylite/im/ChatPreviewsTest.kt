@@ -28,6 +28,7 @@ class ChatPreviewsTest : LocalizedTest() {
     private val self = id(1)
     private val bot = id(2)
     private val group = id(3)
+    private val picture = "https://oss.cindy.app/cindy/public/avatar/sample/group.jpg"
     private val direct = id(4)
     private var account = "one"
     private var head = "2"
@@ -49,7 +50,7 @@ class ChatPreviewsTest : LocalizedTest() {
             "/v1/actors" -> JSONArray("""[{"id":"$bot","kind":"bot","name":"Same","externalId":"cloud","homeDeviceId":"pc"}]""")
             "/v1/conversations" -> if (req.method == "POST") JSONObject().put("id", direct) else JSONArray("""[
                 {"id":"$direct","state":"joined","kind":"direct","name":"Same","head":"$head"},
-                {"id":"$group","state":"joined","kind":"group","name":"Same","description":"About","head":"$head"}
+                {"id":"$group","state":"joined","kind":"group","name":"Same","description":"About","head":"$head","avatar":"$picture"}
             ]""")
             "/v1/conversations/$direct/snapshot" -> JSONObject("""{
                 "room":{"id":"$direct","kind":"direct"},
@@ -89,12 +90,34 @@ class ChatPreviewsTest : LocalizedTest() {
         }
     }
 
+    @Test fun groupPictureIsPreferredAndOnlyCurrentMembersCanSupplyFallbackFaces() {
+        val room = JSONObject().put("id", group).put("kind", "group").put("name", "Design")
+        val members = JSONArray()
+        fun add(id: String, name: String, kind: String, state: String = "joined") = JSONObject()
+            .put("id", id).put("name", name).put("kind", kind).put("state", state).also { members.put(it) }
+        add(self, "Me", "human")
+        add(id(7), "Left", "bot", "left")
+        add(id(8), "Assistant", "bot").put("assistant", true)
+        add(id(9), "Member", "human").put("avatar", "https://example.invalid/private.png")
+        add(bot, "Partner", "bot").put("groupAvatar", picture).put("avatar", picture.replace("group", "actor"))
+        val snapshot = JSONObject().put("room", room).put("members", members)
+        assertEquals(listOf(GroupFace("Partner", picture), GroupFace("Member", null)), snapshot.groupFaces(self))
+        room.put("avatar", picture)
+        assertEquals(listOf(GroupFace("Design", picture)), snapshot.groupFaces(self))
+        room.put("kind", "direct")
+        assertNull(room.group(direct).avatar)
+        assertTrue(snapshot.groupFaces(self).isEmpty())
+        room.put("kind", "group").put("avatar", "$picture?signature=unknown")
+        assertNull(room.group(group).avatar)
+    }
+
     @Test fun rosterReadsOnlyJoinedRoomsAndReusesMatchingHeads() = runBlocking {
         val state = Conversations(this, api)
         state.refreshRoster()
         joinReads()
         val actor = state.actors.single()
         val room = state.groups.single()
+        assertEquals(picture, room.avatar)
         assertEquals("Last line", state.preview(room))
         assertEquals("Reply", state.preview(actor))
         val lastAt = java.time.Instant.parse("2026-01-03T09:00:00Z").toEpochMilli()

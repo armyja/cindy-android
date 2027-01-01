@@ -12,6 +12,15 @@ import org.junit.Test
 import java.io.IOException
 
 class TaskMenuActionsTest : LocalizedTest() {
+    @Test fun messageLinkPointsAtTheOriginalMessageOnItsDevice() {
+        val id = "draft/对象?+&message=other"
+        val link = requireNotNull(taskLink("session", "work+pc", id))
+        assertEquals(TaskReference("session", "work+pc", messageId = id), parseTaskReference(link))
+        for (bad in listOf("", " ", "..", "id\n", "a".repeat(8192))) {
+            assertNull(taskLink("session", "work+pc", bad))
+        }
+    }
+
     private fun row(status: String = "active") = JSONObject().put("id", "s")
         .put("status", status).put("title", "Task").put("source", "desktop").put("lastActivityAt", 9)
 

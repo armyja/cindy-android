@@ -19,6 +19,9 @@ import java.util.Base64
 data class TaskAttachment(val name: String, val mime: String, val bytes: ByteArray) {
     // Cached with these exact bytes. Never serialized or keyed across accounts.
     @Volatile internal var pictureSize: PictureSize? = null
+    // Issued only after an authorized media read or send receipt. Never part of a copy or upload.
+    internal var previewTicket: PreviewDisk.Ticket? = null
+    internal var receivedOriginal: Boolean = false
 
     companion object {
         const val MAX_COUNT = 4

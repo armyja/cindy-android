@@ -39,6 +39,8 @@ required = {
     "dev.armyja.cindylite.tasks.DeliveredFilesTest",
     "dev.armyja.cindylite.tasks.OrcaMessageSourceTest",
     "dev.armyja.cindylite.tasks.OrcaQueueTest",
+    "dev.armyja.cindylite.tasks.PreviewDiskTest",
+    "dev.armyja.cindylite.ui.ShareFilesTest",
     "dev.armyja.cindylite.tasks.SearchContextTest",
     "dev.armyja.cindylite.tasks.TaskContentSearchTest",
     "dev.armyja.cindylite.tasks.TeamActionsTest",
@@ -52,6 +54,9 @@ required = {
     "dev.armyja.cindylite.ui.DeliveryStageTest",
     "dev.armyja.cindylite.ui.HomeAccountTest",
     "dev.armyja.cindylite.ui.MessageSlicesTest",
+    "dev.armyja.cindylite.ui.OwnMessageMenuTest",
+    "dev.armyja.cindylite.ui.ReplyFoldTest",
+    "dev.armyja.cindylite.ui.StreamPacerTest",
     "dev.armyja.cindylite.ui.SessionModelPickerTest",
     "dev.armyja.cindylite.ui.UnifiedModelPickerTest",
     "dev.armyja.cindylite.ui.PictureFrameTest",
@@ -206,6 +211,17 @@ main_manifest = Path("app/src/main/AndroidManifest.xml").read_text()
 manifest_permissions = set(re.findall(r'<uses-permission[^>]*android:name="([^"]+)"', main_manifest))
 require(manifest_permissions == expected_main_permissions,
         f"Check main manifest permissions: {sorted(manifest_permissions ^ expected_main_permissions)}")
+android = "{http://schemas.android.com/apk/res/android}"
+providers = ElementTree.fromstring(main_manifest).findall("application/provider")
+sharing = [p for p in providers if p.get(android + "name") == ".ui.OutgoingProvider"]
+require(len(sharing) == 1 and sharing[0].get(android + "exported") == "false"
+        and sharing[0].get(android + "grantUriPermissions") == "true"
+        and sharing[0].get(android + "authorities") == "${applicationId}.outgoing"
+        and [node.get(android + "resource") for node in sharing[0].findall("meta-data")]
+        == ["@xml/outgoing_paths"], "Sharing requires a private, dedicated FileProvider")
+paths = ElementTree.parse("app/src/main/res/xml/outgoing_paths.xml").getroot()
+require([(p.tag, p.get("path")) for p in paths] == [("cache-path", "outgoing-shares/")],
+        "Share only the dedicated temporary directory")
 require(re.search(r'<service[^>]*android:name="\.notify\.NoticeService"[^>]*android:exported="false"'
                   r'[^>]*android:foregroundServiceType="specialUse"', main_manifest, re.S) is not None,
         "Main manifest NoticeService must be unexported specialUse")

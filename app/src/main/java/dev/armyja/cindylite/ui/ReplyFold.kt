@@ -2,7 +2,7 @@ package dev.armyja.cindylite.ui
 
 import dev.armyja.cindylite.tasks.Message
 
-/** Only older answers separated from the live turn by a real user message are candidates. */
+/** A stable header represents one message, even when its body spans several lazy rows. */
 internal data class ReplyFold(val id: String, val open: Boolean, val fragments: Int) {
     val key get() = "answer/$id"
 }
@@ -13,8 +13,7 @@ internal fun lastReplyBoundary(messages: List<Message>): Int = messages.indexOfL
 
 /** Estimate line count from the actual pane and font, without measuring off-screen paragraphs.
  * Stop as soon as the threshold is met. The preview itself is laid out by Compose. */
-private fun isLongReply(text: String, columns: Int): Boolean {
-    val limit = 12
+private fun isLongReply(text: String, columns: Int, limit: Int = 12): Boolean {
     if (text.length < limit || columns <= 0) return false
     var lines = 1
     var used = 0
@@ -37,6 +36,17 @@ private fun isLongReply(text: String, columns: Int): Boolean {
         if (lines > limit) return true
     }
     return false
+}
+
+internal fun ownReplyFold(
+    row: Message, parts: List<Part>, columns: Int, chatColumns: Int, expanded: Set<String>, revealId: String?
+): ReplyFold? {
+    if (row.role != "user" || row.automation != null || row.id.startsWith("pending/") ||
+        row.tool != null || parts.isEmpty() || (!row.canFork && chatColumns <= 0)) return null
+    // The right-aligned bubble has a 90% width cap, plus its own horizontal padding.
+    val width = ((chatColumns.takeIf { it > 0 } ?: columns) * 9 / 10 - 3).coerceAtLeast(0)
+    if (!isLongReply(row.text, width, limit = 8)) return null
+    return ReplyFold(row.id, row.id == revealId || "answer/" + row.id in expanded, parts.size)
 }
 
 internal fun historicalReply(

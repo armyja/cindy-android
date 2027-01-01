@@ -111,6 +111,7 @@ internal fun ComputerFolder(
                         Text(deviceName.ifBlank { tr(R.string.computer_folder_device) },
                             Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (preview?.file?.mime == "image/webp") ImageActions(preview.file, preview = true)
                         if (data != null) IconButton({ attempt++ }, enabled = !loading) {
                             Icon(Icons.Rounded.Refresh, tr(R.string.wb_refresh), Modifier.size(21.dp))
                         }

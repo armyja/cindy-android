@@ -1,0 +1,10 @@
+<resources>
+    <string name="group_more_reactions">More reactions</string>
+    <string name="group_select_text">Select text</string>
+    <string name="group_reactors">Reactions</string>
+    <string name="group_reaction_failed">Reaction failed. Try again.</string>
+    <string name="group_reactors_failed">Could not load members</string>
+    <string name="group_reactors_empty">No reactions yet</string>
+    <string name="group_reactor_left">Former member</string>
+    <string name="group_reactors_limit">Showing the first 100 members</string>
+</resources>

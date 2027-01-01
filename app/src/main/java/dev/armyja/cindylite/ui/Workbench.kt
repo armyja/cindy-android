@@ -40,9 +40,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.armyja.cindylite.auth.AccountPortrait
+import dev.armyja.cindylite.im.GroupFace
 import dev.armyja.cindylite.BuildConfig
 import dev.armyja.cindylite.ConversationTarget
 import dev.armyja.cindylite.LiteModel
+import dev.armyja.cindylite.ImageCache
 import dev.armyja.cindylite.Page
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.Tab
@@ -294,6 +296,7 @@ private fun Settings(vm: LiteModel, back: () -> Unit) {
             }
             NewTaskPermissionPreference(vm)
             NoticeSettings(vm)
+            ImageCacheSetting(vm.imageCache)
             Label(tr(R.string.wb_appearance))
             Surface(shape = tile) {
                 Column {
@@ -475,6 +478,7 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
                     itemsIndexed(groups, key = { _, group -> "room/" + group.id }) { i, group ->
                         val latest = cloud.snippet(group)
                         RosterRow(i, groups.size, group.name, latest?.text.orEmpty(), true, cloud.unread(group),
+                            avatar = group.avatar, faces = latest?.faces.orEmpty(),
                             stamp = stamp(latest?.createdAt), compact = vm.compact, term = term) {
                             vm.openRoom(ConversationTarget(group = group))
                         }
@@ -499,7 +503,8 @@ internal fun RosterSearch(query: String?, change: (String?) -> Unit) {
 @Composable
 internal fun RosterRow(index: Int, size: Int, title: String, detail: String, group: Boolean,
                       unread: Boolean, avatar: String? = null, stamp: String = "", compact: Boolean = true,
-                      term: String = "", onLongClick: (() -> Unit)? = null, open: (() -> Unit)?) {
+                      term: String = "", onLongClick: (() -> Unit)? = null, faces: List<GroupFace> = emptyList(),
+                      open: (() -> Unit)?) {
     val label = tr(if (group) R.string.wb_open_group else R.string.wb_open_buddy)
     val interaction = when {
         open != null && onLongClick != null -> Modifier.combinedClickable(
@@ -514,11 +519,42 @@ internal fun RosterRow(index: Int, size: Int, title: String, detail: String, gro
     val preview = detail.ifBlank { tr(R.string.chat_no_messages) }
     WorkbenchListRow(name, remember(preview) { AnnotatedString(preview) },
         stamp.takeIf { detail.isNotBlank() }.orEmpty(), unread, compact, index == size - 1, interaction) { diameter ->
-        if (group) Box(Modifier.size(diameter).background(c.secondary.copy(alpha = .12f), CircleShape),
-            contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.Groups, null, Modifier.size(17.dp), tint = c.secondary)
-        } else BuddyAvatar(title, avatar, diameter)
+        if (group) GroupAvatar(title, avatar, faces, diameter)
+        else BuddyAvatar(title, avatar, diameter)
     }
+}
+
+@Composable
+internal fun ImageCacheSetting(cache: ImageCache) {
+    var confirm by remember { mutableStateOf(false) }
+    var amount by remember(cache) { mutableStateOf<Long?>(null) }
+    val job = cache.clearing
+    var busy by remember(job) { mutableStateOf(job?.isActive == true) }
+    LaunchedEffect(cache, job) {
+        job?.join()
+        amount = cache.bytes()
+        busy = false
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    Label(tr(R.string.cache_storage))
+    Surface(shape = tile) {
+        Line(Icons.Rounded.CleaningServices, tr(R.string.cache_images_clear), "",
+            onClick = if (busy) null else ({ confirm = true })) {
+            Text(if (busy) tr(R.string.cache_images_busy) else amount?.let {
+                android.text.format.Formatter.formatShortFileSize(context, it)
+            } ?: "—", style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
+        }
+    }
+    if (confirm) LiteAlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text(tr(R.string.cache_images_title)) },
+        text = { Text(tr(R.string.cache_images_detail)) },
+        confirmButton = { TextButton(onClick = {
+            confirm = false
+            cache.clear()
+        }) { Text(tr(R.string.cache_images_confirm)) } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text(tr(R.string.wb_cancel)) } }
+    )
 }
 
 @Composable

@@ -1,0 +1,8 @@
+<resources>
+    <string name="share_file">分享文件</string>
+    <string name="share_failed">分享失败，请检查文件和可用空间</string>
+    <string name="save_picture">保存图片</string>
+    <string name="share_picture">分享图片</string>
+    <string name="save_preview">保存预览图</string>
+    <string name="share_preview">分享预览图</string>
+</resources>

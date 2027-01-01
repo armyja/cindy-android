@@ -517,12 +517,13 @@ internal fun Timeline(
         else if (searchQuery != null) messages.singleOrNull { it.clientId == anchorId }
         else messages.firstOrNull { it.id == anchorId || it.clientId == anchorId }
     }
-    val columns = if (room?.target?.group != null || replyWidth <= 0.dp) 0 else with(LocalDensity.current) {
+    val columns = if (replyWidth <= 0.dp) 0 else with(LocalDensity.current) {
         (replyWidth / 15.sp.toDp() * 2).toInt().coerceIn(20, 240)
     }
-    val history = remember(messages, expanded, slices, workers, columns, target?.id) {
+    val groupChat = room?.target?.group != null
+    val history = remember(messages, expanded, slices, workers, columns, target?.id, groupChat, room) {
         historyParts(messages, expanded, slices.update(messages) { row -> buildList { addParts(row) } },
-            workers, columns, target?.id)
+            workers, if (groupChat) 0 else columns, target?.id, chatColumns = if (room != null) columns else 0)
     }
     // Keep an active transfer alive when its row scrolls off screen.
     val transfers = if (controller != null && remember(history) { history.any { it.delivery != null } }) {
@@ -592,6 +593,8 @@ internal fun Timeline(
     // A delta inside the open chunk must not invalidate every lazy item and its key.
     // Keep metadata stable and observe the changing text only in the newest item.
     val layoutRows = if (segments.isEmpty()) chunks.layoutRows else stream
+    val prose = proseMotion(stateKey, live.isEmpty(), running && connected && !loading &&
+        segments.isEmpty() && nearEnd && !state.isScrollInProgress && selection == null && detailId == null)
     val newest by rememberUpdatedState(stream.firstOrNull())
     val waiting = controller == null && running && stream.isEmpty() && !loading
     val rpc = controller?.sessionRpc
@@ -768,7 +771,8 @@ internal fun Timeline(
                     if (!streaming && row.key == entrance?.key) entrance else null,
                     if (streaming && (persistId == null || row.card == null)) null else controller,
                     if (streaming) null else room, if (streaming) liveCard else null,
-                    reportOverrides, searchQuery, reportReveal, ::toggleReply, openAutomation) { id, expanded ->
+                    reportOverrides, searchQuery, reportReveal, ::toggleReply, openAutomation,
+                    prose = if (streaming && index == 0) prose else null) { id, expanded ->
                         toggleCardExpanded(row.key, id, expanded)
                     }
             }
@@ -829,7 +833,8 @@ internal data class Part(
     val reportParts: List<Part> = emptyList(),
     val automation: dev.armyja.cindylite.tasks.AutomationOrigin? = null,
     val dispatch: WorkerDispatch? = null, val fold: ReplyFold? = null,
-    val pictureSizes: Map<String, dev.armyja.cindylite.tasks.PictureSize> = emptyMap()
+    val pictureSizes: Map<String, dev.armyja.cindylite.tasks.PictureSize> = emptyMap(),
+    val ownTaskInput: Boolean = false
 )
 
 // The timeline is reversed. Prefer the earliest chunk containing the literal
@@ -848,7 +853,8 @@ private fun Message.isTool() = tool != null
 
 internal fun historyParts(
     messages: List<Message>, expanded: Set<String>, slices: List<List<Part>>,
-    workers: List<WorkerMember> = emptyList(), replyColumns: Int = 0, revealId: String? = null
+    workers: List<WorkerMember> = emptyList(), replyColumns: Int = 0, revealId: String? = null,
+    chatColumns: Int = 0
 ): List<Part> = buildList<Part> {
     val boundary = if (replyColumns > 0) lastReplyBoundary(messages) else -1
     // Prefer the answer over its tool copy, within this turn only. Keep media visible
@@ -873,7 +879,11 @@ internal fun historyParts(
         }
         if (!row.isTool()) {
             val rowParts = slices[start]
-            val fold = if (start < boundary) historicalReply(row, rowParts, replyColumns, expanded, revealId) else null
+            val fold = when {
+                row.role == "user" -> ownReplyFold(row, rowParts, replyColumns, chatColumns, expanded, revealId)
+                start < boundary -> historicalReply(row, rowParts, replyColumns, expanded, revealId)
+                else -> null
+            }
             if (fold != null) {
                 if (fold.open) rowParts.forEach { add(it.copy(fold = fold)) }
                 else add(rowParts.first().copy(last = true, fold = fold))
@@ -1060,7 +1070,7 @@ internal fun MutableList<Part>.splitMessage(
         if (message.imageIds.isNotEmpty()) {
             add(Part(message.id + "/0", message.role, message.createdAt, "", "", true, true, false, 0,
                 author = message.author, cloudImages = message.imageIds, mediaLabels = message.mediaLabels,
-                pictureSizes = message.pictureSizes))
+                pictureSizes = message.pictureSizes, ownTaskInput = message.canFork))
         }
         return
     }
@@ -1091,7 +1101,7 @@ internal fun MutableList<Part>.splitMessage(
             fragment, if (!streaming) text else "",
             start == 0, next == text.length, insideCode, start, message.author, message.tool,
             client = message.clientId, cloudImages = message.imageIds, mediaLabels = message.mediaLabels,
-            pictureSizes = message.pictureSizes))
+            pictureSizes = message.pictureSizes, ownTaskInput = message.canFork))
         if (next < text.length && fragment.contains(fence)) {
             for (line in fragment.lineSequence()) if (line.isFence()) insideCode = !insideCode
         }
@@ -1116,6 +1126,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                         reportRevealId: String? = null,
                         onReplyToggle: ((Part) -> Unit)? = null,
                         openAutomation: ((Part) -> Unit)? = null,
+                        prose: ProseMotion? = null,
                         onReportExpanded: ((String, Boolean) -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     val user = part.role == "user"
@@ -1147,106 +1158,135 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
     val context = LocalContext.current
     val groupLine = if (room?.target?.group != null) room.line(part.key.substringBeforeLast('/')) else null
     val actions = if (room != null && groupLine != null) groupActionsWithConfirmation(room, groupLine) else emptyMap()
+    val menu = if (groupLine != null) remember(groupLine.roomId, groupLine.id) { GroupMenu() } else null
     fun snapshot() = MessageSelection(liveCopy?.value ?: part.fullText,
         rowId = if (user && part.client.isNotBlank()) part.key.substringBeforeLast('/') else null,
         clientId = part.client, whole = part.first && part.last && liveCopy == null && part.fold?.open != false)
-    Column(
-        Modifier.fillMaxWidth().padding(bottom = if (part.last) 5.dp else 0.dp)
-            .workerCardTapToggle(part.fold != null, part.fold) { onReplyToggle?.invoke(part) }
-            .semantics {
-                if (part.fullText.isBlank() && liveCopy == null) return@semantics
-                onLongClick(tr(R.string.selection_open)) { showSelection(snapshot(), null); true }
-                customActions = listOf(CustomAccessibilityAction(tr(R.string.chat_copy)) {
-                    copyMessage(context, liveCopy?.value ?: part.fullText)
-                })
-            },
-        horizontalAlignment = if (user) Alignment.End else Alignment.Start
-    ) {
-        if (part.first) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp,
-                    color = when {
-                        error -> colors.error
-                        user -> colors.onSurfaceVariant
-                        else -> colors.primary
+    @Composable
+    fun Bubble() {
+        Column(
+            Modifier.fillMaxWidth().padding(bottom = if (part.last) 5.dp else 0.dp)
+                .workerCardTapToggle(part.fold != null, part.fold) { onReplyToggle?.invoke(part) }
+                .groupPress(menu)
+                .semantics {
+                    if (menu != null || part.fullText.isBlank() && liveCopy == null) return@semantics
+                    onLongClick(tr(R.string.selection_open)) { showSelection(snapshot(), null); true }
+                    customActions = listOf(CustomAccessibilityAction(tr(R.string.chat_copy)) {
+                        copyMessage(context, liveCopy?.value ?: part.fullText)
                     })
-                if (groupLine != null && groupLine.revision > 1) {
-                    Text(tr(R.string.group_edited), Modifier.padding(start = 6.dp),
-                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                },
+            horizontalAlignment = if (user) Alignment.End else Alignment.Start
+        ) {
+            if (groupLine != null && menu != null && room != null) {
+                Box(Modifier.align(Alignment.Start)) {
+                    GroupMenuOverlay(room, groupLine, menu, actions, if (part.fullText.isBlank()) null
+                        else ({ showSelection(snapshot(), null) }))
                 }
-                if (part.createdAt > 0) {
-                    val stamp = remember(part.createdAt) {
-                        Instant.ofEpochMilli(part.createdAt).atZone(ZoneId.systemDefault()).format(timeFormat)
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text(stamp, fontSize = 11.sp, lineHeight = 16.sp, fontFamily = FontFamily.Monospace,
-                        color = colors.onSurfaceVariant)
-                }
-                part.fold?.let { fold ->
+            }
+            if (part.first) {
+                @Composable
+                fun FoldButton() {
+                    val fold = part.fold ?: return
                     Text(tr(if (fold.open) R.string.worker_report_collapse else R.string.worker_report_expand),
                         Modifier.clickable { onReplyToggle?.invoke(part) }.padding(horizontal = 10.dp, vertical = 3.dp),
                         color = colors.primary, fontSize = 12.sp, lineHeight = 16.sp)
                 }
-                if (groupLine != null) GroupActionMenu(groupLine, actions)
-            }
-            groupLine?.quote?.let { GroupQuote(it.author, it.excerpt) }
-        }
-        if (part.first && (part.cloudImages.isNotEmpty() || user && part.client.isNotBlank())) {
-            val local = if (user) controller?.sentPictures(part.client).orEmpty() else emptyList()
-            if (local.isNotEmpty()) {
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (file in local) if (file.isImagePreview()) AttachmentPreview(file)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (user) FoldButton()
+                    Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp,
+                        color = when {
+                            error -> colors.error
+                            user -> colors.onSurfaceVariant
+                            else -> colors.primary
+                        })
+                    if (groupLine != null && groupLine.revision > 1) {
+                        Text(tr(R.string.group_edited), Modifier.padding(start = 6.dp),
+                            style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    }
+                    if (part.createdAt > 0) {
+                        val stamp = remember(part.createdAt) {
+                            Instant.ofEpochMilli(part.createdAt).atZone(ZoneId.systemDefault()).format(timeFormat)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(stamp, fontSize = 11.sp, lineHeight = 16.sp, fontFamily = FontFamily.Monospace,
+                            color = colors.onSurfaceVariant)
+                    }
+                    if (liveCopy == null && part.hasOwnMenu(room?.target?.actor != null, room == null && controller != null)) {
+                        OwnMessageMenu(part, room, controller, ::snapshot, showSelection)
+                    }
+                    if (!user) FoldButton()
+                    if (groupLine != null && menu != null) GroupActionMenu(groupLine, actions, menu::open)
                 }
+                groupLine?.quote?.let { GroupQuote(it.author, it.excerpt) }
             }
-            if (room != null && part.cloudImages.isNotEmpty()) key(room.target?.key) {
-                CloudMedia(part.cloudImages, part.mediaLabels, room.ready, user, sizeOf = {
-                    part.pictureSizes[it] ?: room.previewSize(it)
-                }, load = room::preview)
-            }
-        }
-        if (part.text.isBlank() && part.cloudImages.isNotEmpty()) return@Column
-        if (part.card != null) {
-            InlineAnswer(part.card, liveCopy != null, controller?.takeUnless { it.readingBuddy || room != null },
-                part.cardMessage, part.cardIndex, cardCache, liveCard)
-            return@Column
-        }
-        SelectableMessage(controller, ::snapshot, showSelection, actions) {
-            val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
-                fontSize = 15.sp, lineHeight = 21.sp, letterSpacing = 0.sp
-            )
-            if (user) {
-                val top = if (part.first) 13.dp else 0.dp
-                val bottom = if (part.last) 13.dp else 0.dp
-                val glide = if (part.first && entrance != null) Modifier.graphicsLayer {
-                    val remaining = 1f - entrance.progress.value
-                    transformOrigin = TransformOrigin(1f, 1f)
-                    translationY = 10.dp.toPx() * remaining
-                    scaleX = 1f - 0.03f * remaining
-                    scaleY = scaleX
-                } else Modifier
-                Box(Modifier.fillMaxWidth(0.9f), contentAlignment = Alignment.CenterEnd) {
-                    val body = userBody(part.text, part.startsInCode)
-                    InlineLinkTargets(body) {
-                        Text(
-                            body,
-                            Modifier.then(if (part.first && part.last) Modifier else Modifier.fillMaxWidth())
-                                .then(glide)
-                                .background(colors.surfaceContainerHigh, RoundedCornerShape(top, top, bottom, bottom))
-                                .padding(horizontal = 10.dp)
-                                .padding(top = if (part.first) 5.dp else 0.dp, bottom = if (part.last) 5.dp else 0.dp),
-                            style = bodyStyle,
-                            color = colors.onSurface
-                        )
+            if (part.first && (part.cloudImages.isNotEmpty() || user && part.client.isNotBlank())) {
+                val local = if (user) controller?.sentPictures(part.client).orEmpty() else emptyList()
+                if (local.isNotEmpty()) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (file in local) if (file.isImagePreview()) AttachmentPreview(file)
                     }
                 }
-            } else if (part.fold?.open == false) {
-                ReplyPreview(part.text)
-            } else {
-                MarkdownBody(part.text, part.startsInCode, error)
+                if (room != null && part.cloudImages.isNotEmpty()) key(room.target?.key) {
+                    CloudMedia(part.cloudImages, part.mediaLabels, room.ready, user, sizeOf = {
+                        part.pictureSizes[it] ?: room.previewSize(it)
+                    }, load = room::preview)
+                }
             }
+            if (part.text.isBlank() && part.cloudImages.isNotEmpty()) return@Column
+            if (part.card != null) {
+                InlineAnswer(part.card, liveCopy != null, controller?.takeUnless { it.readingBuddy || room != null },
+                    part.cardMessage, part.cardIndex, cardCache, liveCard)
+                return@Column
+            }
+            val content: @Composable () -> Unit = {
+                val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 15.sp, lineHeight = 21.sp, letterSpacing = 0.sp
+                )
+                if (user) {
+                    val top = if (part.first) 13.dp else 0.dp
+                    val bottom = if (part.last) 13.dp else 0.dp
+                    val glide = if (part.first && entrance != null) Modifier.graphicsLayer {
+                        val remaining = 1f - entrance.progress.value
+                        transformOrigin = TransformOrigin(1f, 1f)
+                        translationY = 10.dp.toPx() * remaining
+                        scaleX = 1f - 0.03f * remaining
+                        scaleY = scaleX
+                    } else Modifier
+                    Box(Modifier.fillMaxWidth(0.9f), contentAlignment = Alignment.CenterEnd) {
+                        val body = userBody(part.text, part.startsInCode)
+                        InlineLinkTargets(body) {
+                            Text(
+                                body,
+                                Modifier.then(if (part.first && part.last) Modifier else Modifier.fillMaxWidth())
+                                    .then(glide)
+                                    .background(colors.surfaceContainerHigh, RoundedCornerShape(top, top, bottom, bottom))
+                                    .padding(horizontal = 10.dp)
+                                    .padding(top = if (part.first) 5.dp else 0.dp, bottom = if (part.last) 5.dp else 0.dp),
+                                maxLines = if (part.fold?.open == false) 3 else Int.MAX_VALUE,
+                                overflow = if (part.fold?.open == false) TextOverflow.Ellipsis else TextOverflow.Clip,
+                                style = bodyStyle,
+                                color = colors.onSurface
+                            )
+                        }
+                    }
+                } else if (part.fold?.open == false) {
+                    ReplyPreview(part.text)
+                } else {
+                    MarkdownBody(part.text, part.startsInCode, error, prose)
+                }
+            }
+            if (groupLine != null) content()
+            else SelectableMessage(controller, ::snapshot, showSelection, content = content)
         }
     }
+    if (part.last && groupLine != null && menu != null && room != null) {
+        // Keep both pieces in a single placeable in the reverse-layout timeline.
+        Column {
+            Bubble()
+            GroupReactionRow(room, groupLine, menu)
+        }
+    } else Bubble()
 }
 
 @Composable

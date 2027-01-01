@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="selection_quote">Quote in composer</string>
+    <string name="selection_message_link">Copy message link</string>
     <string name="selection_open">Select full text</string>
     <string name="selection_copy">Copy</string>
     <string name="selection_all">Select all</string>
