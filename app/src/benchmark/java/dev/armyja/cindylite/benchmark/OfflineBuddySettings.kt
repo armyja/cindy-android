@@ -26,8 +26,10 @@ internal class OfflineBuddySettings(private val actor: CompanionActor) : BuddyDe
         return call(TaskRpc { channel, args ->
             when (channel) {
                 "maker:remote-resources:manifest" -> JSONObject("""{"protocolVersion":1,"collections":[
-                    {"id":"teammates","resourceKind":"bot","actions":[{"id":"open-create"}]}]}""")
-                "maker:remote-resources:list" -> JSONObject("""{"collectionId":"teammates","items":[]}""")
+                    {"id":"teammates","resourceKind":"bot","actions":[{"id":"open-create"}]},
+                    {"id":"bot-groups","resourceKind":"bot-group","actions":[{"id":"create"}]}]}""")
+                "maker:remote-resources:list" -> JSONObject("""{"collectionId":"teammates","items":[
+                    {"ref":{"id":"demo","kind":"bot","collectionId":"teammates"},"display":{"title":"样例伙伴"}}]}""")
                 "maker:remote-resources:get" -> page(args.getJSONObject(0).getJSONObject("ref"))
                 "maker:remote-resources:invoke" -> submit(args.getJSONObject(0))
                 "maker:list-available-agents" -> JSONArray().put("codex")
@@ -86,6 +88,11 @@ internal class OfflineBuddySettings(private val actor: CompanionActor) : BuddyDe
     }
 
     private fun submit(request: JSONObject): JSONObject {
+        if (request.opt("collectionId") == "bot-groups") {
+            check(dev.armyja.cindylite.tasks.validGroupCreation(request))
+            return JSONObject("""{"effects":[{"kind":"navigate","target":{"kind":"resource",
+                "ref":{"collectionId":"bot-groups","kind":"bot-group","id":"sample-room"}}}]}""")
+        }
         val grant = request.getString("actionId")
         check(grant.endsWith("-$revision"))
         val input = request.getJSONObject("input")

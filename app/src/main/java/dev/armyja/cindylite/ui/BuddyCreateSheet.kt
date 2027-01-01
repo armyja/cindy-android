@@ -109,19 +109,6 @@ private fun createProblemText(problem: BuddyCreateProblem): String = tr(when (pr
 })
 
 @Composable
-internal fun BuddySectionHeader(
-    title: String,
-    count: Int,
-    collapsed: Boolean,
-    animate: Boolean,
-    onCreate: () -> Unit,
-    toggle: () -> Unit
-) {
-    ListSectionHeader(title, count, collapsed, animate, MaterialTheme.colorScheme.primary,
-        onCreate = onCreate, toggle = toggle)
-}
-
-@Composable
 internal fun BuddyCreateSheet(
     vm: LiteModel,
     candidates: List<Computer>,

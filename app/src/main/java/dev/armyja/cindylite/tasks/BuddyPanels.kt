@@ -17,6 +17,7 @@ internal fun allowedCreationResource(channel: String, args: JSONArray): Boolean 
     }
     if (args.length() != 1) return false
     val request = args.optJSONObject(0) ?: return false
+    if (key == "resourceRef" && request.opt("collectionId") == "bot-groups") return validGroupCreation(request)
     if (key == "resourceRef" && request.opt("collectionId") != "teammates") return false
     val ref = request.optJSONObject(key) ?: return false
     return ref.opt("collectionId") == "teammates" && ref.opt("kind") == "bot" && ref.opt("id") == "create"

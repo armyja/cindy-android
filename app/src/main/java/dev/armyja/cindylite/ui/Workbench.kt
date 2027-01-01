@@ -440,7 +440,16 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>, dual: Boolean) {
     val term = query.orEmpty().trim()
     val normalScroll = rememberLazyListState()
     val resultScroll = rememberLazyListState()
-    RosterSearch(query) {
+    var creation by rememberSaveable(vm.account) { mutableStateOf<PeopleCreation?>(null) }
+    val createHosts = remember(vm.computers, vm.computer?.id) {
+        buddyCreationCandidateHosts(vm.computers, vm.computer?.id)
+    }
+    RosterSearch(query, onCreate = { choice ->
+        if (createHosts.isEmpty()) {
+            vm.notices.trySend(tr(if (choice == PeopleCreation.GROUP) R.string.group_create_no_host
+                else R.string.buddy_create_no_host))
+        } else vm.fromRoster { creation = choice }
+    }, detailVisible = room != null || sessionId != null) {
         val next = it.orEmpty().trim()
         if (next.isNotEmpty() && next != term) resultScroll.requestScrollToItem(0)
         query = it
@@ -464,18 +473,6 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>, dual: Boolean) {
     val searchFolds = remember(term) { mutableIntStateOf(0) }
     var folded by if (term.isEmpty()) normalFolds else searchFolds
     var models by remember { mutableStateOf<BuddyModelTarget?>(null) }
-    var createOpen by rememberSaveable { mutableStateOf(false) }
-    val createHosts = remember(vm.computers, vm.computer?.id) {
-        buddyCreationCandidateHosts(vm.computers, vm.computer?.id)
-    }
-    val openCreate: () -> Unit = {
-        if (buddyCreationCandidateHosts(vm.computers, vm.computer?.id).isEmpty()) {
-            vm.notices.trySend(tr(R.string.buddy_create_no_host))
-        } else {
-            vm.fromRoster { createOpen = true }
-        }
-        Unit
-    }
     val refresh = { cloud.refreshRoster(); if (vm.page == Page.TASKS) vm.refreshPeople() }
     val animateRows = term.isEmpty() && vm.animate && LocalContinuousMotion.current
     val loading = vm.buddyLoading || cloud.rosterLoading || (vm.allDevices && vm.loading)
@@ -499,8 +496,7 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>, dual: Boolean) {
                     item(key = "empty/search") { RosterEmpty(tr(R.string.roster_no_match)) }
                 if (term.isEmpty() || count > 0) item(key = "section/buddies", contentType = "section") {
                     ListTransition(animateRows) {
-                        BuddySectionHeader(tr(R.string.wb_buddies), count, folded and 1 != 0, animateRows,
-                            onCreate = openCreate) { folded = folded xor 1 }
+                        ListSectionHeader(tr(R.string.wb_buddies), count, folded and 1 != 0, animateRows) { folded = folded xor 1 }
                     }
                 }
                 if (folded and 1 == 0) {
@@ -557,13 +553,42 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>, dual: Boolean) {
             }
         }
         models?.let { target -> BuddyModelSheet(vm, target) { models = null } }
-        if (createOpen) BuddyCreateSheet(vm, createHosts) { createOpen = false }
+        when (creation) {
+            PeopleCreation.BUDDY -> BuddyCreateSheet(vm, createHosts) { creation = null }
+            PeopleCreation.GROUP -> GroupCreateSheet(vm, createHosts) { creation = null }
+            null -> Unit
+        }
     }
 }
 
+internal enum class PeopleCreation { BUDDY, GROUP }
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun RosterSearch(query: String?, change: (String?) -> Unit) {
-    WorkbenchSearch(query, tr(R.string.roster_search), change) {
+internal fun RosterSearch(query: String?, onCreate: ((PeopleCreation) -> Unit)? = null,
+                          detailVisible: Boolean = false, change: (String?) -> Unit) {
+    WorkbenchSearch(query, tr(R.string.roster_search), change, detailVisible = detailVisible, actions = {
+        if (onCreate != null) {
+            var menu by remember { mutableStateOf(false) }
+            WorkbenchAdd(tr(R.string.people_create)) { menu = true }
+            if (menu) LiteModalBottomSheet(onDismissRequest = { menu = false }, containerColor = c.surface,
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                dragHandle = {
+                    Box(Modifier.padding(vertical = 10.dp).size(34.dp, 4.dp).background(c.outlineVariant, CircleShape))
+                }) {
+                fun pick(choice: PeopleCreation) {
+                    if (!menu) return
+                    menu = false
+                    onCreate(choice)
+                }
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
+                    MenuLine(Icons.Rounded.PersonAdd, tr(R.string.buddy_create_entry), true) { pick(PeopleCreation.BUDDY) }
+                    MenuLine(Icons.Rounded.GroupAdd, tr(R.string.group_create_title), true) { pick(PeopleCreation.GROUP) }
+                }
+            }
+        }
+    }) {
         Text(tr(R.string.wb_buddies), Modifier.padding(start = 6.dp),
             style = MaterialTheme.typography.titleMedium, maxLines = 1)
     }

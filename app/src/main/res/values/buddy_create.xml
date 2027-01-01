@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="buddy_create_entry">新建伙伴</string>
+    <string name="people_create">创建伙伴或群聊</string>
+    <string name="buddy_create_entry">创建伙伴</string>
+    <string name="group_create_title">创建群聊</string>
+    <string name="group_create_name">群聊名称</string>
+    <string name="group_create_members">添加伙伴（可选） %1$d/%2$d</string>
+    <string name="group_create_no_host">请连接一台可用的电脑后再创建群聊。</string>
+    <string name="group_create_load_failed">暂时无法在这台电脑上创建群聊，可重试或切换电脑。</string>
+    <string name="group_create_changed">电脑或伙伴状态已变化，请重新选择伙伴。</string>
+    <string name="group_create_unconfirmed">尚未收到有效的创建回执，请先查看群聊列表，避免重复建群。</string>
+    <string name="group_create_wait">群聊已创建，列表尚未同步。稍后可重试打开。</string>
+    <string name="group_create_open">打开群聊</string>
     <string name="buddy_create_title">新建伙伴</string>
     <string name="buddy_create_no_host">当前没有可用的兼容电脑。在电脑上打开 Cindy 并登录同一账号后即可新建伙伴。</string>
     <string name="buddy_create_loading">正在读取新建伙伴表单…</string>

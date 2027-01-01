@@ -15,7 +15,9 @@ import dev.armyja.cindylite.im.CompanionActor
 import dev.armyja.cindylite.tasks.Task
 import dev.armyja.cindylite.ui.ChatScreen
 import dev.armyja.cindylite.ui.BuddyCreateSheet
-import dev.armyja.cindylite.ui.BuddySectionHeader
+import dev.armyja.cindylite.ui.RosterSearch
+import dev.armyja.cindylite.ui.PeopleCreation
+import dev.armyja.cindylite.ui.GroupCreateSheet
 import dev.armyja.cindylite.ui.BuddySettingsHost
 import dev.armyja.cindylite.ui.LocalBuddySettingsHost
 import okhttp3.Interceptor
@@ -61,9 +63,16 @@ internal fun OfflineBuddy(long: Boolean = false, settings: Boolean = false, onCl
     CompositionLocalProvider(LocalUriHandler provides handler, LocalBuddySettingsHost provides controls) {
         Column {
             if (controls != null) {
-                var create by remember { mutableStateOf(false) }
-                BuddySectionHeader("样例伙伴", 1, false, false, onCreate = { create = true }, toggle = {})
-                if (create) BuddyCreateSheet(controls.devices, controls.devices.computers, { create = false }) { id, pc ->
+                var create by remember { mutableStateOf<PeopleCreation?>(null) }
+                var query by remember { mutableStateOf<String?>(null) }
+                RosterSearch(query, onCreate = { create = it }) { query = it }
+                if (create == PeopleCreation.GROUP) GroupCreateSheet(controls.devices, controls.devices.computers,
+                    { emptyList() }, { create = null }) { id ->
+                    check(id == "sample-room")
+                    destination = "已模拟建群并打开"
+                    true
+                }
+                if (create == PeopleCreation.BUDDY) BuddyCreateSheet(controls.devices, controls.devices.computers, { create = null }) { id, pc ->
                     check(id == "created-sample" && pc.id == controls.target.deviceId)
                     destination = "已模拟新建并打开"
                     true

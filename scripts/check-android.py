@@ -68,6 +68,7 @@ required = {
     "dev.armyja.cindylite.tasks.HistoryViewTest",
     "dev.armyja.cindylite.tasks.HistoryIndexTest",
     "dev.armyja.cindylite.ui.HistoryPagingTest",
+    "dev.armyja.cindylite.ui.GroupCreationTest",
     "dev.armyja.cindylite.tasks.TaskContentSearchTest",
     "dev.armyja.cindylite.tasks.TeamActionsTest",
     "dev.armyja.cindylite.tasks.TeamApiTest",

@@ -738,6 +738,22 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         } else if (visible && rosterInterrupted) refreshRoster()
     }
 
+    /** An in-flight read may have started before creation. Wait for a fresh
+     * directory, never for every preview, and only open a joined group by ID. */
+    internal suspend fun findCreatedGroup(id: String): ChatGroup? {
+        val owner = api.owner()
+        fun match() = currentGroups.singleOrNull { it.id == id && !it.archived }
+        val previous = roster?.takeIf { it.isActive }
+        previous?.join()
+        api.checkOwner(owner)
+        if (!rosterActive) return null
+        match()?.let { return it }
+        refreshRoster()
+        roster?.join()
+        api.checkOwner(owner)
+        return if (rosterActive) match() else null
+    }
+
     internal suspend fun refreshRosterAndWait() {
         refreshRoster()
         val read = roster ?: return

@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="buddy_create_entry">New buddy</string>
+    <string name="people_create">Create a buddy or group chat</string>
+    <string name="buddy_create_entry">Create buddy</string>
+    <string name="group_create_title">Create group chat</string>
+    <string name="group_create_name">Group name</string>
+    <string name="group_create_members">Add buddies (optional)  %1$d/%2$d</string>
+    <string name="group_create_no_host">Connect to a computer to create a group chat.</string>
+    <string name="group_create_load_failed">Group creation is unavailable. Try again or select another computer.</string>
+    <string name="group_create_changed">The computer or roster changed. Select the buddies again.</string>
+    <string name="group_create_unconfirmed">Creation could not be confirmed. Check your groups before trying again.</string>
+    <string name="group_create_wait">Group created. You can try opening it again after your list syncs.</string>
+    <string name="group_create_open">Open group</string>
     <string name="buddy_create_title">New buddy</string>
     <string name="buddy_create_no_host">No compatible computer is available. Open Cindy on a computer signed in to the same account to create a buddy.</string>
     <string name="buddy_create_loading">Loading the new buddy form…</string>

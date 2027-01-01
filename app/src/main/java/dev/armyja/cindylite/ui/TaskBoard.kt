@@ -281,8 +281,8 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
             searchLabel = tr(R.string.wb_search_tasks), detailVisible = detail, actions = {
                 if (canCreate) Box {
                     var picker by remember { mutableStateOf(false) }
-                    IconButton(onClick = { if (all) picker = true else vm.fromTaskList { vm.newTask() } }) {
-                        Icon(Icons.Rounded.AddCircle, tr(R.string.wb_new_task), Modifier.size(26.dp), tint = colors.primary)
+                    WorkbenchAdd(tr(R.string.wb_new_task)) {
+                        if (all) picker = true else vm.fromTaskList { vm.newTask() }
                     }
                     LiteDropdownMenu(picker, { picker = false }, shape = RoundedCornerShape(18.dp)) {
                         destinations.forEach { board ->
@@ -605,15 +605,14 @@ internal fun GroupHeader(section: Group, count: Int, collapsed: Boolean, animate
 @Composable
 internal fun ListSectionHeader(title: String, count: Int, collapsed: Boolean, animate: Boolean,
                                tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-                               onCreate: (() -> Unit)? = null, toggle: () -> Unit) {
+                               toggle: () -> Unit) {
     val angle = animateFloatAsState(if (collapsed) -90f else 0f,
         if (animate) spring(dampingRatio = .92f, stiffness = 730f) else snap(), label = "Task section")
     // Keep the hit target as wide as its pane. Only the row content has a gutter.
     Row(Modifier.fillMaxWidth()
         .clickable(role = Role.Button,
             onClickLabel = tr(if (collapsed) R.string.wb_expand else R.string.wb_collapse), onClick = toggle)
-        .padding(start = 20.dp, end = if (onCreate == null) 20.dp else 16.dp)
-        .then(if (onCreate == null) Modifier.padding(vertical = 7.dp) else Modifier),
+        .padding(horizontal = 20.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.semantics { heading() }, fontWeight = FontWeight.SemiBold,
             style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -623,9 +622,6 @@ internal fun ListSectionHeader(title: String, count: Int, collapsed: Boolean, an
         Spacer(Modifier.weight(1f))
         Icon(Icons.Rounded.KeyboardArrowDown, if (collapsed) tr(R.string.wb_expand) else tr(R.string.wb_collapse),
             Modifier.size(18.dp).graphicsLayer { rotationZ = angle.value }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (onCreate != null) IconButton(onClick = onCreate, modifier = Modifier.padding(start = 4.dp).size(48.dp)) {
-            Icon(Icons.Rounded.Add, tr(R.string.buddy_create_entry), Modifier.size(20.dp), tint = tint)
-        }
     }
 }
 

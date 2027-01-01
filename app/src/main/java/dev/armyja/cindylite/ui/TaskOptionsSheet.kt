@@ -262,7 +262,7 @@ private fun TaskQuota(usage: UsageSource?, loading: Boolean, reserveReset: Boole
 }
 
 @Composable
-private fun MenuLine(icon: ImageVector, label: String, enabled: Boolean, danger: Boolean = false, click: () -> Unit) {
+internal fun MenuLine(icon: ImageVector, label: String, enabled: Boolean, danger: Boolean = false, click: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val color = when {
         !enabled -> colors.onSurface.copy(alpha = .38f)
