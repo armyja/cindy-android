@@ -1,45 +1,44 @@
 package dev.armyja.cindylite.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tasks.FavoriteChange
+import dev.armyja.cindylite.tasks.ModelFavorites
 import dev.armyja.cindylite.tasks.ModelIssue
 import dev.armyja.cindylite.tasks.ModelOption
+import dev.armyja.cindylite.tasks.SavedModel
 import dev.armyja.cindylite.tasks.Task
+import dev.armyja.cindylite.tasks.favoriteConfig
 import dev.armyja.cindylite.tr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 
 internal const val MODEL_PICKER_SHEET_FRACTION = 0.56f
 private const val MODEL_PICKER_MIN_SHEET_DP = 320f
@@ -83,12 +82,9 @@ internal data class ModelPickerPicked(val choice: ModelOption?, val effort: Stri
 internal fun modelPickerInitialChoice(options: List<ModelOption>): ModelOption? =
     options.firstOrNull { it.pending } ?: options.firstOrNull { it.current }
 
-private fun ModelOption.supportedEffort(preferred: String?): String =
-    preferred?.takeIf { it in efforts } ?: defaultEffort.takeIf { it in efforts } ?: efforts.firstOrNull().orEmpty()
-
 internal fun modelPickerInitialEffort(taskEffort: String?, choice: ModelOption?): String {
     val level = if (choice?.pending == true) choice.pendingEffort else taskEffort
-    return choice?.supportedEffort(level).orEmpty()
+    return choice?.level(level).orEmpty()
 }
 
 internal fun modelPickerProviders(options: List<ModelOption>): List<ModelOption> {
@@ -96,20 +92,20 @@ internal fun modelPickerProviders(options: List<ModelOption>): List<ModelOption>
     return options.distinctBy { it.providerId }.sortedByDescending { it.providerId == previous?.providerId }
 }
 
-internal fun modelPickerAfterProvider(options: List<ModelOption>, providerId: String?, task: Task): ModelPickerPicked {
+internal fun modelPickerAfterProvider(options: List<ModelOption>, providerId: String?, taskEffort: String?): ModelPickerPicked {
     val active = options.firstOrNull { it.current }
     val previous = modelPickerInitialChoice(options)
     val choice = previous?.takeIf { it.providerId == providerId } ?: active?.takeIf { it.providerId == providerId }
-    return ModelPickerPicked(choice, modelPickerInitialEffort(task.effort, choice))
+    return ModelPickerPicked(choice, modelPickerInitialEffort(taskEffort, choice))
 }
 
-internal fun modelPickerAfterSelect(option: ModelOption, currentEffort: String, task: Task): ModelPickerPicked {
+internal fun modelPickerAfterSelect(option: ModelOption, currentEffort: String, taskEffort: String?): ModelPickerPicked {
     val preferred = when {
         option.pending -> option.pendingEffort
-        option.current -> task.effort
+        option.current -> taskEffort
         else -> currentEffort
     }
-    return ModelPickerPicked(option, option.supportedEffort(preferred))
+    return ModelPickerPicked(option, option.level(preferred))
 }
 
 internal fun modelPickerCanConfirm(
@@ -123,7 +119,7 @@ internal fun modelPickerCanConfirm(
     busy: Boolean
 ): Boolean {
     if (!connected || busy || current == null || current.unavailable != null || current.providerId != provider) return false
-    if (effort != current.supportedEffort(effort)) return false
+    if (effort != current.level(effort)) return false
     val previousEffort = modelPickerInitialEffort(taskEffort, pending ?: previous)
     return current != previous || effort != previousEffort
 }
@@ -190,9 +186,54 @@ internal fun SessionModelPicker(
     load: suspend () -> List<ModelOption>,
     onConfirm: (ModelOption, String) -> Unit,
     modifier: Modifier = Modifier,
+    favorites: ModelFavorites? = null,
     errorText: (Throwable) -> String = { error ->
         (error as? ModelIssue)?.message ?: tr(R.string.chat_model_incompatible)
     }
+) {
+    var options by remember { mutableStateOf(emptyList<ModelOption>()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(attempt, connected) {
+        error = null
+        if (!connected) {
+            error = tr(R.string.chat_model_reconnect)
+            return@LaunchedEffect
+        }
+        try {
+            val loaded = load()
+            currentCoroutineContext().ensureActive()
+            options = loaded
+            if (loaded.isEmpty()) error = tr(R.string.chat_model_empty)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            error = errorText(e)
+        }
+    }
+
+    UnifiedModelPicker(options, task.effort, busy, favorites, onConfirm, modifier,
+        task = task, connected = connected, error = error, retry = { attempt++ })
+}
+
+@Composable
+internal fun UnifiedModelPicker(
+    options: List<ModelOption>,
+    initialEffort: String?,
+    busy: Boolean,
+    favorites: ModelFavorites?,
+    onConfirm: (ModelOption, String) -> Unit,
+    modifier: Modifier = Modifier,
+    task: Task? = null,
+    connected: Boolean = true,
+    error: String? = null,
+    retry: () -> Unit = {},
+    info: String? = null,
+    readOnly: Boolean = false,
+    resetLabel: String? = null,
+    onReset: (() -> Unit)? = null
 ) {
     val density = LocalDensity.current
     val window = LocalWindowInfo.current
@@ -208,280 +249,180 @@ internal fun SessionModelPicker(
     val spaceForEffort = viewport.contentHeightDp - modelPickerChromeHeightDp(density.fontScale) -
         MODEL_PICKER_MIN_SCROLL_DP
 
-    var options by remember { mutableStateOf(emptyList<ModelOption>()) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var choice by remember { mutableStateOf<ModelOption?>(null) }
-    var effort by remember { mutableStateOf("") }
-    var attempt by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(attempt, connected) {
-        error = null
-        if (!connected) {
-            error = tr(R.string.chat_model_reconnect)
-            return@LaunchedEffect
-        }
+    val previous = remember(options) { modelPickerInitialChoice(options) }
+    val providers = remember(options) { modelPickerProviders(options) }
+    var provider by remember(options) { mutableStateOf<String?>(null) }
+    var choice by remember(options, initialEffort) { mutableStateOf(previous) }
+    var effort by remember(options, initialEffort) { mutableStateOf(modelPickerInitialEffort(initialEffort, previous)) }
+    val scope = rememberCoroutineScope()
+    val source by rememberUpdatedState(favorites)
+    var saved by remember { mutableStateOf<List<SavedModel>?>(null) }
+    var favoriteError by remember { mutableStateOf<String?>(null) }
+    var savingStar by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val loading = options.isEmpty() && error == null
+    val hasFavorites = favorites != null && connected && !readOnly
+    val listState = key(provider) { rememberLazyListState() }
+    suspend fun sync(change: FavoriteChange?) {
         try {
-            val loaded = load()
-            currentCoroutineContext().ensureActive()
-            options = loaded
-            val selected = modelPickerInitialChoice(loaded)
-            choice = selected
-            effort = modelPickerInitialEffort(task.effort, selected)
-            if (loaded.isEmpty()) error = tr(R.string.chat_model_empty)
+            favoriteError = null
+            saved = source?.request(change)
+            // A keyed lazy list otherwise keeps the former first model in place
+            // and hides newly loaded favorites just above the viewport.
+            if (change != null && change.remove == null ||
+                !listState.canScrollBackward && !listState.isScrollInProgress) {
+                listState.requestScrollToItem(0)
+            }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             currentCoroutineContext().ensureActive()
-            error = errorText(e)
+            // A lost write receipt requires a fresh snapshot, never a second mutation.
+            saved = null
+            favoriteError = tr(if (change == null) R.string.model_favorites_read_failed else R.string.model_favorites_unconfirmed)
+        } finally {
+            savingStar = false
         }
     }
+    LaunchedEffect(hasFavorites) {
+        saved = null
+        favoriteError = null
+        if (hasFavorites) sync(null)
+    }
 
-    val active = options.firstOrNull { it.current }
-    val pending = options.firstOrNull { it.pending }
-    val previous = pending ?: active
-    val providers = remember(options) { modelPickerProviders(options) }
-    var provider by remember(options) {
-        mutableStateOf(previous?.providerId ?: providers.firstOrNull()?.providerId)
-    }
-    val visible = remember(options, provider, task.agent) {
-        options.filter { it.providerId == provider }
-            .sortedByDescending { it.agent == (previous?.agent ?: task.agent) }
-    }
-    val sourceLabels = remember(options) { modelPickerSourceLabels(options) }
-    val listState = key(provider) { rememberLazyListState() }
-    val colors = MaterialTheme.colorScheme
+    val visible = remember(options, provider) { options.filter { provider == null || it.providerId == provider } }
+    val sources = remember(visible) { modelPickerSourceLabels(visible) }
     val current = choice
-    val changed = modelPickerCanConfirm(
-        current = current, provider = provider, previous = previous, taskEffort = task.effort,
-        pending = pending, effort = effort, connected = connected, busy = busy
-    )
-    val action = modelPickerActionState(
-        current = current, provider = provider, visible = visible,
-        taskAgent = task.agent, taskProviderId = task.providerId,
-        running = task.running, hasPending = pending != null
-    )
-    val loading = error == null && options.isEmpty()
-    val footerText = when {
-        error != null -> tr(R.string.model_picker_retry)
-        loading -> tr(R.string.model_picker_loading)
-        else -> action.text()
+    val engines = remember(visible, current) { if (current == null) emptyList() else visible.harnessesFor(current) }
+    val lines = remember(visible, saved, current, effort, initialEffort) {
+        pickerLines(visible, saved.orEmpty(), current, effort, initialEffort)
     }
-    val footerEnabled = when {
-        error != null -> connected && !busy
-        loading -> false
-        else -> changed
+    val showHarnesses = engines.size > 1 || current?.unavailable != null && engines.isNotEmpty()
+    val changed = modelPickerCanConfirm(current, provider ?: current?.providerId, previous, initialEffort,
+        previous?.takeIf { it.pending }, effort, connected, busy || savingStar || readOnly)
+    val action = modelPickerActionState(current, provider ?: current?.providerId, visible, task?.agent ?: current?.agent.orEmpty(),
+        task?.providerId ?: current?.providerId, task?.running == true, previous?.pending == true)
+    val enabled = !busy && connected && !readOnly && !savingStar && error == null
+    fun pick(value: ModelPickerPicked) {
+        choice = value.choice
+        effort = value.effort
+    }
+    fun filter(id: String?) {
+        if (provider == id) return
+        provider = id
+        if (id != null && choice?.providerId != id) pick(modelPickerAfterProvider(options, id, initialEffort))
+    }
+
+    @Composable fun Controls() {
+        if (current != null && (showHarnesses || current.efforts.isNotEmpty())) {
+            HorizontalDivider(color = colors.outlineVariant.copy(alpha = .55f))
+            if (showHarnesses) {
+                Text(tr(R.string.model_picker_harness), style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    engines.forEach { option ->
+                        FilterChip(current === option, {
+                            if (current !== option) pick(modelPickerAfterSelect(option, effort, initialEffort))
+                        }, { Text(modelEngine(option.agent)) }, enabled = enabled)
+                    }
+                }
+            }
+            if (current.efforts.isNotEmpty()) {
+                Text(tr(R.string.chat_effort), Modifier.padding(top = 4.dp),
+                    style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                EffortChips(current.efforts, effort, enabled = enabled && current.unavailable == null) { effort = it }
+            }
+        }
     }
 
     Column(modifier.fillMaxWidth().height(viewport.contentHeightDp.dp).padding(horizontal = 16.dp)) {
-        Box(
-            Modifier.fillMaxWidth().padding(top = 4.dp).height((providerHeight - 4.dp).coerceAtLeast(0.dp)),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            if (providers.isNotEmpty()) {
-                LazyRow(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    items(providers, key = { it.providerId }) { source ->
-                        ModelProviderTile(
-                            option = source,
-                            selected = source.providerId == provider,
-                            enabled = !busy,
-                            onClick = {
-                                if (provider != source.providerId) {
-                                    provider = source.providerId
-                                    val picked = modelPickerAfterProvider(options, provider, task)
-                                    choice = picked.choice
-                                    effort = picked.effort
-                                }
-                            }
-                        )
-                    }
+        LazyRow(Modifier.fillMaxWidth().height(providerHeight), horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (providers.size > 1) item {
+                ModelProviderTile(null, provider == null, !busy) { filter(null) }
+            }
+            items(providers, key = { it.providerId }) { entry ->
+                ModelProviderTile(entry, entry.providerId == provider || providers.size == 1, !busy) {
+                    filter(entry.providerId)
                 }
             }
         }
-        LazyColumn(
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            state = listState,
-            contentPadding = PaddingValues(bottom = 4.dp)
-        ) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState, contentPadding = PaddingValues(bottom = 4.dp)) {
+            if (onReset != null && resetLabel != null) item {
+                TextButton(onClick = onReset, enabled = !busy && !savingStar) { Text(resetLabel) }
+            }
+            if (info != null) item {
+                Text(info, Modifier.padding(vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant)
+            }
             when {
-                error != null -> item(key = "message:error") {
-                    Text(
-                        error.orEmpty(),
-                        Modifier.fillMaxWidth().padding(vertical = 18.dp),
-                        color = colors.error,
-                        style = MaterialTheme.typography.bodyMedium,
-                        textAlign = TextAlign.Center
-                    )
+                error != null -> item {
+                    Text(error, Modifier.fillMaxWidth().padding(vertical = 18.dp), color = colors.error,
+                        style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
                 }
-                loading -> item(key = "message:loading") {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 18.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(tr(R.string.chat_model_loading), style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant)
-                    }
+                loading -> item {
+                    Text(tr(R.string.chat_model_loading), Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
                 }
-                options.isNotEmpty() -> {
-                    items(visible, key = { modelPickerOptionKey(it) }) { option ->
-                        val key = modelPickerOptionKey(option)
-                        val source = sourceLabels[key]
-                        val engine = if (source == null && option.agent != task.agent)
-                            modelEngine(option.agent) else null
-                        ModelPickerRow(
-                            option = option,
-                            selected = current == option,
-                            source = source,
-                            engine = engine,
-                            enabled = !busy && option.unavailable == null,
-                            onClick = {
-                                if (choice != option) {
-                                    val picked = modelPickerAfterSelect(option, effort, task)
-                                    choice = picked.choice
-                                    effort = picked.effort
-                                }
-                            }
-                        )
-                        // A compact landscape window can scroll the controls with the selected row.
-                        if (spaceForEffort < 52f && option == current && option.efforts.isNotEmpty()) {
-                            EffortChips(option.efforts, effort, enabled = !busy && connected && option.unavailable == null) {
-                                effort = it
-                            }
+                else -> {
+                    if (favoriteError != null) item {
+                        TextButton(onClick = { scope.launch { sync(null) } }, enabled = !busy && !savingStar) {
+                            Text(favoriteError.orEmpty(), style = MaterialTheme.typography.labelMedium)
                         }
                     }
+                    items(lines, key = { it.key }) { line ->
+                        val option = line.option
+                        val favorite = line.favorite
+                        val config = option.favoriteConfig(line.effort)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f)) {
+                                val sourceName = sources[modelPickerOptionKey(option)] ?: option.providerName
+                                ModelPickerRow(line, initialEffort, sourceName, enabled && option.unavailable == null) {
+                                    if (!line.selected) pick(ModelPickerPicked(option, line.effort))
+                                }
+                            }
+                            if (saved != null && config != null) {
+                                val label = tr(if (favorite == null) R.string.model_favorite_add else R.string.model_favorite_remove,
+                                    option.label, modelEngine(option.agent), effortName(line.effort))
+                                IconButton(enabled = enabled, onClick = {
+                                    if (!savingStar) {
+                                        savingStar = true
+                                        scope.launch {
+                                            sync(FavoriteChange(favorite?.config ?: config, favorite))
+                                        }
+                                    }
+                                }) {
+                                    Icon(if (favorite == null) Icons.Rounded.StarOutline else Icons.Rounded.Star,
+                                        label, Modifier.size(21.dp), tint = if (favorite == null) colors.onSurfaceVariant else colors.primary)
+                                }
+                            }
+                        }
+                        if (spaceForEffort < 108f && line.selected) Controls()
+                    }
                 }
             }
         }
-        // Keep the controls reachable without having to scroll past every available model.
-        if (spaceForEffort >= 52f && error == null && current != null && current.efforts.isNotEmpty()) {
-            Column(Modifier.fillMaxWidth().heightIn(max = spaceForEffort.dp)) {
-                HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.55f))
-                if (spaceForEffort >= 48f + 30f * density.fontScale) {
-                    Text(tr(R.string.chat_effort), Modifier.padding(top = 4.dp),
-                        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                }
-                EffortChips(current.efforts, effort, enabled = !busy && connected && current.unavailable == null) {
-                    effort = it
+        if (spaceForEffort >= 108f && error == null && current != null) {
+            key(current.providerId, current.model, current.agent) {
+                Column(Modifier.fillMaxWidth().heightIn(max = spaceForEffort.dp).verticalScroll(rememberScrollState())) {
+                    Controls()
                 }
             }
         }
-        Box(
-            Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 6.dp).height(footerHeight),
-            contentAlignment = Alignment.Center
-        ) {
-            Button(
-                onClick = {
-                    if (error != null) attempt++
-                    else current?.let { onConfirm(it, effort) }
-                },
-                enabled = footerEnabled,
+        Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(footerHeight), contentAlignment = Alignment.Center) {
+            Button(onClick = {
+                if (error != null) retry()
+                else if (changed && current != null) onConfirm(current, effort)
+            }, enabled = if (error != null) connected && !busy && !savingStar else changed,
                 modifier = Modifier.fillMaxWidth().height(footerHeight),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
-            ) {
-                Text(footerText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)) {
+                Text(when {
+                    error != null -> tr(R.string.model_picker_retry)
+                    loading -> tr(R.string.model_picker_loading)
+                    readOnly -> tr(R.string.model_picker_unavailable)
+                    else -> action.text()
+                }, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-    }
-}
-
-@Composable
-private fun ModelProviderTile(
-    option: ModelOption,
-    selected: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    Box(
-        Modifier
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(if (selected) colors.primaryContainer else colors.surfaceContainerLow)
-            .then(if (selected) Modifier.border(1.dp, colors.primary, CircleShape) else Modifier)
-            .semantics { contentDescription = option.providerName }
-            .selectable(selected = selected, enabled = enabled, role = Role.Tab, onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        ProviderIcon(option, Modifier.size(24.dp))
-    }
-}
-
-@Composable
-private fun ModelPickerRow(
-    option: ModelOption,
-    selected: Boolean,
-    source: String?,
-    engine: String?,
-    enabled: Boolean,
-    onClick: () -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    val description = buildList {
-        add(option.label)
-        source?.takeIf { it.isNotBlank() }?.let(::add)
-        engine?.takeIf { it.isNotBlank() }?.let(::add)
-        if (option.current) add(tr(R.string.model_picker_current))
-        if (option.pending) add(tr(R.string.model_picker_pending))
-        option.unavailable?.takeIf { it.isNotBlank() }?.let(::add)
-    }.joinToString(", ")
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
-            .semantics { contentDescription = description }
-            .heightIn(min = 48.dp)
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    option.label,
-                    modifier = Modifier.weight(1f, fill = false),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (option.unavailable == null) colors.onSurface else colors.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (option.current) ModelPickerBadge(tr(R.string.model_picker_current), colors.secondary)
-                if (option.pending) ModelPickerBadge(tr(R.string.model_picker_pending), colors.primary)
-            }
-            val hint = listOfNotNull(source, engine).filter { it.isNotBlank() }.distinct().joinToString(" · ")
-            if (hint.isNotEmpty()) {
-                Text(hint, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            option.unavailable?.takeIf { it.isNotBlank() }?.let { reason ->
-                Text(reason, style = MaterialTheme.typography.bodySmall, color = colors.error,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        if (selected) {
-            Icon(Icons.Rounded.Check, null, Modifier.size(20.dp), tint = colors.primary)
-        }
-    }
-}
-
-@Composable
-private fun ModelPickerBadge(text: String, color: androidx.compose.ui.graphics.Color) {
-    val colors = MaterialTheme.colorScheme
-    Box(
-        Modifier.background(colors.surfaceContainerHigh, CircleShape).padding(horizontal = 5.dp, vertical = 1.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text,
-            color = color,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
-            maxLines = 1
-        )
     }
 }

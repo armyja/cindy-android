@@ -9,4 +9,10 @@
     <string name="model_picker_choose">Choose</string>
     <string name="model_picker_loading">Loading</string>
     <string name="model_picker_retry">Retry</string>
+    <string name="model_all_providers">All providers</string>
+    <string name="model_picker_harness">Harness</string>
+    <string name="model_favorite_add">Favorite %1$s · %2$s %3$s</string>
+    <string name="model_favorite_remove">Remove favorite %1$s · %2$s %3$s</string>
+    <string name="model_favorites_read_failed">Favorites unavailable. Tap to retry</string>
+    <string name="model_favorites_unconfirmed">Change unconfirmed. Tap to check</string>
 </resources>

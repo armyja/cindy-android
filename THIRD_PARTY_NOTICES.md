@@ -8,6 +8,7 @@ Cindy Lite 参考 [Cindy](https://github.com/makecindy/cindy) 的公开协议实
 | --- | --- |
 | [AndroidX Compose](https://github.com/androidx/androidx/tree/androidx-main/compose) | [BOM](https://developer.android.com/develop/ui/compose/bom) 2025.05.01，Material 3 1.3.2，Material Icons Extended 1.7.8，UI 和 UI Tooling Preview 1.8.2 |
 | [AndroidX Activity Compose](https://github.com/androidx/androidx/tree/androidx-main/activity) | 1.10.1 |
+| [AndroidX ExifInterface](https://github.com/androidx/androidx/tree/androidx-main/exifinterface) | 1.4.2 |
 | [AndroidX Graphics Path](https://github.com/androidx/androidx/tree/androidx-main/graphics/graphics-path) | 1.0.1 |
 | [AndroidX Lifecycle](https://github.com/androidx/androidx/tree/androidx-main/lifecycle) 的 Runtime Compose 和 ViewModel Compose | 2.9.0 |
 | [Kotlin 标准库](https://github.com/JetBrains/kotlin) | 2.1.21 |

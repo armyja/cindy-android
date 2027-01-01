@@ -33,6 +33,7 @@ import dev.armyja.cindylite.im.CHAT_FILE_STUB
 import dev.armyja.cindylite.im.CHAT_MARKDOWN
 import dev.armyja.cindylite.im.isChatMarkdown
 import dev.armyja.cindylite.tasks.TaskAttachment
+import dev.armyja.cindylite.tasks.PictureSize
 import dev.armyja.cindylite.tr
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -65,18 +66,7 @@ internal fun GroupMediaPicker(group: Conversations) {
             Text(tr(R.string.chat_add), Modifier.padding(horizontal = 20.dp),
                 style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(2.dp))
-            Command(Icons.Rounded.Image, tr(R.string.chat_photos_videos)) {
-                menu = false
-                picker(true)
-            }
-            Command(Icons.Rounded.PhotoCamera, tr(R.string.chat_camera)) {
-                menu = false
-                camera()
-            }
-            Command(Icons.Rounded.Folder, tr(R.string.chat_files)) {
-                menu = false
-                picker(false)
-            }
+            AttachmentCommands(picker, camera) { menu = false }
             Spacer(Modifier.height(12.dp))
         }
     }
@@ -100,67 +90,79 @@ internal fun GroupPreview(group: Conversations) {
 @Composable
 internal fun CloudMedia(
     ids: List<String>, labels: Map<String, String>, ready: Boolean, mine: Boolean,
-    taskGallery: Boolean = false,
+    taskGallery: Boolean = false, sizeOf: (String) -> PictureSize? = { null },
     load: suspend (String, Boolean) -> TaskAttachment?
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val edge = when {
-        taskGallery && ids.size == 1 -> 218.dp
-        taskGallery || ids.size == 1 -> 156.dp
-        else -> 118.dp
+    val multiple = ids.size > 1
+    val maxHeight = when {
+        taskGallery -> if (multiple) 156.dp else 250.dp
+        else -> if (multiple) 118.dp else 202.dp
     }
     val latest by rememberUpdatedState(load)
-    LazyRow(Modifier.fillMaxWidth().padding(vertical = 3.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp, if (mine) Alignment.End else Alignment.Start)) {
-        items(ids.distinct(), key = { it }) { id ->
-            var retry by remember { mutableIntStateOf(0) }
-            var file by remember(id, ready, retry) { mutableStateOf<TaskAttachment?>(null) }
-            var done by remember(id, ready, retry) { mutableStateOf(false) }
-            var failure by remember(id, ready, retry) { mutableStateOf<String?>(null) }
-            LaunchedEffect(id, ready, retry, lifecycle) {
-                if (ready) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                    if (done) return@repeatOnLifecycle
-                    try {
-                        file = latest(id, true)?.takeIf {
-                            it.isImagePreview() || it.mime == CHAT_MARKDOWN || it.mime == CHAT_FILE_STUB
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val limit = minOf(maxWidth, if (taskGallery) 338.dp else 278.dp)
+        LazyRow(Modifier.fillMaxWidth().padding(vertical = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, if (mine) Alignment.End else Alignment.Start)) {
+            items(ids.distinct(), key = { it }) { id ->
+                // A URL without dimensions gets a fixed height for this visit. Only
+                // its width changes during decode. A later visit can use cached bounds.
+                val hint = remember(id) { sizeOf(id) }
+                val frame = if (hint == null) PictureFrame(limit, when {
+                    multiple -> maxHeight
+                    taskGallery -> minOf(188.dp, limit * .625f)
+                    else -> minOf(152.dp, limit * .6f)
+                }) else pictureFrame(hint, limit, maxHeight)
+                var retry by remember { mutableIntStateOf(0) }
+                var file by remember(id, ready, retry) { mutableStateOf<TaskAttachment?>(null) }
+                var done by remember(id, ready, retry) { mutableStateOf(false) }
+                var failure by remember(id, ready, retry) { mutableStateOf<String?>(null) }
+                LaunchedEffect(id, ready, retry, lifecycle) {
+                    if (ready) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        if (done) return@repeatOnLifecycle
+                        try {
+                            file = latest(id, true)?.takeIf {
+                                it.isImagePreview() || it.mime == CHAT_MARKDOWN || it.mime == CHAT_FILE_STUB
+                            }
+                        } catch (error: java.io.IOException) {
+                            failure = error.message
                         }
-                    } catch (error: java.io.IOException) {
-                        failure = error.message
+                        done = true
                     }
-                    done = true
                 }
-            }
-            val item = file
-            val colors = MaterialTheme.colorScheme
-            when {
-                item?.mime == CHAT_MARKDOWN -> CloudMarkdown(item) { latest(id, false) }
-                item?.mime == CHAT_FILE_STUB -> CloudFileCard(item.name, ready,
-                    load = { latest(id, false) })
-                item != null -> AttachmentPreview(item, edge = edge, original = { latest(id, false) })
-                !done && isChatMarkdown(labels[id].orEmpty(), null) ->
-                    MarkdownFileRow(labels[id].orEmpty(), null)
-                else -> {
-                    val canRetry = done && failure != tr(R.string.lite_image_unsupported) &&
-                        failure != tr(R.string.lite_image_size) &&
-                        failure != tr(R.string.chat_markdown_large) &&
-                        failure != tr(R.string.chat_file_too_large)
-                    Surface(onClick = { retry++ }, enabled = canRetry, shape = RoundedCornerShape(13.dp),
-                        color = colors.surfaceContainerHigh, modifier = Modifier.size(edge)) {
-                        Column(Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
-                            horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(if (done) Icons.AutoMirrored.Rounded.InsertDriveFile else Icons.Rounded.Image, null,
-                                tint = colors.onSurfaceVariant)
-                            if (done) {
-                                Text(labels[id] ?: tr(if (taskGallery) R.string.lite_image else R.string.lite_file),
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.bodySmall)
-                                failure?.let {
-                                    Text(it, style = MaterialTheme.typography.labelSmall, maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis)
+                val item = file
+                val colors = MaterialTheme.colorScheme
+                when {
+                    item?.mime == CHAT_MARKDOWN -> CloudMarkdown(item) { latest(id, false) }
+                    item?.mime == CHAT_FILE_STUB -> CloudFileCard(item.name, ready,
+                        load = { latest(id, false) })
+                    item != null -> AttachmentPreview(item, frame = frame, original = { latest(id, false) })
+                    !done && isChatMarkdown(labels[id].orEmpty(), null) ->
+                        MarkdownFileRow(labels[id].orEmpty(), null)
+                    else -> {
+                        val canRetry = done && failure != tr(R.string.lite_image_unsupported) &&
+                            failure != tr(R.string.lite_image_size) &&
+                            failure != tr(R.string.chat_markdown_large) &&
+                            failure != tr(R.string.chat_file_too_large)
+                        Surface(onClick = { retry++ }, enabled = canRetry, shape = RoundedCornerShape(13.dp),
+                            color = if (done) colors.surfaceContainerHigh else colors.surfaceContainerLow,
+                            modifier = Modifier.size(if (done) limit else frame.width, if (done) 112.dp else frame.height)) {
+                            Column(Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(if (done) Icons.AutoMirrored.Rounded.InsertDriveFile else Icons.Rounded.Image, null,
+                                    tint = colors.onSurfaceVariant)
+                                if (done) {
+                                    Text(labels[id] ?: tr(if (taskGallery) R.string.lite_image else R.string.lite_file),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodySmall)
+                                    failure?.let {
+                                        Text(it, style = MaterialTheme.typography.labelSmall, maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (canRetry) Text(tr(R.string.wb_retry),
+                                        style = MaterialTheme.typography.labelMedium, color = colors.primary)
                                 }
-                                if (canRetry) Text(tr(R.string.wb_retry),
-                                    style = MaterialTheme.typography.labelMedium, color = colors.primary)
                             }
                         }
                     }

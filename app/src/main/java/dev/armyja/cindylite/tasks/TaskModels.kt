@@ -78,7 +78,8 @@ data class Message(
     // Peer blobs and cloud chat media IDs belong to different transports.
     val taskImages: List<String> = emptyList(),
     val deliveredFiles: List<DeliveredFile> = emptyList(),
-    val orcaSenderSessionId: String? = null
+    val orcaSenderSessionId: String? = null,
+    val pictureSizes: Map<String, PictureSize> = emptyMap()
 )
 
 // JSONObject.optString may return the literal string "null" for a JSON null on Android.
@@ -189,7 +190,8 @@ internal fun JSONObject.message(): Message? {
         (content is String || fields?.string("text") == body) &&
         (isNull("agentMeta") || meta != null && meta.isOwnerInput())
     return Message(id, displayRole, body, millis("createdAt") ?: 0, client, author = orca?.author, tool = tool,
-        taskImages = images, canFork = own, canEdit = own && (fields == null || fields.isPlainInput()),
+        taskImages = images, pictureSizes = pictureSizes(content, images),
+        canFork = own, canEdit = own && (fields == null || fields.isPlainInput()),
         orcaSenderSessionId = orca?.senderSessionId)
 }
 

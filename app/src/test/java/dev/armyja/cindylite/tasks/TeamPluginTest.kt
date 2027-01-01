@@ -165,10 +165,15 @@ class TeamPluginTest : LocalizedTest() {
         assertEquals("maker:worker:dispatch-ui-assignment", writes.last().first)
         assertEquals("执行插件任务", writes.last().second.getString(2))
 
-        val created = api.create(task, "reviewer", "复核插件任务", model = plugin)
+        assertEquals(listOf("low", "high"), plugin.efforts)
+        val beforeInvalid = writes.size
+        assertTrue(runCatching { api.create(task, "reviewer", "", model = plugin.copy(effort = "max")) }.isFailure)
+        assertEquals(beforeInvalid, writes.size)
+        val created = api.create(task, "reviewer", "复核插件任务", model = plugin.copy(effort = "low"))
         assertEquals(2, created.workers.size)
         val createBody = writes.filter { it.first == "maker:worker:create" }.single().second.getJSONObject(0)
         assertEquals("acp", createBody.getString("agent"))
+        assertEquals("low", createBody.getString("effort"))
         assertEquals("gemini-3-pro", createBody.getString("model"))
         assertEquals("acp-plugin:_root__cindy-antigravity-acp:agy", createBody.getString("providerId"))
         assertEquals("auto", createBody.getString("workerPermissionMode"))

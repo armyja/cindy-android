@@ -1,6 +1,8 @@
 package dev.armyja.cindylite.im
 
 import dev.armyja.cindylite.R
+import dev.armyja.cindylite.tasks.PictureSize
+import dev.armyja.cindylite.tasks.pictureSize
 import dev.armyja.cindylite.tr
 import org.json.JSONArray
 import org.json.JSONObject
@@ -41,7 +43,8 @@ data class ChatLine(
     internal val roomId: String? = null,
     val canDelete: Boolean = false,
     internal val imported: Boolean = false,
-    internal val mentionsSelf: Boolean = false
+    internal val mentionsSelf: Boolean = false,
+    internal val pictureSizes: Map<String, PictureSize> = emptyMap()
 )
 
 /** Messages are oldest first. The opaque decimal cursor may exceed Long.MAX_VALUE. */
@@ -123,6 +126,7 @@ internal fun JSONObject.chatLine(self: String, roomId: String, threadRootId: Str
     val blocks = optJSONArray("content") ?: invalidResponse()
     val parts = ArrayList<String>()
     val media = linkedMapOf<String, String>()
+    var sizes: MutableMap<String, PictureSize>? = null
     val descriptions = linkedSetOf<String>()
     val title = field("title")?.takeIf { threadRootId == null }
     title?.let { parts.add(it) }
@@ -149,6 +153,10 @@ internal fun JSONObject.chatLine(self: String, roomId: String, threadRootId: Str
                     tr(R.string.lite_attachment_named, label)
                 } else {
                     media.putIfAbsent(id, label)
+                    block.pictureSize()?.let {
+                        if (sizes == null) sizes = mutableMapOf()
+                        sizes?.putIfAbsent(id, it)
+                    }
                     if (caption != null && !filenameSuffix.containsMatchIn(caption)) descriptions.add(caption)
                     null
                 }
@@ -197,6 +205,6 @@ internal fun JSONObject.chatLine(self: String, roomId: String, threadRootId: Str
         opt("locked") == true, revision, editable, if (editable) words.joinToString("\n") else "", quote, roomId, canDelete,
         opt("origin") == "import", optJSONArray("mentions")?.let { ids ->
             (0 until ids.length()).any { ids.opt(it) == self }
-        } == true
+        } == true, sizes.orEmpty()
     )
 }

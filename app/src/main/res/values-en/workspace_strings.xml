@@ -176,7 +176,6 @@
     <string name="wb_glass">Frosted tab bar</string>
     <string name="archive_load_failed">Could not load archives on some computers</string>
     <string name="wb_unread">Unread messages</string>
-    <string name="account_open_drawer">Open account menu</string>
     <string name="roster_search">Search buddies and groups</string>
     <string name="roster_no_match">No matching buddies or groups</string>
 </resources>

@@ -4,7 +4,6 @@ import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -32,11 +31,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.TaskAttachment
+import dev.armyja.cindylite.tasks.PictureSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -95,24 +96,39 @@ private fun preview(bytes: ByteArray, maxEdge: Int): Preview? {
     return decoded
 }
 
+internal data class PictureFrame(val width: Dp, val height: Dp)
+
+/** Fit the oriented image into the available space without stretching its short side. */
+internal fun pictureFrame(size: PictureSize?, maxWidth: Dp, maxHeight: Dp): PictureFrame {
+    val ratio = if (size == null) 4f / 3f else size.width.toFloat() / size.height
+    val width = minOf(maxWidth, maxHeight * ratio)
+    return PictureFrame(width.coerceAtLeast(1.dp), minOf(maxHeight, width / ratio).coerceAtLeast(1.dp))
+}
+
 @Composable
 internal fun AttachmentPreview(file: TaskAttachment, onRemove: (() -> Unit)? = null,
-                               edge: androidx.compose.ui.unit.Dp = 72.dp,
+                               frame: PictureFrame? = null,
                                original: (suspend () -> TaskAttachment?)? = null) {
     var expanded by remember(file.bytes) { mutableStateOf(false) }
     val thumbnail = preview(file.bytes, if (original == null) 320 else 512)
     val photo = thumbnail?.image
     val shape = RoundedCornerShape(13.dp)
     val colors = MaterialTheme.colorScheme
-    Box(Modifier.size(edge).clip(shape).background(colors.surfaceContainerHigh)
-        .border(1.dp, colors.outlineVariant.copy(alpha = .6f), shape)) {
-        Box(Modifier.fillMaxSize().clickable(enabled = photo != null, onClickLabel = tr(R.string.wb_view_full)) {
+    val actual = remember(photo) { photo?.let { PictureSize.of(it.width, it.height) } }
+    if (actual != null && file.pictureSize == null) SideEffect { file.pictureSize = actual }
+    val bounds = frame ?: remember(file.bytes) { pictureFrame(file.pictureSize, 124.dp, 72.dp) }
+    val image = if (actual == null) bounds else pictureFrame(actual, bounds.width, bounds.height)
+    Box(Modifier.widthIn(min = if (onRemove == null) 0.dp else 36.dp).height(bounds.height),
+        contentAlignment = Alignment.Center) {
+        Box(Modifier.size(image.width, image.height).clip(shape)
+            .then(if (photo == null) Modifier.background(colors.surfaceContainerHigh) else Modifier)
+            .clickable(enabled = photo != null, onClickLabel = tr(R.string.wb_view_full)) {
             expanded = true
         }, contentAlignment = Alignment.Center) {
             when {
                 photo != null -> Image(photo, if (original == null) tr(R.string.wb_image_pending, file.name)
                     else tr(R.string.wb_chat_image, file.name), Modifier.fillMaxSize(),
-                    contentScale = if (original == null) ContentScale.Crop else ContentScale.Fit)
+                    contentScale = ContentScale.Fit)
                 thumbnail == null -> Unit
                 else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Rounded.BrokenImage, file.name, Modifier.size(21.dp), tint = colors.onSurfaceVariant)

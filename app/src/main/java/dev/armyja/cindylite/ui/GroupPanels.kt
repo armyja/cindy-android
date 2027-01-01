@@ -349,7 +349,8 @@ internal fun GroupThreadHeader(root: ChatLine, onBack: (() -> Unit)? = null, sta
                 SelectionContainer { MarkdownBody(root.text, startsInCode = false, error = false) }
             }
             if (root.imageIds.isNotEmpty()) item {
-                if (state != null) CloudMedia(root.imageIds, root.mediaLabels, state.ready, root.mine, load = state::preview)
+                if (state != null) CloudMedia(root.imageIds, root.mediaLabels, state.ready, root.mine,
+                    sizeOf = { root.pictureSizes[it] ?: state.previewSize(it) }, load = state::preview)
                 else Text(tr(R.string.lite_attachment))
             }
         }

@@ -16,7 +16,10 @@ data class TeamDevice(
 data class TeamModel(
     val agent: String, val providerId: String, val providerName: String,
     val model: String, val label: String, internal val deviceId: String = "",
-    internal val defaultEffort: String = ""
+    internal val defaultEffort: String = "",
+    internal val efforts: List<String> = emptyList(),
+    internal val effort: String? = null,
+    internal val providerIcon: ProviderIconInfo = providerIconInfo(providerId, providerName)
 )
 
 internal val teamDeviceId = Regex("[A-Za-z0-9_.:-]{1,128}")
@@ -66,6 +69,7 @@ internal suspend fun readTeamModelsForDevice(rpc: TaskRpc, deviceId: String): Li
                 provider.optBoolean("removed") || provider.optBoolean("hidden") ||
                 provider.optBoolean("subscriptionPoolAlias") || id.startsWith("acp-plugin:")) continue
             val name = provider.string("name") ?: provider.string("displayName") ?: id
+            val icon = providerIconInfo(id, name, provider.string("logoKind"), provider.string("customIcon"))
             val routes = provider.optJSONObject("routing") ?: continue
             val declared = provider.optJSONArray("agents")
             for (agent in agents) {
@@ -78,8 +82,13 @@ internal suspend fun readTeamModelsForDevice(rpc: TaskRpc, deviceId: String): Li
                     val visible = overrides?.opt("$agent:$id:$model") as? Boolean
                         ?: entry.optBoolean("defaultEnabled", true)
                     if (!visible || !entry.selectableChatModel(provider)) continue
+                    val levels = entry.optJSONArray("efforts")?.let { array ->
+                        (0 until array.length()).mapNotNull { array.opt(it) as? String }
+                    }?.filter { it.isNotBlank() && it.length <= 64 && it.none(Char::isISOControl) }?.distinct().orEmpty()
                     choices.add(TeamModel(agent, id, name, model,
-                        entry.string("displayName") ?: entry.string("name") ?: model, deviceId))
+                        entry.string("name") ?: entry.string("displayName") ?: model, deviceId,
+                        defaultEffort = entry.string("defaultEffort")?.takeIf { it in levels }.orEmpty(),
+                        efforts = levels, providerIcon = icon))
                 }
             }
         }
@@ -105,7 +114,7 @@ private suspend fun TaskRpc.pluginTeamModels(deviceId: String, agents: List<Stri
         TeamModel(
             agent = "acp", providerId = option.providerId, providerName = option.providerName,
             model = option.model, label = option.label, deviceId = deviceId,
-            defaultEffort = option.defaultEffort
+            defaultEffort = option.defaultEffort, efforts = option.efforts, providerIcon = option.providerIcon
         )
     }
     if (candidates.isEmpty()) return emptyList()

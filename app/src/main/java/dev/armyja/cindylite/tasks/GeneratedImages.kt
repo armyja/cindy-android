@@ -166,3 +166,48 @@ private inline fun String.forEachImage(accept: (Int, Int, String) -> Unit) {
         }
     }
 }
+
+/** Only a layout hint for already authorized image references. Never used to allocate pixels. */
+@ConsistentCopyVisibility
+data class PictureSize private constructor(val width: Int, val height: Int) {
+    companion object {
+        fun of(width: Number?, height: Number?): PictureSize? {
+            fun pixel(value: Number?): Int? {
+                val n = value?.toDouble() ?: return null
+                return n.toInt().takeIf { it in 1..32768 && it.toDouble() == n }
+            }
+            val w = pixel(width) ?: return null
+            val h = pixel(height) ?: return null
+            return if (w.toLong() * h <= 64_000_000L) PictureSize(w, h) else null
+        }
+    }
+}
+
+internal fun JSONObject.pictureSize(): PictureSize? {
+    fun read(row: JSONObject) = PictureSize.of(row.opt("width") as? Number, row.opt("height") as? Number)
+    return read(this) ?: optJSONObject("dimensions")?.let(::read) ?: optJSONObject("metadata")?.let(::read)
+}
+
+internal fun pictureSizes(content: Any?, visible: List<String>, tool: Boolean = false): Map<String, PictureSize> {
+    if (visible.isEmpty() || content is String && !tool) return emptyMap()
+    val sizes = mutableMapOf<String, PictureSize>()
+    val allowed = visible.toHashSet()
+    fun visit(item: Any?, depth: Int) {
+        if (depth > 5 || sizes.size == allowed.size) return
+        when (item) {
+            is JSONArray -> item.objects().take(128).forEach { visit(it, depth + 1) }
+            is JSONObject -> {
+                val id = item.string("url") ?: item.string("imageUrl") ?: item.string("xdt_image_url")
+                    ?: item.optJSONObject("source")?.string("url") ?: item.optJSONObject("image_url")?.string("url")
+                if (id != null && id in allowed) item.pictureSize()?.let { sizes.putIfAbsent(id, it) }
+                visit(item.opt("images"), depth + 1)
+                if (tool) {
+                    visit(item.opt("cindy_process_media"), depth + 1)
+                    visit(item.opt("result"), depth + 1)
+                } else visit(item.opt("content"), depth + 1)
+            }
+        }
+    }
+    visit(if (tool) resultPayload(content) else content, 0)
+    return sizes
+}

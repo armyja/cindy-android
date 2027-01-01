@@ -2,8 +2,6 @@ package dev.armyja.cindylite.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,7 +21,9 @@ import androidx.compose.ui.unit.dp
 import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.explain
+import dev.armyja.cindylite.tasks.ModelFavorites
 import dev.armyja.cindylite.tasks.NewTaskOption
+import dev.armyja.cindylite.tasks.modelFavorites
 import dev.armyja.cindylite.tr
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -105,6 +105,7 @@ internal fun NewTaskPermissionPreference(vm: LiteModel) {
 
 private fun NewTaskOption.identity() = arrayListOf(model.providerId, model.agent, model.model)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateTask(vm: LiteModel) = key(vm.account, vm.computer?.id) {
     val rpc = vm.sessionRpc.takeIf { vm.connected }
@@ -159,7 +160,9 @@ fun CreateTask(vm: LiteModel) = key(vm.account, vm.computer?.id) {
                     rpc == null -> R.string.create_model
                     else -> R.string.chat_model_loading
                 })
-                SettingRow(label, model?.let { modelEngine(it.agent) }.orEmpty(),
+                SettingRow(label, model?.let {
+                    listOfNotNull(modelEngine(it.agent), effort.takeIf(String::isNotEmpty)?.let(::effortName)).joinToString(" · ")
+                }.orEmpty(),
                     enabled && options.isNotEmpty(), { showModel = true }) {
                     if (model != null) ProviderIcon(model, Modifier.size(28.dp))
                     else Icon(Icons.Rounded.Hub, null, Modifier.size(22.dp), tint = colors.onSurfaceVariant)
@@ -175,10 +178,6 @@ fun CreateTask(vm: LiteModel) = key(vm.account, vm.computer?.id) {
             }
         }
         if (!valid && options.isNotEmpty()) Text(tr(R.string.create_reselect), color = colors.error, style = type.bodySmall)
-        if (model != null && model.efforts.isNotEmpty()) {
-            Text(tr(R.string.chat_effort), color = colors.onSurfaceVariant, style = type.labelMedium)
-            EffortChips(model.efforts, effort) { if (enabled) effort = it }
-        }
         OutlinedTextField(dir, { dir = it }, Modifier.fillMaxWidth(), enabled = enabled, singleLine = true,
             label = { Text(tr(R.string.wb_working_dir)) },
             placeholder = { Text(tr(R.string.wb_working_dir_hint)) }, shape = card,
@@ -198,47 +197,27 @@ fun CreateTask(vm: LiteModel) = key(vm.account, vm.computer?.id) {
         dir = it
         projectPicker = false
     }
-    if (showModel && options.isNotEmpty()) CreationModels(options, selected, { showModel = false }) {
-        if (selected != it || !valid) pick(it)
-        showModel = false
+    if (showModel && options.isNotEmpty() && rpc != null) {
+        val rows = remember(options, selected) { options.map { it.model.copy(current = it === selected) } }
+        LiteModalBottomSheet(onDismissRequest = { showModel = false }, containerColor = colors.surface,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            UnifiedModelPicker(rows, effort, !enabled, ModelFavorites { change ->
+                check(vm.connected && !vm.signingOut && vm.sessionRpc === rpc)
+                rpc.modelFavorites(change)
+            }, onConfirm = confirm@{ chosen, level ->
+                val target = options.singleOrNull {
+                    it.model.agent == chosen.agent && it.model.providerId == chosen.providerId &&
+                        it.model.model == chosen.model && it.model.level(level) == level
+                } ?: return@confirm
+                if (selected != target || !valid) pick(target)
+                effort = level
+                showModel = false
+            })
+        }
     }
     if (showPermission && selected != null) PermissionPicker(selected.permissions, permission, false,
         { showPermission = false }) {
         permission = it
         showPermission = false
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun CreationModels(options: List<NewTaskOption>, selected: NewTaskOption?,
-                           dismiss: () -> Unit, pick: (NewTaskOption) -> Unit) {
-    val providers = remember(options) { options.map { it.model }.distinctBy { it.providerId } }
-    var provider by remember(options) { mutableStateOf(selected?.model?.providerId ?: providers.first().providerId) }
-    val rows = remember(options, provider) { options.filter { it.model.providerId == provider } }
-    LiteModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp).navigationBarsPadding()) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(tr(R.string.chat_provider), style = type.labelMedium, color = colors.onSurfaceVariant)
-                Text(rows.first().model.providerName, Modifier.weight(1f), style = type.titleSmall, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis)
-            }
-            ProviderStrip(providers, provider) { provider = it.providerId }
-            HorizontalDivider()
-            key(provider) {
-                LazyColumn(Modifier.weight(1f, false).heightIn(max = 384.dp)) {
-                    items(rows) { option ->
-                        Row(Modifier.fillMaxWidth().selectable(option == selected, role = Role.RadioButton) {
-                            pick(option)
-                        }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(option.model.label, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(modelEngine(option.model.agent), color = colors.onSurfaceVariant, style = type.labelSmall)
-                            if (option == selected) Icon(Icons.Rounded.Check, tr(R.string.chat_model_selected), tint = colors.primary)
-                        }
-                    }
-                }
-            }
-        }
     }
 }

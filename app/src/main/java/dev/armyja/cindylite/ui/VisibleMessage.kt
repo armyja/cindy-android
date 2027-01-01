@@ -3,6 +3,7 @@ package dev.armyja.cindylite.ui
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.lifecycle.Lifecycle
@@ -14,13 +15,16 @@ import dev.armyja.cindylite.tasks.TASK_READ_DWELL_MS
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
+// A Worker preview hides the Lead even though they share a focused Android window.
+internal val LocalConversationCovered = compositionLocalOf { false }
+
 /** Only the rendered end of a foreground conversation owns read receipts. A cached
  * page, search anchor, transient fling or a hidden window cannot acknowledge messages. */
 @Composable
 internal fun VisibleMessage(
     list: LazyListState, rowKey: String, messageId: String?, controller: LiteModel?, room: Conversations?
 ) {
-    if (LocalDrawerCover.current || messageId == null || messageId.startsWith("pending/")) return
+    if (LocalConversationCovered.current || messageId == null || messageId.startsWith("pending/")) return
     val synced = controller?.syncedTail
     if (room == null && (synced == null || synced.message != messageId)) return
     if (room != null && !room.ready) return

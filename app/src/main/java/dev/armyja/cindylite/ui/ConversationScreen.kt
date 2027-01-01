@@ -9,8 +9,11 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.LiteModel
-import dev.armyja.cindylite.im.CompanionActor
 import dev.armyja.cindylite.tasks.BuddyModelTarget
+import dev.armyja.cindylite.tasks.buddyModelStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import dev.armyja.cindylite.tasks.Task
 
 @Composable
@@ -22,8 +25,26 @@ fun ConversationScreen(vm: LiteModel) {
         Task(room.key, room.name, null, "", kind, 0L, false, "")
     }
     val source = room.actor?.let { actor -> vm.computers.firstOrNull { it.id == actor.homeDeviceId }?.name }
-    var modelTarget by remember(room.key) { mutableStateOf<CompanionActor?>(null) }
-    val openModels: ((CompanionActor) -> Unit)? = room.actor?.let { actor -> { modelTarget = actor } }
+    val target = remember(room.actor) { room.actor?.let {
+        BuddyModelTarget(it.homeDeviceId, it.externalId, it.id, it.name, it.avatar)
+    } }
+    var modelOpen by remember(target) { mutableStateOf(false) }
+    var modelLabel by remember(target) { mutableStateOf<String?>(null) }
+    val pc = target?.let { buddy -> vm.computers.firstOrNull { it.id == buddy.deviceId && it.online && it.enabled } }
+    LaunchedEffect(target, pc?.id, modelOpen) {
+        if (pc != null && !modelOpen && modelLabel == null) {
+            try {
+                val (route, followsDefault) = vm.withBuddyDevice(pc, target) { it.buddyModelStatus(pc, target) }
+                modelLabel = buddyModelLabel(route, followsDefault)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                // The picker can retry on demand. An offline computer must not block cloud chat.
+            }
+        }
+    }
+    val control = target?.let { BuddyModelControl(modelLabel ?: tr(R.string.task_info_model)) { modelOpen = true } }
     Column(Modifier.fillMaxSize()) {
         state.error?.let { Issue(it) { state.refresh() } }
         state.sendError?.let { text ->
@@ -44,17 +65,14 @@ fun ConversationScreen(vm: LiteModel) {
                 }))
         }
         val provided = @Composable {
-            CompositionLocalProvider(LocalBuddyModelOpen provides openModels, content = content)
+            CompositionLocalProvider(LocalBuddyModelControl provides control, content = content)
         }
         if (root == null) holder.SaveableStateProvider(room.key, provided)
         else key(root.id) {
             CompositionLocalProvider(LocalChatVisit provides null) { provided() }
         }
-        modelTarget?.let { actor ->
-            BuddyModelSheet(
-                vm,
-                BuddyModelTarget(actor.homeDeviceId, actor.externalId, actor.id, actor.name, actor.avatar)
-            ) { modelTarget = null }
+        if (modelOpen && target != null) {
+            BuddyModelSheet(vm, target, onSummary = { modelLabel = it }) { modelOpen = false }
         }
     }
 }

@@ -46,8 +46,6 @@
     <string name="chat_model_empty">这台电脑没有返回可切换的模型</string>
     <string name="chat_model_incompatible">电脑返回的模型配置格式不兼容，请刷新任务后再试</string>
     <string name="chat_model_loading">正在读取电脑上的模型…</string>
-    <string name="chat_provider">供应商</string>
-    <string name="chat_model_selected">已选择</string>
     <string name="chat_effort">思考强度</string>
     <string name="chat_model_choose">请选择模型</string>
 

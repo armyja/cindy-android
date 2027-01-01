@@ -285,9 +285,8 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
     BackHandler(enabled = searching && (!detail || searchFocused), onBack = closeSearch)
     BackHandler(enabled = exposed != null) { exposed = null }
     Column(Modifier.fillMaxSize().background(colors.background)) {
-        Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 10.dp, top = 2.dp),
+        Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 2.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            if (!searching && !detail) AccountButton()
             if (searching) {
                 val focus = remember { FocusRequester() }
                 OutlinedTextField(query, { query = it; resetPosition() },
@@ -664,7 +663,7 @@ internal fun BoardRow(
             }
             RunningRingBox(running = entry.active, size = size, animate = animateRunning) {
                 if (buddy != null || avatar != null) BuddyAvatar(buddy ?: tr(R.string.wb_buddy), avatar, size)
-                else Box(Modifier.size(size).background(tint.copy(alpha = .12f), RoundedCornerShape(9.dp)),
+                else Box(Modifier.size(size).background(tint.copy(alpha = .12f), CircleShape),
                     contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(17.dp), tint = tint) }
             }
             Spacer(Modifier.width(10.dp))
@@ -727,7 +726,7 @@ private fun RunningRingBox(
                     initialValue = 0f,
                     targetValue = 360f,
                     animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 1000, easing = LinearEasing),
+                        animation = tween(durationMillis = 2400, easing = LinearEasing),
                         repeatMode = RepeatMode.Restart
                     ),
                     label = "Task running ring angle"

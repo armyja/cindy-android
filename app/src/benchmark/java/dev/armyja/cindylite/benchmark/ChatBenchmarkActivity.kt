@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,8 +85,7 @@ class ChatBenchmarkActivity : ComponentActivity() {
         val streaming = intent.getBooleanExtra("streaming", !paging && !toolAnchor)
         val light = intent.getBooleanExtra("light", false)
         setContent {
-            var dark by rememberSaveable(light) { mutableStateOf(!light) }
-            LiteTheme(dark = dark, fontStep = intent.getIntExtra("fontStep", 2)) {
+            LiteTheme(dark = !light, fontStep = intent.getIntExtra("fontStep", 2)) {
                 Surface(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                     var run by remember { mutableIntStateOf(0) }
                     key(run) {
@@ -98,6 +96,7 @@ class ChatBenchmarkActivity : ComponentActivity() {
                         else if (intent.getBooleanExtra("markdown", false)) OfflineMarkdown()
                         else if (intent.getBooleanExtra("answers", false)) OfflineAnswers()
                         else if (intent.getBooleanExtra("picker", false)) OfflineModelPicker()
+                        else if (intent.getBooleanExtra("pictures", false)) OfflinePictures()
                         else if (intent.getBooleanExtra("queue", false)) OfflineQueue()
                         else if (intent.getBooleanExtra("roster", false)) OfflineRoster()
                         else if (intent.getBooleanExtra("running", false)) OfflineRunning()
@@ -121,7 +120,7 @@ class ChatBenchmarkActivity : ComponentActivity() {
                         else if (intent.getBooleanExtra("art", false)) OfflineArt()
                         else if (intent.getBooleanExtra("media", false)) MediaSample()
                         else if (intent.getBooleanExtra("dock", false)) DockSample()
-                        else if (intent.getBooleanExtra("drawer", false)) OfflineDrawer(dark) { dark = it }
+                        else if (intent.getBooleanExtra("profile", false)) OfflineProfile(intent.getBooleanExtra("narrow", false))
                         else Conversation(streaming, onReset = { run++ })
                     }
                 }

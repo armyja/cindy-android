@@ -219,6 +219,12 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         rpc.readDeliveredFile(file, output, ::authorized, progress)
     }
 
+    internal fun taskPictureSize(url: String) = selected?.let {
+        val scope = keyFor(it.id)
+        sentImages[scope, "task-media/$url"].firstOrNull()?.pictureSize ?:
+            sentImages[scope, "task-preview/$url"].firstOrNull()?.pictureSize
+    }
+
     internal suspend fun taskPicture(rowId: String, url: String, thumbnail: Boolean): TaskAttachment? {
         val task = selected ?: return null
         val rpc = sessionRpc ?: return null
@@ -1032,13 +1038,27 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 } == true
             return people || room
         }
-        if (!allowed()) throw IOException(tr(R.string.lite_source_unavailable))
-        val result = withBoardLink(pc) { rpc ->
-            if (!allowed()) throw IOException(tr(R.string.lite_source_unavailable))
-            read(rpc)
+        val active = sessionRpc?.takeIf { connected && computer?.id == pc.id }
+        fun checkBinding() {
+            if (!allowed() || active != null && sessionRpc !== active)
+                throw IOException(tr(R.string.lite_source_unavailable))
         }
+        suspend fun runBound(rpc: TaskRpc): T {
+            checkBinding()
+            return read(TaskRpc { channel, args ->
+                // Refreshing the provider catalog can outlive the sheet. Recheck
+                // the account, host and buddy at the point of the only writes.
+                if (channel == "maker:remote-resources:invoke" || channel == "maker:model-favorites:apply") {
+                    withContext(Dispatchers.Main.immediate) { checkBinding() }
+                    currentCoroutineContext().ensureActive()
+                }
+                rpc.invoke(channel, args)
+            })
+        }
+        checkBinding()
+        val result = if (active != null) runBound(active) else withBoardLink(pc) { runBound(it) }
         currentCoroutineContext().ensureActive()
-        if (!allowed()) throw IOException(tr(R.string.lite_source_unavailable))
+        checkBinding()
         return result
     }
 
@@ -2181,7 +2201,13 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         }?.takeIf { current() }
     }
 
-    internal suspend fun readTeamModels(id: String): List<TeamModel> {
+    internal suspend fun readTeamModels(id: String): List<TeamModel> =
+        withTeamDevice(id) { readTeamModelsForDevice(it, id) }
+
+    internal suspend fun teamFavorites(id: String, change: FavoriteChange?): List<SavedModel> =
+        withTeamDevice(id) { it.modelFavorites(change) }
+
+    private suspend fun <T> withTeamDevice(id: String, block: suspend (TaskRpc) -> T): T {
         val owner = auth.accountId ?: throw LoginRequired()
         val source = computer?.id ?: throw TeamIssue(tr(R.string.lite_not_connected))
         val session = selected?.id ?: throw TeamIssue(tr(R.string.lite_task_closed))
@@ -2193,7 +2219,11 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             return computers.singleOrNull { it.id == id && it.id != source && it.online && it.enabled }
                 ?: throw TeamIssue(tr(R.string.lite_source_unavailable))
         }
-        val rows = withBoardLink(target()) { readTeamModelsForDevice(it, id) }
+        val rows = withBoardLink(target()) { rpcOnDevice ->
+            target()
+            if (!foreground || signingOut) throw TeamIssue(tr(R.string.lite_link_switched))
+            block(rpcOnDevice)
+        }
         currentCoroutineContext().ensureActive()
         target()
         return rows
@@ -2848,6 +2878,16 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     internal val workerInputBusy: Boolean get() = workerInput.busy
     internal val workerInputIssue: String? get() = workerInput.issue
     internal val workerInputReady: Boolean get() = workerInput.ready
+
+    internal suspend fun workerModels(preview: WorkerPreview): WorkerModels {
+        val lead = workerLeadRpc ?: throw WorkerIssue(R.string.worker_disconnected)
+        val target = workerTargetRpc ?: throw WorkerIssue(R.string.worker_disconnected)
+        val source = workerSource ?: throw WorkerIssue(R.string.worker_disconnected)
+        return WorkerModels.open(preview, source, lead, target) {
+            workerInputGuard(preview.token, preview.worker.id, preview.worker.sessionId,
+                preview.target, lead, target) == null && !workerInputBusy && !sending
+        }
+    }
 
     private fun workerInputKey(preview: WorkerPreview): String = workerInputDraftKey(
         auth.accountId.orEmpty(), computer?.id.orEmpty(), preview.leadSessionId,

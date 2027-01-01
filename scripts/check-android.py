@@ -53,6 +53,8 @@ required = {
     "dev.armyja.cindylite.ui.HomeAccountTest",
     "dev.armyja.cindylite.ui.MessageSlicesTest",
     "dev.armyja.cindylite.ui.SessionModelPickerTest",
+    "dev.armyja.cindylite.ui.UnifiedModelPickerTest",
+    "dev.armyja.cindylite.ui.PictureFrameTest",
     "dev.armyja.cindylite.ui.TeamPanelTest",
     "dev.armyja.cindylite.ui.WorkerReportTest",
     "dev.armyja.cindylite.ui.VisibleTimersTest",

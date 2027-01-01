@@ -11,8 +11,6 @@
     <string name="team_menu_permissions">成员使用自动权限，电脑可能记住此偏好。</string>
     <string name="team_menu_load_failed">读取失败，请检查电脑连接</string>
     <string name="team_menu_local_buddies">当前电脑上的伙伴</string>
-    <string name="team_menu_provider">选择供应商</string>
-    <string name="team_menu_model">选择模型</string>
     <string name="team_menu_buddy_hint">选择伙伴会切回当前电脑，改用伙伴的默认模型。</string>
     <string name="team_menu_loading">正在读取…</string>
     <string name="team_menu_buddies_empty">当前电脑暂无可加入的伙伴</string>

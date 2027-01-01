@@ -69,10 +69,10 @@ class SessionModelPickerTest : LocalizedTest() {
         assertEquals("low", modelPickerInitialEffort("medium", option(efforts = listOf("low"), defaultEffort = "low")))
 
         val selected = modelPickerAfterSelect(option(model = "other", current = false, efforts = listOf("low", "high"),
-            defaultEffort = "low"), "high", task)
+            defaultEffort = "low"), "high", task.effort)
         assertEquals("high", selected.effort)
-        assertEquals("low", modelPickerAfterSelect(option(efforts = listOf("low", "high")), "unused", task).effort)
-        assertEquals("", modelPickerAfterSelect(option(efforts = emptyList(), defaultEffort = ""), "high", task).effort)
+        assertEquals("low", modelPickerAfterSelect(option(efforts = listOf("low", "high")), "unused", task.effort).effort)
+        assertEquals("", modelPickerAfterSelect(option(efforts = emptyList(), defaultEffort = ""), "high", task.effort).effort)
     }
 
     @Test fun invalidOrMissingDefaultCannotEnableAWriteByItself() {
@@ -92,17 +92,17 @@ class SessionModelPickerTest : LocalizedTest() {
         val other = option(providerId = "b", model = "b1", label = "B1", efforts = listOf("low"), defaultEffort = "low")
         val options = listOf(current, pending, other)
         assertEquals(listOf("a", "b"), modelPickerProviders(options).map { it.providerId })
-        val backToA = modelPickerAfterProvider(options, "a", task)
+        val backToA = modelPickerAfterProvider(options, "a", task.effort)
         assertEquals(pending, backToA.choice)
         assertEquals("high", backToA.effort)
-        val toB = modelPickerAfterProvider(options, "b", task)
+        val toB = modelPickerAfterProvider(options, "b", task.effort)
         assertNull(toB.choice)
         assertEquals("", toB.effort)
         val noPending = listOf(current, other)
-        val toBWithCurrent = modelPickerAfterProvider(noPending, "b", task)
+        val toBWithCurrent = modelPickerAfterProvider(noPending, "b", task.effort)
         assertNull(toBWithCurrent.choice)
         val activeB = other.copy(current = true, pending = false)
-        assertEquals(activeB, modelPickerAfterProvider(listOf(option(current = false), activeB), "b", task).choice)
+        assertEquals(activeB, modelPickerAfterProvider(listOf(option(current = false), activeB), "b", task.effort).choice)
     }
 
     @Test fun confirmRequiresChangeConnectionAndAvailableSelection() {

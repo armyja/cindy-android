@@ -59,6 +59,26 @@ class RefreshPortraitTest : LocalizedTest() {
         return CindyAuth(storage, client, "Test Android")
     }
 
+    @Test fun profileKeepsFullFieldsAndAnAvatarRefreshCannotOverwriteIdentity() = runBlocking {
+        val address = "alex.chen+mobile.workspace.long.address@engineering.example.invalid"
+        val auth = auth { request ->
+            if (request.method == "POST") Reply("""{"status":"ok","accessToken":"access-1","refreshToken":"refresh-1",
+                "membership":{"id":"a","displayName":" Alex · Chen ","orgName":"Design Lab","email":" $address "}}""")
+            else Reply(profile())
+        }
+        assertEquals("access-1", auth.accessToken())
+        assertEquals("Design Lab · Alex · Chen · $address", auth.account)
+        val initial = requireNotNull(auth.portrait.value)
+        assertEquals("Alex · Chen", initial.name)
+        assertEquals("Design Lab", initial.organization)
+        assertEquals(address, initial.email)
+        auth.refreshPortrait()
+        val updated = requireNotNull(auth.portrait.value)
+        assertEquals(picture, updated.url.toString())
+        assertEquals(initial, updated.copy(url = null))
+        assertFalse(updated.toString().contains(address))
+    }
+
     @Test fun restoredSessionFetchesTheActiveMembershipAndRetainsItsPhotoAcrossRotation() = runBlocking {
         val caller = Thread.currentThread()
         var worker: Thread? = null

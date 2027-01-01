@@ -89,7 +89,8 @@ internal fun visibleMessages(rows: List<JSONObject>): List<Message> {
             else generatedImages(call.name, output.opt("content"))
         val files = if (result == null || result.failed == true || call.useId in ambiguous) emptyList()
             else deliveredFiles(row, output)
-        message.copy(tool = call.copy(result = result), taskImages = images, deliveredFiles = files)
+        message.copy(tool = call.copy(result = result), taskImages = images, deliveredFiles = files,
+            pictureSizes = pictureSizes(output?.opt("content"), images, tool = true))
     }.distinctBy { it.id }
 }
 

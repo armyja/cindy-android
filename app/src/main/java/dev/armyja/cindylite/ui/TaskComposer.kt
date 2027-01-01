@@ -12,9 +12,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -31,43 +29,33 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.armyja.cindylite.R
-import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.LiteModel
+import dev.armyja.cindylite.Conversations
+import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tasks.*
+import dev.armyja.cindylite.tr
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 private enum class Menu { ADD, PLUGINS, MODEL }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun TaskComposer(
-    vm: LiteModel?, task: Task, draft: String, connected: Boolean, sending: Boolean,
-    onDraft: (String) -> Unit, submit: () -> Unit, stop: () -> Unit
+private fun ModelComposer(
+    draft: String, connected: Boolean, sending: Boolean, running: Boolean, placeholder: String,
+    model: String, showModels: (() -> Unit)?, files: List<TaskAttachment>, remove: (TaskAttachment) -> Unit,
+    voiceTarget: () -> Boolean, onDraft: (String) -> Unit, submit: () -> Unit, stop: () -> Unit,
+    add: @Composable () -> Unit
 ) {
-    var menu by remember { mutableStateOf<Menu?>(null) }
     var focus by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val colors = MaterialTheme.colorScheme
-    val files = vm?.attachments.orEmpty()
-    val remaining = TaskAttachment.MAX_BYTES - files.sumOf { it.bytes.size }
-    val picked: (TaskAttachment) -> Unit = { if (vm?.selected?.id == task.id) vm.addAttachment(it) }
-    val report: (String) -> Unit = { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
-    val attach = rememberAttachmentPicker(remaining, picked, report, allowVideo = true)
-    val camera = rememberTaskCamera(remaining, picked, report)
-    val rpc = vm?.sessionRpc
-    val modes = remember(rpc) { rpc?.let(::TaskModes) }
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val words = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (result.resultCode == Activity.RESULT_OK && !words.isNullOrBlank() && vm?.selected?.id == task.id) {
+        if (result.resultCode == Activity.RESULT_OK && !words.isNullOrBlank() && voiceTarget()) {
             onDraft(draft + words)
         }
     }
@@ -83,8 +71,8 @@ internal fun TaskComposer(
             if (files.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 7.dp, top = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (file in files) if (file.isImagePreview()) {
-                    AttachmentPreview(file, if (sending) null else ({ vm?.removeAttachment(file) }))
-                } else InputChip(selected = true, onClick = { vm?.removeAttachment(file) },
+                    AttachmentPreview(file, if (sending) null else ({ remove(file) }))
+                } else InputChip(selected = true, onClick = { remove(file) },
                     enabled = !sending, label = { Text(file.name, Modifier.widthIn(max = 135.dp), maxLines = 1,
                         overflow = TextOverflow.Ellipsis) },
                     leadingIcon = { Icon(if (file.mime.startsWith("image/")) Icons.Rounded.Image else Icons.Rounded.AttachFile,
@@ -98,24 +86,23 @@ internal fun TaskComposer(
                     textStyle = style, maxLines = 5, cursorBrush = SolidColor(colors.primary),
                     decorationBox = { field ->
                         Box(Modifier.fillMaxWidth().padding(start = 12.dp, top = 11.dp, end = 8.dp, bottom = 5.dp)) {
-                            if (draft.isEmpty()) Text(if (task.running) tr(R.string.chat_follow_up) else tr(R.string.chat_task_prompt),
+                            if (draft.isEmpty()) Text(placeholder,
                                 style = style, color = colors.onSurfaceVariant)
                             field()
                         }
                     })
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton({ menu = Menu.ADD }) { Icon(Icons.Rounded.Add, tr(R.string.chat_more_actions), Modifier.size(23.dp)) }
+                add()
                 Row(Modifier.weight(1f).wrapContentWidth(Alignment.Start).clip(CircleShape)
-                    .clickable(enabled = vm != null && connected && !sending) { menu = Menu.MODEL }
+                    .clickable(enabled = showModels != null && !sending) { showModels?.invoke() }
                     .background(colors.background.copy(alpha = .68f))
                     .padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(listOfNotNull(task.model.ifBlank { task.agent }, task.effort?.let(::effortName))
-                        .joinToString(" · "), Modifier.weight(1f, fill = false), fontSize = 12.sp, lineHeight = 16.sp,
+                    Text(model, Modifier.weight(1f, fill = false), fontSize = 12.sp, lineHeight = 16.sp,
                         fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (vm != null) Icon(Icons.Rounded.ExpandMore, tr(R.string.chat_model_settings), Modifier.size(16.dp))
+                    if (showModels != null) Icon(Icons.Rounded.ExpandMore, tr(R.string.chat_model_settings), Modifier.size(16.dp))
                 }
-                if (task.running) IconButton(stop, enabled = connected && !sending) {
+                if (running) IconButton(stop, enabled = connected && !sending) {
                     Icon(Icons.Rounded.StopCircle, tr(R.string.chat_stop), tint = colors.error)
                 } else if (voiceAvailable) IconButton({ runCatching { voice.launch(dictation) }
                     .onFailure { Toast.makeText(ctx, tr(R.string.chat_voice_unavailable), Toast.LENGTH_SHORT).show() } }) {
@@ -129,6 +116,56 @@ internal fun TaskComposer(
             }
         }
     }
+}
+
+@Composable
+internal fun BuddyComposer(group: Conversations, connected: Boolean, sending: Boolean, submit: () -> Unit) {
+    val actor = group.target?.actor ?: return
+    val control = LocalBuddyModelControl.current
+    key(actor.id, actor.homeDeviceId) {
+        GroupComposerContext(group)
+        ModelComposer(group.draft, connected, sending, running = false, placeholder = tr(R.string.chat_prompt),
+            model = control?.label ?: tr(R.string.task_info_model), showModels = control?.open,
+            files = listOfNotNull(group.image), remove = { if (group.image === it) group.image = null },
+            voiceTarget = { group.target?.actor == actor && !group.readOnly },
+            onDraft = { group.draft = it }, submit = submit, stop = {}) {
+            GroupMediaPicker(group)
+        }
+    }
+}
+
+@Composable
+internal fun AttachmentCommands(attach: (Boolean) -> Unit, camera: () -> Unit, dismiss: () -> Unit) {
+    Command(Icons.Rounded.Image, tr(R.string.chat_photos_videos)) { dismiss(); attach(true) }
+    Command(Icons.Rounded.PhotoCamera, tr(R.string.chat_camera)) { dismiss(); camera() }
+    Command(Icons.Rounded.Folder, tr(R.string.chat_files)) { dismiss(); attach(false) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TaskComposer(
+    vm: LiteModel?, task: Task, draft: String, connected: Boolean, sending: Boolean,
+    onDraft: (String) -> Unit, submit: () -> Unit, stop: () -> Unit
+) {
+    var menu by remember { mutableStateOf<Menu?>(null) }
+    val ctx = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    val files = vm?.attachments.orEmpty()
+    val remaining = TaskAttachment.MAX_BYTES - files.sumOf { it.bytes.size }
+    val picked: (TaskAttachment) -> Unit = { if (vm?.selected?.id == task.id) vm.addAttachment(it) }
+    val report: (String) -> Unit = { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
+    val attach = rememberAttachmentPicker(remaining, picked, report, allowVideo = true)
+    val camera = rememberTaskCamera(remaining, picked, report)
+    val rpc = vm?.sessionRpc
+    val modes = remember(rpc) { rpc?.let(::TaskModes) }
+    val label = listOfNotNull(task.model.ifBlank { task.agent }, task.effort?.let(::effortName)).joinToString(" · ")
+    ModelComposer(draft, connected, sending, task.running,
+        tr(if (task.running) R.string.chat_follow_up else R.string.chat_task_prompt), label,
+        showModels = if (vm != null && connected) ({ menu = Menu.MODEL }) else null,
+        files = files, remove = { vm?.removeAttachment(it) }, voiceTarget = { vm?.selected?.id == task.id },
+        onDraft = onDraft, submit = submit, stop = stop) {
+        IconButton({ menu = Menu.ADD }) { Icon(Icons.Rounded.Add, tr(R.string.chat_more_actions), Modifier.size(23.dp)) }
+    }
     if (menu != null) LiteModalBottomSheet(onDismissRequest = { menu = null },
         containerColor = colors.surface, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         when (menu) {
@@ -139,9 +176,7 @@ internal fun TaskComposer(
                 Text(tr(R.string.chat_add), Modifier.padding(start = 20.dp, top = 8.dp, bottom = 2.dp),
                     style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                 if (canAttach) {
-                    Command(Icons.Rounded.Image, tr(R.string.chat_photos_videos)) { menu = null; attach(true) }
-                    Command(Icons.Rounded.PhotoCamera, tr(R.string.chat_camera)) { menu = null; camera() }
-                    Command(Icons.Rounded.Folder, tr(R.string.chat_files)) { menu = null; attach(false) }
+                    AttachmentCommands(attach, camera) { menu = null }
                 } else {
                     Text(if (vm?.encrypted != true) tr(R.string.chat_files_unsupported) else tr(R.string.chat_files_busy),
                         Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
@@ -149,7 +184,7 @@ internal fun TaskComposer(
                 }
                 if (vm != null && modes != null && connected && !sending) {
                     TaskModesMenu(modes, task, { vm.refreshHistory(quiet = true) }) { menu = null }
-                    TeamMenu(checkNotNull(rpc), task, vm.computer?.id, vm::readTeamModels) { vm.refreshHistory(quiet = true) }
+                    TeamMenu(checkNotNull(rpc), task, vm.computer?.id, vm::readTeamModels, vm::teamFavorites) { vm.refreshHistory(quiet = true) }
                     HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
                     Command(Icons.Rounded.Power, tr(R.string.chat_plugins), next = true) { menu = Menu.PLUGINS }
                 }
@@ -266,27 +301,13 @@ internal fun ModelPicker(vm: LiteModel, task: Task, dismiss: () -> Unit) = key(
         connected = vm.connected,
         busy = vm.sending || vm.readingBuddy,
         load = { vm.models() },
+        favorites = vm.sessionRpc?.let { rpc -> ModelFavorites { change ->
+            check(vm.connected && !vm.signingOut && vm.sessionRpc === rpc && vm.selected?.id == task.id)
+            rpc.modelFavorites(change)
+        } },
         onConfirm = { choice, effort ->
             vm.selectModel(choice, effort)
             dismiss()
         }
     )
-}
-
-@Composable
-internal fun ProviderStrip(providers: List<ModelOption>, provider: String?, choose: (ModelOption) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        items(providers, key = { it.providerId }) { source ->
-            val picked = provider == source.providerId
-            val tint by animateColorAsState(if (picked) colors.primaryContainer else colors.surface,
-                if (LocalMotion.current) tween(110) else snap(), label = "Provider selection")
-            Box(Modifier.size(48.dp).clip(CircleShape).semantics { contentDescription = source.providerName }
-                .selectable(picked, role = Role.Tab) {
-                choose(source)
-            }.padding(3.dp).background(tint, CircleShape)
-                .then(if (picked) Modifier.border(1.dp, colors.primary, CircleShape) else Modifier),
-                contentAlignment = Alignment.Center) { ProviderIcon(source) }
-        }
-    }
 }

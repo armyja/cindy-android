@@ -1,18 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="buddy_models_title">伙伴模型</string>
-    <string name="buddy_models_open">查看伙伴模型</string>
-    <string name="buddy_models_loading">正在读取伙伴模型…</string>
-    <string name="buddy_models_retry">重试</string>
-    <string name="buddy_models_close">关闭</string>
-    <string name="buddy_models_current">当前主模型</string>
     <string name="buddy_models_follows_default">跟随应用默认</string>
     <string name="buddy_models_unknown">未知模型</string>
-    <string name="buddy_models_plugins">已安装插件模型</string>
-    <string name="buddy_models_builtin">内置模型</string>
-    <string name="buddy_models_save">保存模型设置</string>
-    <string name="buddy_models_saving">正在保存…</string>
-    <string name="buddy_models_saved">已保存并核实</string>
     <string name="buddy_models_no_models">这台电脑没有返回可用的伙伴模型</string>
     <string name="buddy_models_readonly">当前电脑或伙伴不支持在手机上修改模型，只能查看。</string>
     <string name="buddy_models_unsupported">这台电脑或伙伴不支持读取模型设置，请更新电脑端 Cindy。</string>
@@ -25,5 +14,4 @@
     <string name="buddy_models_invalid">电脑返回的伙伴模型设置不完整，请刷新后重试。</string>
     <string name="buddy_models_invalid_chain">伙伴模型配置格式不兼容，暂时无法修改。</string>
     <string name="buddy_models_invalid_choice">所选模型无效，请重新选择。</string>
-    <string name="buddy_models_details">%1$s · %2$s</string>
 </resources>

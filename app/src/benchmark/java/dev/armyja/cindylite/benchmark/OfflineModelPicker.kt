@@ -14,6 +14,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.armyja.cindylite.tasks.ModelOption
+import dev.armyja.cindylite.tasks.ModelFavorites
+import dev.armyja.cindylite.tasks.SavedModel
+import dev.armyja.cindylite.ui.BuddyModelControl
+import dev.armyja.cindylite.ui.LocalBuddyModelControl
+import dev.armyja.cindylite.ui.UnifiedModelPicker
 import dev.armyja.cindylite.tasks.Task
 import dev.armyja.cindylite.ui.LiteModalBottomSheet
 import dev.armyja.cindylite.ui.SessionModelPicker
@@ -76,6 +81,7 @@ internal fun OfflineModelPicker() {
     var open by remember { mutableStateOf(true) }
     var lastSelection by remember { mutableStateOf("尚未确认（关闭面板不会写入）") }
     val state = remember(run, scenario) { PickerSampleState(scenario) }
+    val favorites = remember { memoryFavorites() }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("模型选择器离线坐标样例", style = MaterialTheme.typography.titleMedium)
         Text("全部为内存假数据；选择后点底部按钮才会确认，直接关闭不会写入。",
@@ -105,6 +111,7 @@ internal fun OfflineModelPicker() {
             ) {
                 SessionModelPicker(
                     task = samplePickerTask,
+                    favorites = favorites,
                     connected = true,
                     busy = false,
                     load = { state.load() },
@@ -142,6 +149,7 @@ private fun pickerOption(
 private fun shortOptions(): List<ModelOption> = listOf(
     pickerOption("provider-a", "离线一号", "codex", "gpt-current", "GPT 当前模型",
         listOf("minimal", "low", "medium", "high", "xhigh", "max"), "medium", current = true),
+    pickerOption("provider-a", "离线一号", "pi", "gpt-current", "GPT 当前模型", listOf("low", "high"), "low"),
     pickerOption("provider-a", "离线一号", "codex", "gpt-pending", "GPT 待生效模型",
         listOf("low", "medium", "high"), "low", pending = true, pendingEffort = "high"),
     pickerOption("provider-a", "离线一号", "codex", "gpt-fast", "GPT 快速模型",
@@ -208,4 +216,40 @@ private fun pickerOptions(scenario: PickerScenario): List<ModelOption> = when (s
     PickerScenario.MULTI -> multiOptions()
     PickerScenario.NO_EFFORT -> noEffortOptions()
     PickerScenario.MULTILINE -> multilineOptions()
+}
+
+private fun memoryFavorites(): ModelFavorites {
+    var next = 0
+    val contents = mutableListOf<SavedModel>()
+    return ModelFavorites { edit ->
+        if (edit != null) {
+            if (edit.remove != null) contents.remove(edit.remove)
+            else contents.add(SavedModel((next++).toString(), edit.config))
+        }
+        contents.toList()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SampleBuddyModelProvider(content: @Composable () -> Unit) {
+    var selected by remember { mutableStateOf(shortOptions().first()) }
+    var effort by remember { mutableStateOf("medium") }
+    var open by remember { mutableStateOf(false) }
+    val favorites = remember { memoryFavorites() }
+    val label = selected.label + " · " + effortName(effort)
+    CompositionLocalProvider(LocalBuddyModelControl provides BuddyModelControl(label) { open = true }, content = content)
+    if (open) {
+        val options = remember(selected) { shortOptions().map {
+            it.copy(current = it.model == selected.model && it.agent == selected.agent, pending = false)
+        } }
+        LiteModalBottomSheet(onDismissRequest = { open = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            UnifiedModelPicker(options, effort, false, favorites, { option, value ->
+                selected = option
+                effort = value
+                open = false
+            })
+        }
+    }
 }

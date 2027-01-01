@@ -38,10 +38,13 @@ data class TeamState(
 class TeamIssue(message: String, internal val code: String? = null) : IOException(message)
 
 /** One instance per connected computer. All writes target an independently re-read lead. */
-class TeamApi(
+class TeamApi internal constructor(
     private val rpc: TaskRpc, private val computerId: String?,
-    private val remoteModels: (suspend (String) -> List<TeamModel>)?
+    private val remoteModels: (suspend (String) -> List<TeamModel>)?,
+    private val remoteFavorites: (suspend (String, FavoriteChange?) -> List<SavedModel>)?
 ) {
+    constructor(rpc: TaskRpc, computerId: String?, remoteModels: (suspend (String) -> List<TeamModel>)?) :
+        this(rpc, computerId, remoteModels, null)
     constructor(rpc: TaskRpc) : this(rpc, null, null)
 
     private val lock = Mutex()
@@ -411,6 +414,18 @@ class TeamApi(
         choices(device)
     }
 
+    internal fun favorites(task: Task, device: TeamDevice?) = ModelFavorites { change ->
+        if (device == null) rpc.modelFavorites(change)
+        else {
+            if (!device.supported || remoteFavorites == null) throw TeamIssue(tr(R.string.team_target_changed))
+            if (change != null) lock.withLock {
+                eligible(task)
+                if (device !in targets()) throw TeamIssue(tr(R.string.team_target_changed))
+            }
+            remoteFavorites.invoke(device.id, change)
+        }
+    }
+
     suspend fun enable(task: Task, role: String, initialTask: String, device: TeamDevice? = null,
         model: TeamModel? = null, buddy: Buddy? = null): TeamState =
         add(task, role, initialTask, true, device, model, buddy)
@@ -435,7 +450,9 @@ class TeamApi(
         if (device != null && model == null) throw TeamIssue(tr(R.string.team_device_needs_model))
         if (model?.agent == "acp" && (device != null || !isLocalPlugin(model.providerId)))
             throw TeamIssue(tr(R.string.task_team_action_unsupported))
-        if (model != null && model !in choices(device)) throw TeamIssue(tr(R.string.team_model_changed))
+        if (model != null && (model.copy(effort = null) !in choices(device) ||
+                model.effort != null && model.effort !in model.efforts))
+            throw TeamIssue(tr(R.string.team_model_changed))
         val snapshot = eligible(task)
         val state = snapshot.state
         if (state.enabled == enable) throw TeamIssue(tr(R.string.task_team_changed))
@@ -451,7 +468,7 @@ class TeamApi(
         if (device != null) input.put("executionDeviceId", device.id)
         if (model != null) {
             input.put("model", model.model).put("providerId", model.providerId)
-            if (model.defaultEffort.isNotBlank()) input.put("effort", model.defaultEffort)
+            (model.effort ?: model.defaultEffort).takeIf { it.isNotBlank() }?.let { input.put("effort", it) }
         }
         if (buddy != null) input.put("botId", buddy.id)
         // Never hand a task to an unverified companion, execution device, provider or model.

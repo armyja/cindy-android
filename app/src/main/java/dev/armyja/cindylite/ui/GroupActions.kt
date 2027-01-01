@@ -36,21 +36,10 @@ internal fun RoomHeader(state: Conversations, back: () -> Unit, refresh: () -> U
         return
     }
     var browsing by remember(room.key) { mutableStateOf(false) }
-    val openModels = LocalBuddyModelOpen.current
-    val actor = room.actor
     Row(Modifier.fillMaxWidth().padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr(R.string.wb_back)) }
-        if (actor != null && openModels != null) {
-            Text(room.name, Modifier.weight(1f).clickable(
-                role = Role.Button, onClickLabel = tr(R.string.buddy_models_open)) { openModels(actor) },
-                style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            IconButton({ openModels(actor) }) {
-                Icon(Icons.Rounded.Memory, tr(R.string.buddy_models_open), Modifier.size(21.dp))
-            }
-        } else {
-            Text(room.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        Text(room.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (room.group != null) IconButton({ browsing = true }, enabled = state.editing == null && !state.sending) {
             Icon(Icons.Rounded.Forum, tr(R.string.group_panel_topics), Modifier.size(21.dp))
         } else {

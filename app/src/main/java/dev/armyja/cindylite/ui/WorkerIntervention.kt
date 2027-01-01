@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.StopCircle
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +58,10 @@ internal fun WorkerIntervention(vm: LiteModel, preview: WorkerPreview) {
         !targetUnavailable && !busy
     val running = preview.running || queue?.running == true
     val queueSessionId = preview.target.executionSessionId() ?: preview.worker.sessionId
+    var pickModel by remember(preview.token, preview.target) { mutableStateOf(false) }
+    if (pickModel) key(preview.token, preview.target) {
+        WorkerModelSheet(vm, preview) { pickModel = false }
+    }
     var confirmStop by remember(
         preview.leadSessionId, preview.token, preview.worker.id, preview.worker.sessionId, preview.target
     ) { mutableStateOf(false) }
@@ -105,6 +110,9 @@ internal fun WorkerIntervention(vm: LiteModel, preview: WorkerPreview) {
                 Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.Bottom
             ) {
+                IconButton(onClick = { pickModel = true }, enabled = usable, modifier = Modifier.size(40.dp, 52.dp)) {
+                    Icon(Icons.Rounded.Tune, tr(R.string.chat_model_settings), Modifier.size(20.dp))
+                }
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { vm.setWorkerInputDraft(preview, it) },

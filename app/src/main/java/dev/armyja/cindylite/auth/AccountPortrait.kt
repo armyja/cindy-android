@@ -4,7 +4,10 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Only the active, authenticated membership supplies this value. Never save it in the account picker. */
-internal data class AccountPortrait(val owner: String, val name: String, val url: HttpUrl?) {
+internal data class AccountPortrait(
+    val owner: String, val name: String, val url: HttpUrl?,
+    val email: String? = null, val organization: String? = null
+) {
     override fun toString() = "AccountPortrait(redacted)"
 }
 

@@ -17,6 +17,9 @@ import java.security.MessageDigest
 import java.util.Base64
 
 data class TaskAttachment(val name: String, val mime: String, val bytes: ByteArray) {
+    // Cached with these exact bytes. Never serialized or keyed across accounts.
+    @Volatile internal var pictureSize: PictureSize? = null
+
     companion object {
         const val MAX_COUNT = 4
         const val MAX_BYTES = 8 * 1024 * 1024

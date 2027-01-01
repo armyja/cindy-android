@@ -289,17 +289,17 @@ class CindyAuth internal constructor(
         val member = pair.optJSONObject("membership") ?: throw AuthException("INVALID_RESPONSE")
         val id = member.requiredText("id")
         if (expectedId != null && id != expectedId) throw AuthException("INVALID_RESPONSE")
-        val label = listOf("orgName", "displayName", "email")
-            .mapNotNull { (member.opt(it) as? String)?.trim()?.takeIf(String::isNotEmpty) }
-            .distinct().joinToString(" · ").ifBlank { "Cindy" }
-        val name = listOf("displayName", "email").firstNotNullOfOrNull {
-            (member.opt(it) as? String)?.trim()?.takeIf(String::isNotEmpty)
-        } ?: "Cindy"
+        fun field(key: String) = (member.opt(key) as? String)?.trim()?.takeIf(String::isNotEmpty)
+        val organization = field("orgName")
+        val displayName = field("displayName")
+        val email = field("email")
+        val label = listOfNotNull(organization, displayName, email).distinct().joinToString(" · ").ifBlank { "Cindy" }
+        val name = displayName ?: email ?: "Cindy"
         // Cindy's membership merge treats both absent and null as no new picture.
         // Keep a verified photo only during the same membership's active session.
         val url = if (member.isNull("avatarUrl")) session?.portrait?.takeIf { it.owner == id }?.url
             else accountAvatarUrl((member.opt("avatarUrl") as? String)?.trim())
-        val fresh = Session(pair.requiredText("accessToken"), AccountPortrait(id, name, url), label)
+        val fresh = Session(pair.requiredText("accessToken"), AccountPortrait(id, name, url, email, organization), label)
         val refresh = pair.requiredText("refreshToken")
         storage {
             if (vault is AccountVault) vault.save(id, label, refresh) else vault.write(refresh)

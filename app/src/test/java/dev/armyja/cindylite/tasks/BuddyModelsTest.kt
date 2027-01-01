@@ -170,6 +170,17 @@ class BuddyModelsTest : LocalizedTest() {
         assertEquals(plugin, found.plugin)
     }
 
+    @Test fun openingChatReadsOnlyTheBuddysRouteAndNeverListsOrChangesModels() = runBlocking {
+        val host = Host()
+        val (route, follows) = host.rpc.buddyModelStatus(pc, target)
+        assertFalse(follows)
+        assertEquals("claude-old", route?.model)
+        assertEquals("high", route?.effort)
+        assertEquals(listOf("maker:remote-resources:get"), host.calls.map { it.first })
+        assertTrue(runCatching { host.rpc.buddyModelStatus(pc, target.copy(deviceId = "other")) }.isFailure)
+        assertEquals(1, host.calls.size)
+    }
+
     @Test fun loadsModelsFormAndRealPluginAndBuiltinCandidates() = runBlocking {
         val host = Host()
         val profile = host.rpc.readBuddyModels(pc, target)
@@ -203,6 +214,19 @@ class BuddyModelsTest : LocalizedTest() {
         assertTrue(host.callsOf("maker:list-plugin-engines").single().second.length() == 0)
         assertEquals(1, host.callsOf("maker:list-available-agents").size)
         assertEquals(1, host.callsOf("maker:provider:list").size)
+    }
+
+    @Test fun levelIsValidatedAndCanChangeWithoutSwitchingTheBuddyModel() = runBlocking {
+        val host = Host()
+        val profile = host.rpc.readBuddyModels(pc, target)
+        val selected = profile.choices.single { it.providerId == "acp-plugin:agy-acp:agy" }
+        assertTrue(runCatching {
+            host.rpc.saveBuddyModel(pc, target, profile, selected, effort = "unknown")
+        }.isFailure)
+        assertTrue(host.callsOf("maker:remote-resources:invoke").isEmpty())
+        val low = host.rpc.saveBuddyModel(pc, target, profile, selected, effort = "low")
+        assertEquals("low", low.primary?.effort)
+        assertEquals("high", host.rpc.saveBuddyModel(pc, target, low, selected, effort = "high").primary?.effort)
     }
 
     @Test fun saveUsesLatestActionIdOnlyTwoFieldsAndVerifiesReadback() = runBlocking {

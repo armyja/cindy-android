@@ -46,8 +46,6 @@
     <string name="chat_model_empty">No other models are available on this computer</string>
     <string name="chat_model_incompatible">Incompatible model settings. Refresh the task and try again.</string>
     <string name="chat_model_loading">Loading models from the computer…</string>
-    <string name="chat_provider">Provider</string>
-    <string name="chat_model_selected">Selected</string>
     <string name="chat_effort">Reasoning effort</string>
     <string name="chat_model_choose">Choose a model</string>
 

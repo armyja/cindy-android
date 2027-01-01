@@ -176,7 +176,6 @@
     <string name="wb_glass">底栏磨砂玻璃</string>
     <string name="archive_load_failed">部分电脑的归档任务无法读取</string>
     <string name="wb_unread">未读消息</string>
-    <string name="account_open_drawer">打开账号菜单</string>
     <string name="roster_search">搜索伙伴和群聊</string>
     <string name="roster_no_match">没有匹配的伙伴或群聊</string>
 </resources>

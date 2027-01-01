@@ -11,8 +11,6 @@
     <string name="team_menu_permissions">Members use automatic permissions. The computer may remember this setting.</string>
     <string name="team_menu_load_failed">Could not load options. Check your computer connection.</string>
     <string name="team_menu_local_buddies">Buddies on this computer</string>
-    <string name="team_menu_provider">Choose a provider</string>
-    <string name="team_menu_model">Choose a model</string>
     <string name="team_menu_buddy_hint">Choosing a buddy resets the device and uses the buddy’s default model.</string>
     <string name="team_menu_loading">Loading…</string>
     <string name="team_menu_buddies_empty">No eligible buddies on this computer</string>

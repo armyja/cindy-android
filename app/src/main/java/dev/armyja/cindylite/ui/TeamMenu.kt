@@ -103,10 +103,11 @@ internal fun teamEditResult(worker: TeamWorker, roleInput: String, labelInput: S
 @Composable
 internal fun TeamMenu(
     rpc: TaskRpc, task: Task, computerId: String? = null,
-    remoteModels: (suspend (String) -> List<TeamModel>)? = null, onChanged: () -> Unit
+    remoteModels: (suspend (String) -> List<TeamModel>)? = null,
+    remoteFavorites: (suspend (String, FavoriteChange?) -> List<SavedModel>)? = null, onChanged: () -> Unit
 ) {
     key(rpc, task.id, task.agent, task.providerId, task.model, computerId) {
-        TeamEntry(remember { TeamApi(rpc, computerId, remoteModels) }, task, onChanged)
+        TeamEntry(remember { TeamApi(rpc, computerId, remoteModels, remoteFavorites) }, task, onChanged)
     }
 }
 

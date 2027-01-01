@@ -310,7 +310,7 @@ private fun ReadReceiptSample(cache: BuddyReadCache?, onReset: () -> Unit) {
                 }
                 Box(Modifier.fillMaxWidth().weight(1f)) {
                     key(room.key) {
-                        ChatScreen(
+                        SampleBuddyModelProvider { ChatScreen(
                             task = task,
                             messages = state.messages,
                             live = "",
@@ -331,7 +331,7 @@ private fun ReadReceiptSample(cache: BuddyReadCache?, onReset: () -> Unit) {
                             historyBusy = state.historyBusy,
                             failed = state.error != null,
                             group = state
-                        )
+                        ) }
                     }
                 }
             } else {

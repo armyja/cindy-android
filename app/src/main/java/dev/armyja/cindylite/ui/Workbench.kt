@@ -45,6 +45,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.armyja.cindylite.auth.AccountPortrait
 import dev.armyja.cindylite.BuildConfig
 import dev.armyja.cindylite.ConversationTarget
 import dev.armyja.cindylite.LiteModel
@@ -71,14 +73,14 @@ fun Workbench(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
     val state = rememberSaveableStateHolder()
     val focus = vm.tab
     var profilePage by LocalProfilePage.current
-    if (focus == Tab.PROFILE && profilePage != DrawerDestination.PROFILE) {
-        val back = { profilePage = DrawerDestination.PROFILE }
+    if (focus == Tab.PROFILE && profilePage != ProfilePage.HOME) {
+        val back = { profilePage = ProfilePage.HOME }
         PageArrival(forward = true) {
             when (profilePage) {
-                DrawerDestination.PLUGINS -> InstalledPlugins(vm, back)
-                DrawerDestination.AUTOMATIONS -> Automations(vm, back)
-                DrawerDestination.SETTINGS -> Settings(vm, back)
-                DrawerDestination.PROFILE -> Unit
+                ProfilePage.PLUGINS -> InstalledPlugins(vm, back)
+                ProfilePage.AUTOMATIONS -> Automations(vm, back)
+                ProfilePage.SETTINGS -> Settings(vm, back)
+                ProfilePage.HOME -> Unit
             }
         }
         return
@@ -93,8 +95,8 @@ fun Workbench(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
         state.SaveableStateProvider(focus.name) {
             Column(Modifier.fillMaxSize().captureDock(backdrop)) {
                 when {
-                    focus == Tab.PROFILE -> Profile(vm, { profilePage = DrawerDestination.AUTOMATIONS },
-                        { profilePage = DrawerDestination.PLUGINS }) { profilePage = DrawerDestination.SETTINGS }
+                    focus == Tab.PROFILE -> Profile(vm, { profilePage = ProfilePage.AUTOMATIONS },
+                        { profilePage = ProfilePage.PLUGINS }) { profilePage = ProfilePage.SETTINGS }
                     focus == Tab.PEOPLE -> People(vm, buddyRows)
                     else -> {
                         if (vm.page == Page.TASKS) {
@@ -470,14 +472,14 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
 }
 
 @Composable
-private fun RosterSearch(query: String, change: (String) -> Unit) {
+internal fun RosterSearch(query: String, change: (String) -> Unit) {
     val focus = LocalFocusManager.current
     val hint = tr(R.string.roster_search)
     val type = MaterialTheme.typography.bodyMedium
-    Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 14.dp, top = 2.dp),
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 14.dp, top = 2.dp).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        AccountButton()
-        Spacer(Modifier.width(6.dp))
+        Text(tr(R.string.wb_buddies), style = MaterialTheme.typography.titleMedium, maxLines = 1)
+        Spacer(Modifier.width(12.dp))
         BasicTextField(query, change, Modifier.weight(1f), singleLine = true,
             textStyle = type.copy(color = c.onSurface), cursorBrush = SolidColor(c.primary),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -544,18 +546,13 @@ private fun RosterEmpty(text: String) {
 @Composable
 private fun Profile(vm: LiteModel, automations: () -> Unit, plugins: () -> Unit, settings: () -> Unit) {
     var confirm by remember { mutableStateOf(false) }
-    var switching by remember { mutableStateOf(false) }
-    if (switching) ConfirmSwitch(vm) { switching = false }
-    Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 2.dp, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        AccountButton()
-        Text(vm.account, Modifier.weight(1f).padding(horizontal = 6.dp), style = MaterialTheme.typography.bodyLarge,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
-        IconButton({ switching = true }, modifier = Modifier.size(48.dp)) {
-            AccountSwitchIcon(tr(R.string.accounts_switch), c.onSurfaceVariant)
-        }
-    }
+    val portrait by vm.accountPortrait.collectAsStateWithLifecycle()
+    val page = LocalProfilePage.current
+    fun allowed() = accountSwitchAllowed(vm.page, vm.tab, page.value, vm.sending, vm.signingOut)
     Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = dockClearance)) {
+        ProfileHeader(portrait ?: AccountPortrait("", vm.account, null), canSwitch = allowed()) {
+            if (allowed()) vm.switchAccount()
+        }
         UsagePanel(vm)
         Label(tr(R.string.wb_app))
         Surface(shape = tile) {

@@ -68,6 +68,46 @@ class WorkerApiTest : LocalizedTest() {
         "pc2", "remote2", "Other", WorkerTarget.Remote("pc2", "remote2")
     )
 
+    @Test fun workerModelPickerNeverWritesToProxyOrLeadAndRechecksBeforeApply() = runBlocking {
+        val members = JSONArray().put(remoteMember())
+        val api = memberRpc(members)
+        val preview = WorkerPreview(1L, lead, remoteWorker, remoteWorker.target, "Worker")
+        val resource = remoteRow().put("model", "sample").put("agentKind", "codex")
+            .put("providerId", "p").put("effort", "low")
+        var writes = 0
+        var valid = true
+        val target = TaskRpc { channel, args ->
+            when (channel) {
+                "local-db:sessions:get" -> {
+                    assertEquals("remote2", args.getString(0))
+                    JSONObject(resource.toString())
+                }
+                "maker:provider:list" -> JSONObject("""{"providers":[{"id":"p","connected":true,
+                    "routing":{"codex":{}},"models":{"codex":[{"id":"sample","efforts":["low","high"]}]}}]}""")
+                "maker:get-capabilities" -> JSONObject().put("supportsModelWindowSwitchGuard", true)
+                "maker:get-session-agent-switch-intent" -> null
+                "maker:set-effort" -> {
+                    assertEquals("remote2", args.getString(0))
+                    writes++
+                    resource.put("effort", args.getString(1))
+                    JSONObject()
+                }
+                "maker:model-favorites:get" -> JSONArray()
+                else -> error("Unexpected request: " + channel)
+            }
+        }
+        val opened = WorkerModels.open(preview, leadDevice, api, target) { valid }
+        assertTrue(opened.favorites.request(null).isEmpty())
+        assertEquals("high", opened.select(opened.options().single(), "high").task.effort)
+        val second = WorkerModels.open(preview, leadDevice, api, target) { valid }
+        val option = second.options().single()
+        members.remove(0)
+        assertTrue(runCatching { second.select(option, "low") }.isFailure)
+        valid = false
+        assertTrue(runCatching { second.favorites.request(null) }.isFailure)
+        assertEquals(1, writes)
+    }
+
     @Test fun membersExcludeLeadArchivedHiddenAndDescribeTargets() = runBlocking {
         val rows = JSONArray()
             .put(localMember())

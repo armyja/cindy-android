@@ -407,6 +407,15 @@ private fun buildProfile(target: BuddyModelTarget, parsed: ParsedResource,
     readOnlyReason = parsed.readOnlyReason
 )
 
+/** The composer only needs the current route. Enumerate providers on explicit open. */
+internal suspend fun TaskRpc.buddyModelStatus(
+    pc: Computer, target: BuddyModelTarget
+): Pair<BuddyModelRoute?, Boolean> = withContext(Dispatchers.Default) {
+    checkTarget(pc, target)
+    val resource = readResource(target)
+    resource.primary to resource.followsDefault
+}
+
 /** Read the buddy's own models form and the currently available local provider candidates. */
 internal suspend fun TaskRpc.readBuddyModels(
     pc: Computer, target: BuddyModelTarget
@@ -469,7 +478,8 @@ internal suspend fun TaskRpc.saveBuddyModel(
     target: BuddyModelTarget,
     expected: BuddyModelProfile,
     selection: BuddyModelChoice,
-    followsDefault: Boolean = false
+    followsDefault: Boolean = false,
+    effort: String = selection.toRoute().effort
 ): BuddyModelProfile = withContext(Dispatchers.Default) {
     checkTarget(pc, target)
     if (!sameBinding(target, expected.target)) throw BuddyModelIssue(tr(R.string.buddy_models_changed))
@@ -490,7 +500,10 @@ internal suspend fun TaskRpc.saveBuddyModel(
         ?: throw BuddyModelIssue(tr(R.string.buddy_models_choice_missing))
     if (fresh.harness != selection.harness || fresh.providerId != selection.providerId ||
         fresh.model != selection.model) throw BuddyModelIssue(tr(R.string.buddy_models_choice_missing))
-    val route = fresh.toRoute()
+    if (effort !in fresh.efforts && !(effort.isEmpty() && fresh.efforts.isEmpty()))
+        throw BuddyModelIssue(tr(R.string.task_model_effort_unsupported))
+    val route = fresh.toRoute().copy(effort = effort,
+        fastMode = before.primary?.takeIf(fresh::matches)?.fastMode == true)
     val updatedChain = JSONArray().put(routeJson(route))
     for (index in 1 until before.chain.length()) updatedChain.put(before.chain.get(index))
     val chainText = updatedChain.toString()

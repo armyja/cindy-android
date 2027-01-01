@@ -57,7 +57,7 @@ internal fun OfflineRunning() {
             Task(
                 id = "offline-running", title = "普通运行中任务", workingDir = null,
                 agent = "claude-code", model = "离线样本", updatedAt = now - 20_000,
-                running = !stopped, preview = "正在检查测试与日志"
+                running = !stopped, preview = "正在检查测试与日志", buddyId = "sample", buddyName = "小安"
             ),
             // Static row without activity.
             Task(

@@ -1012,6 +1012,11 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         author = if (mine) null else author.ifBlank { target?.name ?: tr(R.string.lite_buddy) },
         imageIds = imageIds, mediaLabels = mediaLabels)
 
+    internal fun previewSize(id: String) = target?.takeIf { api.belongsTo(visitOwner) }?.let {
+        val room = key(it)
+        pictures[room, id].firstOrNull()?.pictureSize ?: pictures[room, "thumb/$id"].firstOrNull()?.pictureSize
+    }
+
     internal suspend fun preview(mediaId: String, thumbnail: Boolean): TaskAttachment? {
         val current = target ?: return null
         val root = thread?.id

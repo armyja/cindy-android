@@ -37,6 +37,7 @@ internal data class TeamChoices(
 
 private enum class Picker { DEVICE, MODEL, BUDDY }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TeamOptionsMenu(
     api: TeamApi, task: Task, state: TeamState, choices: TeamChoices, enabled: Boolean,
@@ -56,7 +57,8 @@ internal fun TeamOptionsMenu(
         OptionRow(tr(R.string.team_menu_device), device?.name ?: local, enabled, click = { picker = Picker.DEVICE })
         val selection = when {
             model != null -> listOfNotNull(model.providerName, model.label,
-                if (model.agent == "acp") null else teamEngineName(model.agent)).joinToString(" · ")
+                teamEngineName(model.agent),
+                (model.effort ?: model.defaultEffort).takeIf { it.isNotBlank() }?.let(::effortName)).joinToString(" · ")
             device != null -> tr(R.string.team_menu_model_required)
             else -> defaultModel
         }
@@ -73,7 +75,6 @@ internal fun TeamOptionsMenu(
         var devices by remember { mutableStateOf(emptyList<TeamDevice>()) }
         var models by remember { mutableStateOf(emptyList<TeamModel>()) }
         var buddies by remember { mutableStateOf(emptyList<Buddy>()) }
-        var provider by remember { mutableStateOf<String?>(null) }
         var attempt by remember { mutableIntStateOf(0) }
         var loading by remember { mutableStateOf(true) }
         var error by remember { mutableStateOf<String?>(null) }
@@ -94,85 +95,70 @@ internal fun TeamOptionsMenu(
             }
         }
         fun back() {
-            if (provider != null) provider = null else picker = null
+            picker = null
         }
         fun select(next: TeamChoices) {
             choose(next)
             picker = null
         }
-        val providers = remember(models) { models.distinctBy { it.providerId } }
-        val rows = remember(models, provider) { models.filter { it.providerId == provider } }
-        LiteAlertDialog(
+        if (page == Picker.MODEL) {
+            val options = remember(models, model) { models.options(model) }
+            val favorites = remember(api, task.id, device) { api.favorites(task, device) }
+            LiteModalBottomSheet(onDismissRequest = ::back, containerColor = MaterialTheme.colorScheme.surface,
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+                UnifiedModelPicker(options, model?.effort ?: model?.defaultEffort, !enabled, favorites,
+                    onConfirm = { picked, level ->
+                        models.resolveWorkerModel(picked, level)?.let { select(TeamChoices(device, it)) }
+                    }, error = error ?: if (!loading && models.isEmpty()) tr(R.string.team_menu_models_empty) else null,
+                    retry = { attempt++ }, resetLabel = defaultModel.takeIf { device == null },
+                    onReset = { select(TeamChoices()) })
+            }
+        } else LiteAlertDialog(
             onDismissRequest = ::back,
             title = {
-                Text(tr(when (page) {
-                    Picker.DEVICE -> R.string.team_menu_device
-                    Picker.BUDDY -> R.string.team_menu_local_buddies
-                    Picker.MODEL -> if (provider == null) R.string.team_menu_provider else R.string.team_menu_model
-                }), style = MaterialTheme.typography.titleLarge)
+                Text(tr(if (page == Picker.DEVICE) R.string.team_menu_device else R.string.team_menu_local_buddies),
+                    style = MaterialTheme.typography.titleLarge)
             },
             text = {
-                key(provider) {
-                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
-                        // Keep a way back to the local defaults even if a remote read fails.
-                        when (page) {
-                            Picker.DEVICE -> item {
-                                OptionRow(local, "", true, device == null) {
-                                    select(if (device == null) choices else TeamChoices())
-                                }
-                            }
-                            Picker.BUDDY -> item {
-                                OptionRow(tr(R.string.team_menu_no_buddy), "", true, buddy == null) {
-                                    select(choices.copy(buddy = null))
-                                }
-                                Text(tr(R.string.team_menu_buddy_hint), style = MaterialTheme.typography.bodySmall)
-                            }
-                            Picker.MODEL -> if (device == null && provider == null) item {
-                                OptionRow(defaultModel, "", true, model == null) { select(TeamChoices()) }
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
+                    // Keep a way back to the local defaults even if a remote read fails.
+                    when (page) {
+                        Picker.DEVICE -> item {
+                            OptionRow(local, "", true, device == null) {
+                                select(if (device == null) choices else TeamChoices())
                             }
                         }
-                        when {
-                            loading -> item { PickerHint(tr(R.string.team_menu_loading)) }
-                            error != null -> item { PickerHint(error.orEmpty()) }
-                            page == Picker.BUDDY -> {
-                                if (buddies.isEmpty()) item { PickerHint(tr(R.string.team_menu_buddies_empty)) }
-                                items(buddies) { candidate ->
-                                    OptionRow(candidate.name, candidate.detail, true, buddy?.id == candidate.id,
-                                        leading = { BuddyAvatar(candidate.name, candidate.avatar, 28.dp) }) {
-                                        select(TeamChoices(buddy = candidate))
+                        Picker.BUDDY -> item {
+                            OptionRow(tr(R.string.team_menu_no_buddy), "", true, buddy == null) {
+                                select(choices.copy(buddy = null))
+                            }
+                            Text(tr(R.string.team_menu_buddy_hint), style = MaterialTheme.typography.bodySmall)
+                        }
+                        Picker.MODEL -> Unit
+                    }
+                    when {
+                        loading -> item { PickerHint(tr(R.string.team_menu_loading)) }
+                        error != null -> item { PickerHint(error.orEmpty()) }
+                        page == Picker.BUDDY -> {
+                            if (buddies.isEmpty()) item { PickerHint(tr(R.string.team_menu_buddies_empty)) }
+                            items(buddies) { candidate ->
+                                OptionRow(candidate.name, candidate.detail, true, buddy?.id == candidate.id,
+                                    leading = { BuddyAvatar(candidate.name, candidate.avatar, 28.dp) }) {
+                                    select(TeamChoices(buddy = candidate))
+                                }
+                            }
+                        }
+                        page == Picker.DEVICE -> {
+                            if (devices.isEmpty()) item { PickerHint(tr(R.string.team_menu_devices_empty)) }
+                            items(devices) { candidate ->
+                                val description = if (candidate.supported) candidate.platform.orEmpty()
+                                    else tr(R.string.team_menu_device_unsupported)
+                                OptionRow(candidate.name, description, candidate.supported, device?.id == candidate.id) {
+                                    if (candidate.id == device?.id && model != null) picker = null
+                                    else {
+                                        choose(TeamChoices(device = candidate))
+                                        picker = Picker.MODEL
                                     }
-                                }
-                            }
-                            page == Picker.DEVICE -> {
-                                if (devices.isEmpty()) item { PickerHint(tr(R.string.team_menu_devices_empty)) }
-                                items(devices) { candidate ->
-                                    val description = if (candidate.supported) candidate.platform.orEmpty()
-                                        else tr(R.string.team_menu_device_unsupported)
-                                    OptionRow(candidate.name, description, candidate.supported, device?.id == candidate.id) {
-                                        if (candidate.id == device?.id && model != null) picker = null
-                                        else {
-                                            choose(TeamChoices(device = candidate))
-                                            picker = Picker.MODEL
-                                        }
-                                    }
-                                }
-                            }
-                            models.isEmpty() -> item { PickerHint(tr(R.string.team_menu_models_empty)) }
-                            provider == null -> items(providers) { source ->
-                                val logo = remember(source) { providerIconInfo(source.providerId, source.providerName) }
-                                OptionRow(source.providerName, "", true, model?.providerId == source.providerId,
-                                    leading = { ProviderIcon(logo, source.providerName, Modifier.size(22.dp)) }) {
-                                    provider = source.providerId
-                                }
-                            }
-                            else -> items(rows) { option ->
-                                val active = model != null && model.agent == option.agent && model.providerId == option.providerId &&
-                                    model.model == option.model
-                                val detail = listOfNotNull(
-                                    if (option.agent == "acp") null else teamEngineName(option.agent),
-                                    option.model.takeIf { it != option.label }).joinToString(" · ")
-                                OptionRow(option.label, detail, true, active) {
-                                    select(TeamChoices(device = device, model = option))
                                 }
                             }
                         }
@@ -181,7 +167,7 @@ internal fun TeamOptionsMenu(
             },
             confirmButton = {
                 TextButton(onClick = ::back) {
-                    Text(tr(if (provider == null) R.string.chat_close else R.string.chat_back))
+                    Text(tr(R.string.chat_close))
                 }
             },
             dismissButton = {

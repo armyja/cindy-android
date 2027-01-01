@@ -156,7 +156,7 @@ internal fun WorkerBar(
             key(panelRpc, panelTask?.id, panelTask?.agent, panelTask?.workingDir, panelTask?.model, vm?.computer?.id) {
                 val api = remember(panelRpc, panelTask?.id, vm?.computer?.id) {
                     if (vm != null && panelRpc != null && panelTask != null)
-                        TeamApi(panelRpc, vm.computer?.id, vm::readTeamModels)
+                        TeamApi(panelRpc, vm.computer?.id, vm::readTeamModels, vm::teamFavorites)
                     else null
                 }
                 TeamPanelContent(

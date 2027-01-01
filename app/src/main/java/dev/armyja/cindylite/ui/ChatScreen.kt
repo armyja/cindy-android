@@ -171,7 +171,7 @@ fun ChatScreen(
     val covered = shownPreview != null
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     LaunchedEffect(covered) { if (covered) focusManager.clearFocus() }
-    val drawerCovered = LocalDrawerCover.current
+    val parentCovered = LocalConversationCovered.current
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier.fillMaxSize().then(
@@ -187,7 +187,7 @@ fun ChatScreen(
                     .clearAndSetSemantics {} else Modifier
             )
         ) {
-        CompositionLocalProvider(LocalDrawerCover provides (drawerCovered || covered)) {
+        CompositionLocalProvider(LocalConversationCovered provides (parentCovered || covered)) {
     key(task.id) {
     val openWorker: ((WorkerMember) -> Unit)? = onOpenWorker ?: taskController?.let { vm -> { item: WorkerMember -> vm.openWorker(item) } }
     val topicOnly = group?.target?.group?.topicMode == true && group.thread == null &&
@@ -403,6 +403,7 @@ fun ChatScreen(
             }
             if (taskTools) TaskComposer(taskController, task, draft, connected, sending, onDraft,
                 submit, { confirmStop = true })
+            else if (group?.target?.actor != null && group.editing == null) BuddyComposer(group, connected, sending, submit)
             else Composer(draft, connected, sending, task.running, onDraft, submit, group) { confirmStop = true }
         }
     }
@@ -731,7 +732,7 @@ internal fun Timeline(
                 } else if (row.taskPictures.isNotEmpty()) {
                     if (controller != null) key(controller.visit, controller.sessionRpc) {
                         CloudMedia(row.taskPictures, emptyMap(), connected && !controller.verifyingLink, false,
-                            taskGallery = true) { url, thumbnail ->
+                            taskGallery = true, sizeOf = { row.pictureSizes[it] ?: controller.taskPictureSize(it) }) { url, thumbnail ->
                             controller.taskPicture(row.pictureOwner, url, thumbnail)
                         }
                     }
@@ -816,7 +817,8 @@ internal data class Part(
     val pictureOwner: String = "", val taskPictures: List<String> = emptyList(),
     val delivery: dev.armyja.cindylite.tasks.DeliveredFile? = null,
     val reportParts: List<Part> = emptyList(),
-    val dispatch: WorkerDispatch? = null, val fold: ReplyFold? = null
+    val dispatch: WorkerDispatch? = null, val fold: ReplyFold? = null,
+    val pictureSizes: Map<String, dev.armyja.cindylite.tasks.PictureSize> = emptyMap()
 )
 
 // The timeline is reversed. Prefer the earliest chunk containing the literal
@@ -844,7 +846,7 @@ internal fun historyParts(
     fun gallery(row: Message) {
         images[row.id]?.let { urls ->
             add(Part("media/" + row.id + "/images", "pictures", row.createdAt, "", "", true, true,
-                false, 0, pictureOwner = row.id, taskPictures = urls))
+                false, 0, pictureOwner = row.id, taskPictures = urls, pictureSizes = row.pictureSizes))
         }
         row.deliveredFiles.forEachIndexed { index, file ->
             add(Part("delivery/${row.id}/$index/file", "file", row.createdAt, "", "", true, true,
@@ -965,7 +967,8 @@ private fun ToolSummary(start: Long, end: Long?, active: Boolean, open: Boolean,
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     val angle by animateFloatAsState(if (open) 90f else 0f,
         if (LocalMotion.current) tween(140) else snap(), label = "Tool history")
-    Row(Modifier.fillMaxWidth().clickable(onClickLabel = if (open) tr(R.string.chat_collapse_tools) else tr(R.string.chat_expand_tools),
+    Row(Modifier.fillMaxWidth().clickable(interactionSource = null, indication = null,
+        onClickLabel = if (open) tr(R.string.chat_collapse_tools) else tr(R.string.chat_expand_tools),
         onClick = toggle).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Rounded.Terminal, null, Modifier.size(16.dp), tint = color)
         Spacer(Modifier.width(8.dp))
@@ -1180,7 +1183,9 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                 }
             }
             if (room != null && part.cloudImages.isNotEmpty()) key(room.target?.key) {
-                CloudMedia(part.cloudImages, part.mediaLabels, room.ready, user, load = room::preview)
+                CloudMedia(part.cloudImages, part.mediaLabels, room.ready, user, sizeOf = {
+                    room.line(part.key.substringBeforeLast('/'))?.pictureSizes?.get(it) ?: room.previewSize(it)
+                }, load = room::preview)
             }
         }
         if (part.text.isBlank() && part.cloudImages.isNotEmpty()) return@Column

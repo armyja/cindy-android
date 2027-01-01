@@ -9,4 +9,10 @@
     <string name="model_picker_choose">选择</string>
     <string name="model_picker_loading">读取中</string>
     <string name="model_picker_retry">重试</string>
+    <string name="model_all_providers">全部供应商</string>
+    <string name="model_picker_harness">运行引擎</string>
+    <string name="model_favorite_add">收藏 %1$s · %2$s %3$s</string>
+    <string name="model_favorite_remove">取消收藏 %1$s · %2$s %3$s</string>
+    <string name="model_favorites_read_failed">收藏未同步，点按重试</string>
+    <string name="model_favorites_unconfirmed">收藏变更未确认，点按核对</string>
 </resources>
