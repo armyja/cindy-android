@@ -30,6 +30,8 @@ class MainActivity : ComponentActivity() {
     override fun dump(prefix: String, fd: java.io.FileDescriptor?, writer: java.io.PrintWriter, args: Array<out String>?) {
         if (args?.contains("--lite-avatar") == true) {
             writer.println("lite-avatar=" + profileImageStatus(vm.accountPortrait.value))
+        } else if (args?.contains("--lite-sync") == true) {
+            writer.println("lite-sync=" + vm.syncDiagnostic())
         } else super.dump(prefix, fd, writer, args)
     }
 

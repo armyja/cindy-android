@@ -20,6 +20,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.math.BigInteger
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -282,10 +283,164 @@ class CompanionStreamTest : LocalizedTest() {
         reply = "next response"
         settle(state, 6000)
         assertEquals("", state.live)
+        inbox.route(Push("maker:event", event(" response")))
+        settle(state, 48)
+        assertEquals("", state.live)
         inbox.route(Push("maker:event", event("next response", final = true)))
         settle(state, 48)
         assertEquals("", state.live)
         assertEquals(reply, state.messages.last().text)
+        state.close()
+    }
+
+    @Test fun finalReplayIsNotDuplicatedButAnIdenticalNewStreamIsNotErasedByOldHistory() = runTest {
+        reply = "same"
+        val state = newRoom()
+        settle(state)
+        inbox.route(Push("maker:event", event("same", final = true)))
+        settle(state, 48)
+        assertEquals("", state.live)
+        inbox.route(Push("maker:event", event("same")))
+        settle(state, 48)
+        inbox.route(Push("maker:event", event("same", final = true)))
+        settle(state, 48)
+        assertEquals("same", state.live)
+        settle(state, 350)
+        assertEquals("same", state.live)
+        status = 403
+        settle(state, 1200)
+        assertEquals("", state.live)
+        assertTrue(state.messages.isEmpty())
+        state.close()
+    }
+
+    @Test fun onlyNewerTextFromThisPartnerReplacesPreviewEvenWhenFollowedByAnotherMessage() {
+        val feed = CompanionStream()
+        val floor = BigInteger.valueOf(Long.MAX_VALUE)
+        val value = "答案"
+        val full = TaskChange("main", text = value)
+        feed.accept(listOf(full), floor.toString())
+        fun line(offset: Int, body: String, who: String, mine: Boolean = false) = ChatLine(
+            id(offset), (floor + offset.toBigInteger()).toString(), who, "name", "bot", body, 1L, mine)
+        val wrong = listOf(line(0, value, actor.id), line(1, value, "other"), line(2, value, actor.id, true))
+        repeat(10) { feed.reconcile(wrong, actor.id) }
+        assertEquals(value, feed.text)
+        assertNull(feed.nextCheckMillis)
+        feed.reconcile(wrong + line(3, "  答案  ", actor.id) + line(4, "extra", actor.id), actor.id)
+        assertEquals("", feed.text)
+    }
+
+    @Test fun oldHistoryPageAfterHandoffCannotMakeTheDeliveredReplyDisappear() = runTest {
+        val state = newRoom()
+        settle(state)
+        inbox.route(Push("maker:event", event("visible", final = true)))
+        settle(state, 48)
+        reply = "visible"
+        settle(state, 350)
+        assertEquals("", state.live)
+        assertEquals("visible", state.messages.last().text)
+        reply = null
+        settle(state, 6000)
+        assertEquals("visible", state.messages.last().text)
+        cleared = true
+        settle(state, 6000)
+        assertTrue(state.messages.isEmpty())
+        state.close()
+    }
+
+    @Test fun oldTurnOrShorterRunningSnapshotCannotRewindAnActiveStream() = runTest {
+        fun marked(value: String, turn: Int, final: Boolean = false) =
+            event(value, full = true, final = final).apply {
+                getJSONObject("event").put("hostTurn", JSONObject().put("runtime", "host").put("seq", turn))
+            }
+        val state = newRoom()
+        settle(state)
+        inbox.route(Push("maker:event", marked("abc", 2)))
+        settle(state, 48)
+        inbox.route(Push("maker:event", marked("old", 1, final = true)))
+        settle(state, 48)
+        assertEquals("abc", state.live)
+        inbox.route(Push("maker:session-sync", marked("a", 2)))
+        settle(state, 48)
+        assertEquals("abc", state.live)
+        inbox.route(Push("maker:event", marked("updated", 2, final = true)))
+        settle(state, 48)
+        assertEquals("updated", state.live)
+        inbox.route(Push("maker:event", marked("new", 3)))
+        settle(state, 48)
+        assertEquals("new", state.live)
+        state.close()
+    }
+
+    @Test fun finalAndActivityInTheSameBatchLeaveNoBlankFrameOrExtraRead() = runTest {
+        val state = newRoom()
+        settle(state)
+        val events = JSONArray().put(event("看")).put(event("看完了", final = true))
+            .put(JSONObject().put("sessionId", "main").put("event", JSONObject()
+                .put("type", "status").put("data", JSONObject().put("isRunning", true))))
+        inbox.route(Push("maker:event:batch", JSONObject().put("sessionId", "main").put("events", events)))
+        settle(state, 48)
+        assertEquals("看完了", state.live)
+        assertEquals(1, reads.get())
+        state.foreground(false)
+        settle(state, 30_000)
+        assertEquals(1, reads.get())
+        assertEquals("", state.live)
+        state.close()
+    }
+
+    @Test fun statusAfterFinalCannotEraseTheReplyBeforeCloudDelivery() = runTest {
+        val state = newRoom()
+        settle(state)
+        inbox.route(Push("maker:event", event("先看", full = true)))
+        settle(state, 48)
+        assertEquals("先看", state.live)
+        inbox.route(Push("maker:event", event("先看这里", final = true)))
+        settle(state, 48)
+        inbox.route(Push("local-db:sessions:activity",
+            JSONObject().put("sessionId", "main").put("phase", "running")))
+        settle(state)
+        assertEquals("先看这里", state.live)
+        assertTrue(state.running)
+        reply = "先看这里"
+        settle(state, 350)
+        assertEquals("", state.live)
+        assertEquals(listOf("hello", reply), state.messages.map { it.text })
+        state.close()
+    }
+
+    @Test fun slowPublishOutlivesFastReadsAndThenReplacesExactlyOnePreview() = runTest {
+        val state = newRoom()
+        settle(state)
+        inbox.route(Push("maker:event", event("delayed", final = true)))
+        settle(state, 48)
+        for (ms in listOf(350L, 1200L, 3500L, 6000L, 6000L)) {
+            settle(state, ms)
+            assertEquals("delayed", state.live)
+        }
+        assertEquals(6, reads.get())
+        reply = "delayed"
+        settle(state, 6000)
+        assertEquals("", state.live)
+        assertEquals(listOf("hello", reply), state.messages.map { it.text })
+        state.close()
+    }
+
+    @Test fun unrelatedOrShorterCloudMessageDoesNotConsumeTheFullReply() = runTest {
+        val state = newRoom()
+        settle(state)
+        inbox.route(Push("maker:event", event("完整的回复", final = true)))
+        settle(state, 48)
+        reply = "正在查找"
+        settle(state, 350)
+        assertEquals("完整的回复", state.live)
+        reply = "完整"
+        settle(state, 1200)
+        assertEquals("完整的回复", state.live)
+        reply = "完整的回复"
+        settle(state, 3500)
+        assertEquals("", state.live)
+        assertEquals(listOf("hello", reply), state.messages.map { it.text })
         state.close()
     }
 

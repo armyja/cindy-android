@@ -464,7 +464,8 @@ object TaskPush {
                     running = if (final) null else true,
                     text = text,
                     append = !final && !data.optBoolean("isFullText"),
-                    messageId = wrapper.string("persistId") ?: data.string("agentMessageId")
+                    messageId = wrapper.string("persistId") ?: data.string("agentMessageId"),
+                    hostTurn = mark
                 )
             }
             "status" -> {

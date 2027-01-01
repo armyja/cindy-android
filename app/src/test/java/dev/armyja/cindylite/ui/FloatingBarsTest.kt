@@ -5,14 +5,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FloatingBarsTest {
-    @Test fun singleRowOnlyWhenEnoughWidthAndBothPillsPresent() {
-        assertTrue(floatingBarsSingleRow(widthDp = 200f, fontScale = 1f, hasCollab = false, hasMetrics = false))
-        assertTrue(floatingBarsSingleRow(widthDp = 200f, fontScale = 1f, hasCollab = true, hasMetrics = false))
-        assertTrue(floatingBarsSingleRow(widthDp = 200f, fontScale = 1f, hasCollab = false, hasMetrics = true))
-        assertTrue(floatingBarsSingleRow(widthDp = 360f, fontScale = 1f, hasCollab = true, hasMetrics = true))
-        assertFalse(floatingBarsSingleRow(widthDp = 359f, fontScale = 1f, hasCollab = true, hasMetrics = true))
-        assertFalse(floatingBarsSingleRow(widthDp = 320f, fontScale = 1f, hasCollab = true, hasMetrics = true))
-        assertFalse(floatingBarsSingleRow(widthDp = 400f, fontScale = 1.3f, hasCollab = true, hasMetrics = true))
+    @Test fun measuredPillsShareTheNarrowPhoneRowWithoutEqualWidthCaps() {
+        val available = (1240f / 3.5f - 24f).dp
+        assertEquals(BarFit.FULL, floatingBarsFit(available, 147.dp, 119.dp, 162.dp))
+        assertEquals(BarFit.FULL, floatingBarsFit(available, 142.dp, 119.dp, 180.dp))
+        assertEquals(BarFit.COMPACT, floatingBarsFit(available, 180.dp, 119.dp, 169.dp))
+        assertEquals(BarFit.COMPACT, floatingBarsFit(296.dp, 147.dp, 119.dp, 169.dp))
+        assertEquals(BarFit.STACKED, floatingBarsFit(295.dp, 147.dp, 119.dp, 169.dp))
+        assertEquals(BarFit.STACKED, floatingBarsFit(available, 192.dp, 151.dp, 203.dp))
     }
 
     @Test fun metricsAreaIsReservedByRunningStateBeforeStartTimeArrives() {

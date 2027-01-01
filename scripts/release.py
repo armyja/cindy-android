@@ -56,7 +56,7 @@ def today():
 
 def published_today(rows, day):
     for row in rows:
-        if row["draft"]:
+        if row["draft"] and not row.get("published_at"):
             continue
         stamp = datetime.fromisoformat(row["published_at"].replace("Z", "+00:00"))
         if stamp.astimezone(CST).date() == day:
@@ -65,12 +65,13 @@ def published_today(rows, day):
 
 
 def latest(rows):
-    return max((version(row["tag_name"]) for row in rows if not row["draft"]), default=())
+    return max((version(row["tag_name"]) for row in rows
+                if not row["draft"] or row.get("published_at")), default=())
 
 
 def pending(rows):
     floor = latest(rows)
-    return sorted((r for r in rows if r["draft"] and not r["prerelease"] and
+    return sorted((r for r in rows if r["draft"] and not r["prerelease"] and not r.get("published_at") and
                    version(r["tag_name"]) >= FIRST and version(r["tag_name"]) > floor),
                   key=lambda r: version(r["tag_name"]), reverse=True)
 

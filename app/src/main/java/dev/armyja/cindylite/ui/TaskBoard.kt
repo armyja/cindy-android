@@ -313,7 +313,8 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                 }
                 if (groups.isEmpty() && archiveIssue == null && (term.isEmpty() || !search.pending)) item(key = "empty") {
                     if (busy) {
-                        Text(tr(if (archived) R.string.menu_loading_archived else R.string.wb_syncing_tasks),
+                        val progress = vm.boardProgress.takeIf { all && !archived }
+                        Text(progress ?: tr(if (archived) R.string.menu_loading_archived else R.string.wb_syncing_tasks),
                             Modifier.padding(vertical = 10.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     } else if (archived || vm.issue == null && vm.inboxError == null) {
                         val ready = if (archived) archiveReady else vm.boardReady && boards.isNotEmpty()

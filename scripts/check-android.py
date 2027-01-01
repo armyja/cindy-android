@@ -27,6 +27,9 @@ required = {
     "dev.armyja.cindylite.agentnet.AgentTunnelTest",
     "dev.armyja.cindylite.net.PeerLinksTest",
     "dev.armyja.cindylite.net.DeviceLinkTest",
+    "dev.armyja.cindylite.net.DeviceRegistrationTest",
+    "dev.armyja.cindylite.update.ReleaseClientTest",
+    "dev.armyja.cindylite.ui.FloatingBarsTest",
     "dev.armyja.cindylite.auth.RefreshPortraitTest",
     "dev.armyja.cindylite.im.BuddyReadReceiptTest",
     "dev.armyja.cindylite.im.ChatFilesTest",
@@ -220,6 +223,20 @@ manifest_permissions = set(re.findall(r'<uses-permission[^>]*android:name="([^"]
 require(manifest_permissions == expected_main_permissions,
         f"Check main manifest permissions: {sorted(manifest_permissions ^ expected_main_permissions)}")
 android = "{http://schemas.android.com/apk/res/android}"
+install_permission = "android.permission.REQUEST_INSTALL_PACKAGES"
+installer = ElementTree.parse("app/src/release/AndroidManifest.xml").getroot()
+require([p.get(android + "name") for p in installer.findall("uses-permission")] == [install_permission],
+        "Only the release APK may request installation after a user action")
+update_providers = installer.findall("application/provider")
+require(len(update_providers) == 1 and update_providers[0].get(android + "name") == ".update.UpdateProvider"
+        and update_providers[0].get(android + "exported") == "false"
+        and update_providers[0].get(android + "grantUriPermissions") == "true"
+        and update_providers[0].get(android + "authorities") == "${applicationId}.update"
+        and [m.get(android + "resource") for m in update_providers[0].findall("meta-data")] == ["@xml/update_paths"],
+        "Updates must use a private FileProvider")
+update_paths = ElementTree.parse("app/src/release/res/xml/update_paths.xml").getroot()
+require([(p.tag, p.get("path")) for p in update_paths] == [("cache-path", "lite-updates/")],
+        "Only expose the update cache to the installer")
 providers = ElementTree.fromstring(main_manifest).findall("application/provider")
 sharing = [p for p in providers if p.get(android + "name") == ".ui.OutgoingProvider"]
 require(len(sharing) == 1 and sharing[0].get(android + "exported") == "false"
@@ -250,6 +267,8 @@ for variant in ("release", "preview", "benchmark"):
     declared = set(re.findall(r"uses-permission[^:]*: name='([^']+)'", permissions))
     declared.discard(package + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
     expected = set() if variant == "benchmark" else expected_main_permissions
+    if variant == "release":
+        expected = expected | {install_permission}
     require(declared == expected, f"Check {variant} permissions: {sorted(declared ^ expected)}")
     # ARM64 only. Current compressed APKs are about 6 MiB, including the native tunnel.
     require(apk.stat().st_size <= 8 * 1024 * 1024, f"{variant} exceeds 8 MiB")

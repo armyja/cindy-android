@@ -23,7 +23,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPInputStream
 
-private const val BASE = "https://device-link.cindy.app/api/device-link"
+internal const val DEVICE_LINK_BASE = "https://device-link.cindy.app/api/device-link"
 private const val VERSION = BuildConfig.VERSION_NAME
 private val relayTerminalErrors = setOf("NOT_CONNECTED", "LINK_NOT_OPEN", "ACCESS_REVOKED", "REMOTE_DISABLED", "DEVICE_OFFLINE")
 private val remoteTerminalErrors = setOf("ACCESS_REVOKED", "REMOTE_DISABLED", "DEVICE_OFFLINE")
@@ -46,31 +46,50 @@ class LinkError(val code: String, detail: String = "") : IOException(when (code)
 })
 
 class Directory(private val http: OkHttpClient, private val token: suspend (Boolean) -> String?,
-                private val base: String = BASE) {
-    suspend fun computers(): List<Computer> = withContext(Dispatchers.IO) {
+                private val base: String = DEVICE_LINK_BASE) {
+    private suspend fun read(): JSONObject {
         for (refresh in listOf(false, true)) {
             val access = token(refresh) ?: throw LoginRequired()
+            currentCoroutineContext().ensureActive()
             val req = Request.Builder().url("$base/devices")
                 .header("Authorization", "Bearer $access").header("Cache-Control", "no-store").build()
-            http.newCall(req).execute().use { result ->
-                if (result.code != 401) {
-                    if (!result.isSuccessful) throw LinkError("HTTP ${result.code}")
-                    val rows = JSONObject(result.body!!.string()).getJSONArray("devices")
-                    return@withContext buildList {
-                        for (i in 0 until rows.length()) {
-                            val row = rows.getJSONObject(i)
-                            val platform = row.optString("platform").lowercase()
-                            if (row.optBoolean("isSelf") || platform in listOf("ios","android","harmony","harmonyos")) continue
-                            val id = row.optString("deviceId")
-                            if (id.isBlank()) continue
-                            add(Computer(id, row.optString("name").ifBlank { platform }, platform,
-                                row.optBoolean("online"), row.optBoolean("remoteControlEnabled"), row.optBoolean("busy")))
-                        }
-                    }.distinctBy { it.id }.sortedByDescending { it.online && it.enabled }
-                }
-            }
+            withCancellableCall(http, req) { response ->
+                if (response.code == 401) return@withCancellableCall null
+                if (!response.isSuccessful) throw LinkError("HTTP ${response.code}")
+                val source = response.body?.source() ?: throw IOException()
+                if (source.request(1_048_577L)) throw LinkError("PAYLOAD_TOO_LARGE")
+                JSONObject(source.readUtf8())
+            }?.let { return it }
         }
         throw LoginRequired()
+    }
+
+    // Check the unfiltered official directory. computers() deliberately omits this phone.
+    internal suspend fun listsDevice(device: String): Boolean {
+        require(device.isNotBlank())
+        val reply = read()
+        val rows = reply.getJSONArray("devices")
+        for (i in 0 until rows.length()) {
+            val id = rows.getJSONObject(i).opt("deviceId") as? String ?: throw IOException()
+            if (id == device) return true
+        }
+        if (reply.optBoolean("partial") || reply.optBoolean("encryptedOnly")) throw IOException()
+        return false
+    }
+
+    suspend fun computers(): List<Computer> = withContext(Dispatchers.IO) {
+        val rows = read().getJSONArray("devices")
+        buildList {
+            for (i in 0 until rows.length()) {
+                val row = rows.getJSONObject(i)
+                val platform = row.optString("platform").lowercase()
+                if (row.optBoolean("isSelf") || platform in listOf("ios","android","harmony","harmonyos")) continue
+                val id = row.optString("deviceId")
+                if (id.isBlank()) continue
+                add(Computer(id, row.optString("name").ifBlank { platform }, platform,
+                    row.optBoolean("online"), row.optBoolean("remoteControlEnabled"), row.optBoolean("busy")))
+            }
+        }.distinctBy { it.id }.sortedByDescending { it.online && it.enabled }
     }
 }
 
@@ -80,7 +99,7 @@ class DeviceLink(
     private val self: String,
     private val peer: String,
     private val name: String,
-    private val url: String = "$BASE/ws"
+    private val url: String = "$DEVICE_LINK_BASE/ws"
 ) : WebSocketListener(), TaskRpc {
     private data class Pending(val kind: String, val response: CompletableDeferred<JSONObject>)
     private val pending = ConcurrentHashMap<String, Pending>()
@@ -132,15 +151,21 @@ class DeviceLink(
     suspend fun connect(token: String, signer: NativeEngine? = null) {
         modeSigner = signer
         try {
-            val request = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
-            socket = http.newWebSocket(request, this)
-            if (closed.get()) socket?.cancel()
-            deadline(15_000) { hello.await() }
+            greet(token)
             openPeer()
         } catch (e: Throwable) {
             close()
             throw e
         }
+    }
+
+    /** A hello registers the installation. It has no destination and opens no desktop session. */
+    internal suspend fun greet(token: String) {
+        currentCoroutineContext().ensureActive()
+        val request = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
+        socket = http.newWebSocket(request, this)
+        if (closed.get()) socket?.cancel()
+        deadline(15_000) { hello.await() }
     }
 
     private suspend fun openPeer() {
@@ -165,6 +190,7 @@ class DeviceLink(
     }
 
     override fun onOpen(webSocket: WebSocket, response: Response) {
+        if (closed.get()) return webSocket.cancel()
         val payload = JSONObject().put("deviceName", name).put("platform", "android")
             .put("app", "cindy").put("appVersion", VERSION).put("remoteControlEnabled", false)
             .put("busy", false).put("capabilities", JSONArray())
@@ -249,6 +275,7 @@ class DeviceLink(
     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
         finish(when (response?.code) {
             401 -> LoginRequired()
+            403 -> LinkError("ACCESS_REVOKED")
             429 -> LinkError("RATE_LIMITED")
             else -> LinkError("NOT_CONNECTED")
         })
@@ -320,13 +347,13 @@ class DeviceLink(
     private fun finish(e: Throwable) {
         if (!closed.compareAndSet(false, true)) return
         linked = false
-        hello.completeExceptionally(e)
+        val interruptedHello = hello.completeExceptionally(e)
         pending.values.forEach { it.response.completeExceptionally(e) }
         companionInbox.close()
         events.close()
         ended.complete(e)
         relay?.close()
-        socket?.close(1000, null)
+        if (interruptedHello) socket?.cancel() else socket?.close(1000, null)
     }
 }
 

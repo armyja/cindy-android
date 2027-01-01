@@ -23,6 +23,7 @@
     <string name="worker_report_expand">Expand</string>
     <string name="worker_report_collapse">Collapse</string>
     <string name="worker_bar_lead">Team %1$d · Active %2$d</string>
+    <string name="worker_bar_compact">Team %1$d/%2$d</string>
     <string name="worker_bar_error_suffix">Failed %1$d</string>
     <string name="worker_bar_remote_suffix">Remote %1$d</string>
     <string name="worker_bar_worker">Collab Worker · Back to Lead</string>

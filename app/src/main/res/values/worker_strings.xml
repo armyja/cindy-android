@@ -23,6 +23,7 @@
     <string name="worker_report_expand">展开</string>
     <string name="worker_report_collapse">收起</string>
     <string name="worker_bar_lead">协同 %1$d · 运行 %2$d</string>
+    <string name="worker_bar_compact">协同 %1$d/%2$d</string>
     <string name="worker_bar_error_suffix">%1$d 个出错</string>
     <string name="worker_bar_remote_suffix">%1$d 台跨机</string>
     <string name="worker_bar_worker">协同 Worker · 返回 Lead</string>

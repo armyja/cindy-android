@@ -6,6 +6,8 @@ import android.content.Context
 import android.os.Build
 import dev.armyja.cindylite.auth.CindyAuth
 import dev.armyja.cindylite.net.Computer
+import dev.armyja.cindylite.net.DeviceRegistration
+import dev.armyja.cindylite.net.RegistrationRemoved
 import dev.armyja.cindylite.net.LoginRequired
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -64,6 +66,8 @@ class AgentIdentity(context: Context, http: OkHttpClient, private val auth: Cind
         .callTimeout(15, TimeUnit.SECONDS)
         .cache(null)
         .build()
+    private val registration = DeviceRegistration(transport)
+    internal val listingStatus get() = registration.status.name
 
     // Serialize all uses of the encrypted record, including across ViewModel recreation.
     private companion object {
@@ -75,7 +79,7 @@ class AgentIdentity(context: Context, http: OkHttpClient, private val auth: Cind
         try {
             val result = withContext(Dispatchers.IO) {
                 identityLock.withLock {
-                    val token = auth.accessToken() ?: throw LoginRequired()
+                    var token = auth.accessToken() ?: throw LoginRequired()
                     val owner = auth.accountId ?: throw LoginRequired()
                     val device = auth.deviceId
                     val slot = identitySlot(owner)
@@ -87,11 +91,23 @@ class AgentIdentity(context: Context, http: OkHttpClient, private val auth: Cind
                     val guard: () -> Unit = {
                         if (auth.accountId != owner || auth.deviceId != device) throw LoginRequired()
                     }
+                    val name = "${Build.MODEL} · Cindy Lite"
+                    suspend fun ensureListed() = registration.ensure(record, slot, device, name,
+                        access = { force ->
+                            if (force) token = auth.accessToken(forceRefresh = true) ?: throw LoginRequired()
+                            token
+                        }, guard = guard, save = vault::save)
+                    val existing = record.has("certificate")
+                    if (!existing) ensureListed()
                     val client = AgentEnrollment(transport, proof, guard)
-                    val local = client.credentials(record, token, "${Build.MODEL} · Cindy Lite",
-                        refresh = { auth.accessToken(forceRefresh = true) ?: throw LoginRequired() },
+                    val local = client.credentials(record, token, name,
+                        refresh = { (auth.accessToken(forceRefresh = true) ?: throw LoginRequired()).also { token = it } },
                         persist = vault::save)
                     val directory = client.directory(local)
+                    guard()
+                    // For upgrades, let AgentNet reject revoked or mismatched credentials
+                    // before attempting even a registration-only Device Link hello.
+                    if (existing) ensureListed()
                     guard()
                     AgentAccount(device, engine, directory, proof, local, guard, client.clockOffset)
                 }
@@ -131,7 +147,7 @@ class AgentIdentity(context: Context, http: OkHttpClient, private val auth: Cind
     }
 }
 
-internal fun Throwable.enrollmentRevoked(): Boolean = this is RelayFailure &&
+internal fun Throwable.enrollmentRevoked(): Boolean = this is RegistrationRemoved || this is RelayFailure &&
     code in setOf("DEVICE_REVOKED", "DEVICE_REENROLLMENT_REQUIRES_APPROVAL")
 
 private class RelayFailure(val status: Int, val code: String) : IOException(when (code) {

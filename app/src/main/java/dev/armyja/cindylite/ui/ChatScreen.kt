@@ -284,7 +284,8 @@ fun ChatScreen(
             val density = LocalDensity.current
             val pillHeight = sessionPillHeight(density)
             val available = (maxWidth - 24.dp).coerceAtLeast(0.dp)
-            val singleRow = floatingBarsSingleRow(available.value, density.fontScale, showCollab, showMetrics)
+            val fit = if (showCollab && showMetrics) rememberBarFit(available, shownWorkers) else BarFit.FULL
+            val singleRow = fit != BarFit.STACKED
             val barHeight = floatingBarsHeight(showCollab, showMetrics, singleRow, pillHeight, 6.dp)
             val reserved = if (barHeight > 0.dp) barHeight + 12.dp else 0.dp
             Timeline(
@@ -300,10 +301,16 @@ fun ChatScreen(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    val gap = 8.dp
-                    val usable = (available - gap).coerceAtLeast(0.dp)
-                    val collabCap = if (showMetrics) usable * 0.5f else available
-                    val metricsCap = if (showCollab) usable * 0.5f else available
+                    val collaboration: @Composable () -> Unit = {
+                        WorkerBar(
+                            workers = shownWorkers,
+                            selectedWorkerId = (workerPreview ?: taskController?.workerPreview)?.worker?.id,
+                            enabled = connected && taskController?.verifyingLink != true,
+                            visible = task.orcaRole == "lead",
+                            compact = fit == BarFit.COMPACT,
+                            controller = taskController
+                        ) { openWorker?.invoke(it) }
+                    }
                     if (singleRow) {
                         Row(
                             Modifier.fillMaxWidth(),
@@ -314,17 +321,9 @@ fun ChatScreen(
                             },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (showCollab) Box(Modifier.widthIn(max = collabCap)) {
-                                WorkerBar(
-                                    workers = shownWorkers,
-                                    selectedWorkerId = (workerPreview ?: taskController?.workerPreview)?.worker?.id,
-                                    enabled = connected && taskController?.verifyingLink != true,
-                                    visible = task.orcaRole == "lead",
-                                    controller = taskController
-                                ) { openWorker?.invoke(it) }
-                            }
+                            if (showCollab) collaboration()
                             if (showMetrics) Box(
-                                Modifier.widthIn(max = metricsCap),
+                                Modifier.padding(start = if (showCollab) 8.dp else 0.dp),
                                 contentAlignment = Alignment.CenterEnd
                             ) {
                                 SessionRateSlot(rateSlot, task, taskController, connected)
@@ -335,19 +334,8 @@ fun ChatScreen(
                             Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            if (showCollab) Box(
-                                Modifier.fillMaxWidth(),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                WorkerBar(
-                                    workers = shownWorkers,
-                                    selectedWorkerId = (workerPreview ?: taskController?.workerPreview)?.worker?.id,
-                                    enabled = connected && taskController?.verifyingLink != true,
-                                    visible = task.orcaRole == "lead",
-                                    controller = taskController
-                                ) { openWorker?.invoke(it) }
-                            }
-                            if (showMetrics) Box(
+                            collaboration()
+                            Box(
                                 Modifier.fillMaxWidth(),
                                 contentAlignment = Alignment.CenterEnd
                             ) {
@@ -777,7 +765,7 @@ internal fun Timeline(
                 } else MessagePart(row, if (streaming) liveCopy else null, showSelection, cardCache,
                     if (!streaming && row.key == entrance?.key) entrance else null,
                     if (streaming && (persistId == null || row.card == null)) null else controller,
-                    if (streaming) null else room, if (streaming) liveCard else null,
+                    if (streaming && room?.target?.actor == null) null else room, if (streaming) liveCard else null,
                     reportOverrides, searchQuery, reportReveal, ::toggleReply, openAutomation,
                     prose = if (streaming && index == 0) prose else null) { id, expanded ->
                         toggleCardExpanded(row.key, id, expanded)
@@ -1160,7 +1148,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
     val label = when {
         user -> tr(R.string.chat_me)
         error -> tr(R.string.chat_failed)
-        liveCopy != null -> tr(R.string.chat_replying)
+        liveCopy != null -> room?.target?.actor?.name ?: tr(R.string.chat_replying)
         part.author != null -> part.author
         part.role == "lead" -> tr(R.string.orca_sender_lead)
         part.role == "worker" -> tr(R.string.orca_sender_worker)
