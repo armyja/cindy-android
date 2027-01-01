@@ -22,7 +22,8 @@ internal interface SessionVault {
 /** Separate files and Keystore aliases prevent unrelated caches from replacing login data. */
 internal enum class VaultSlot(val file: String, val alias: String) {
     LOGIN("global-session", "cindylite.global.refresh.v1"),
-    CARD_RECEIPTS("card-receipts", "cindylite.answer.receipts.v1")
+    CARD_RECEIPTS("card-receipts", "cindylite.answer.receipts.v1"),
+    BUDDY_READS("buddy-reads", "cindylite.buddy.reads.v1")
 }
 
 internal class AndroidVault(

@@ -1,6 +1,7 @@
 package dev.armyja.cindylite.benchmark
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -46,7 +47,8 @@ internal fun OfflineWorkerPanel() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun OfflineWorkerPanelContent(onReset: () -> Unit) {
-    val fixture = remember { WorkerPanelFixture() }
+    val delayMs = LocalActivity.current?.intent?.getIntExtra("panelDelay", 0)?.coerceIn(0, 15_000) ?: 0
+    val fixture = remember(delayMs) { WorkerPanelFixture(delayMs) }
     val api = remember(fixture) {
         TeamApi(fixture.rpc, "offline-host") { id -> readTeamModelsForDevice(fixture.rpc, id) }
     }
@@ -131,7 +133,7 @@ private fun OfflineWorkerPanelContent(onReset: () -> Unit) {
     }
 }
 
-private class WorkerPanelFixture {
+private class WorkerPanelFixture(private val initialDelayMs: Int) {
     private val lock = Any()
     val requests get() = counter("requests")
     val writes get() = counter("writes")
@@ -242,6 +244,7 @@ private class WorkerPanelFixture {
 
     val rpc = TaskRpc { channel, args ->
         bump("requests")
+        if (initialDelayMs > 0 && requests == 1) kotlinx.coroutines.delay(initialDelayMs.toLong())
         when (channel) {
             "local-db:sessions:get" -> {
                 if (args.getString(0) != leadId) throw LinkError("WORKER_NOT_FOUND")

@@ -37,7 +37,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         .pingInterval(18, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
     private val auth = CindyAuth(app, http)
     internal val cardActions = AnswerInteractions(viewModelScope, AndroidVault(app, VaultSlot.CARD_RECEIPTS))
-    val conversations = Conversations(viewModelScope, dev.armyja.cindylite.im.ChatApi(http, auth)) {
+    private val buddyPositions = BuddyReadCache(viewModelScope, AndroidVault(app, VaultSlot.BUDDY_READS))
+    val conversations = Conversations(viewModelScope, dev.armyja.cindylite.im.ChatApi(http, auth), buddyPositions) {
         preloadBuddyAvatars(app, it)
     }
     private val directory = Directory(http, auth::accessToken)
@@ -449,7 +450,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun signedIn() {
+    private suspend fun signedIn() {
+        buddyPositions.restore()
         savedAccounts = emptyList()
         account = auth.account ?: "Cindy"
         NoticeBackground.onLogin(getApplication(), noticeSession(), foreground)
@@ -512,6 +514,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         signingOut = true
         NoticeBackground.onLogout(getApplication())
         conversations.clear()
+        buddyPositions.clear()
         dev.armyja.cindylite.ui.clearBuddyAvatarCache(getApplication())
         recent.clear()
         if (keep) cardActions.clearInputs() else cardActions.clear()
@@ -835,7 +838,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                             saveBoards()
                         }
                         WorkspaceApi(link).enrichBoard(pc, sessions, known, old) { list ->
-                            localRoster = localRoster.filterKeys { it.id != pc.id } + (pc to list.withReadPositions(known))
+                            val latest = localRoster.entries.firstOrNull { it.key.id == pc.id }?.value ?: known
+                            val restored = buddyPositions.local(owner, pc.id, list.withReadPositions(latest))
+                            localRoster = localRoster.filterKeys { it.id != pc.id } + (pc to restored)
                             preloadBuddyAvatars(getApplication(), list.map { it.avatar })
                         }.let { snapshot -> snapshot.copy(tasks = workerActivity.applyTasks(pc.id, snapshot.tasks)) }
                     }
@@ -1715,7 +1720,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                             val peers = space.buddies()
                             ensureActive()
                             if (workspace !== space) return@optional
-                            buddies = peers.withReadPositions(buddies)
+                            buddies = buddyPositions.local(auth.accountId, computer?.id, peers.withReadPositions(buddies))
                             preloadBuddyAvatars(getApplication(), peers.map { it.avatar })
                             val updated = space.attribute(fresh, peers)
                             ensureActive()
@@ -1800,6 +1805,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             }
             // Record what this phone actually rendered before waiting for the host.
             applyLocal()
+            buddyPositions.saveLocal(owner, source, listed, at)
             val hostAt = partner.unread.lastReadAt
             if (hostAt != null && at > hostAt) {
                 val receiptKey = BuddyReadKey(owner, source, partner.id, id)
@@ -1851,7 +1857,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 val peers = space.buddies()
                 ensureActive()
                 if (workspace !== space) return@launch
-                buddies = peers.withReadPositions(buddies)
+                buddies = buddyPositions.local(auth.accountId, computer?.id, peers.withReadPositions(buddies))
                 cacheCurrent()
                 preloadBuddyAvatars(getApplication(), buddies.map { it.avatar })
             }

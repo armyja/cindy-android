@@ -22,7 +22,8 @@ internal class ChatSnippet(
     line: ChatLine?,
     val head: RoomHead? = null,
     val clearedAt: Long = 0L,
-    val reads: ChatReads? = null
+    val reads: ChatReads? = null,
+    val partnerReadAt: Long? = null
 ) {
     val messageId = line?.id
     val createdAt = line?.createdAt ?: 0L
@@ -67,8 +68,15 @@ internal suspend fun ChatApi.readSnippet(
     val preferences = request(owner, "/preferences?key=$CLEAR_KEY", actorId = actorId) as? JSONArray
         ?: invalidResponse()
     val boundary = parseCompanionClearBoundary(preferences)
-    ChatSnippet(actorId, last.takeIf { it.createdAt > boundary }, room, boundary,
-        ChatReads.from(data, room.id, actorId, lines.filter { it.createdAt > boundary }))
+    val visible = lines.filter { it.createdAt > boundary }
+    val reads = ChatReads.from(data, room.id, actorId, visible)
+    // A snapshot can prove a previous read even when the newest line was sent by me.
+    // Map only the covered peer reply to the desktop timestamp, never the room head.
+    val seen = reads?.let { position ->
+        visible.asSequence().filter { !it.mine && it.authorId == actorId && position.covers(it) }
+            .maxByOrNull { it.seq.toBigInteger() }?.createdAt
+    }
+    ChatSnippet(actorId, last.takeIf { it.createdAt > boundary }, room, boundary, reads, seen)
 }
 
 // A room can be opened before either preview reader reaches it. Only fetch its read

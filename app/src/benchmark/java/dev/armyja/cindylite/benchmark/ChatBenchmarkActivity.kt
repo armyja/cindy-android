@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -64,6 +65,7 @@ import dev.armyja.cindylite.ui.ChatArrival
 import dev.armyja.cindylite.ui.ChatScreen
 import dev.armyja.cindylite.ui.EffortChips
 import dev.armyja.cindylite.ui.LiteTheme
+import dev.armyja.cindylite.ui.MarkdownBody
 import dev.armyja.cindylite.ui.LocalTaskJump
 import dev.armyja.cindylite.ui.QueuePanel
 import dev.armyja.cindylite.ui.TaskActionRow
@@ -91,7 +93,10 @@ class ChatBenchmarkActivity : ComponentActivity() {
                     key(run) {
                         if (intent.getBooleanExtra("workers", false) || intent.getBooleanExtra("dispatch", false))
                             OfflineWorkers(intent.getBooleanExtra("dispatch", false))
-                        else if (intent.getBooleanExtra("readReceipt", false)) OfflineReadReceipt()
+                        else if (intent.getBooleanExtra("readReceipt", false))
+                            OfflineReadReceipt(intent.getBooleanExtra("restart", false))
+                        else if (intent.getBooleanExtra("markdown", false)) OfflineMarkdown()
+                        else if (intent.getBooleanExtra("answers", false)) OfflineAnswers()
                         else if (intent.getBooleanExtra("picker", false)) OfflineModelPicker()
                         else if (intent.getBooleanExtra("queue", false)) OfflineQueue()
                         else if (intent.getBooleanExtra("roster", false)) OfflineRoster()
@@ -120,6 +125,43 @@ class ChatBenchmarkActivity : ComponentActivity() {
                         else Conversation(streaming, onReset = { run++ })
                     }
                 }
+            }
+        }
+    }
+
+    @Composable
+    private fun OfflineAnswers() {
+        val history = remember {
+            val long = (1..85).joinToString("\n") { "第 $it 段，运行 **命令 `git status`** 后，逐行核对结果。" }
+            listOf(
+                Message("question-1", "user", "第一问，先看哪里？", 1),
+                Message("first", "assistant", long, 2),
+                Message("question-2", "user", "第二问，接下来呢？", 3),
+                Message("second", "assistant", "接下来核实变更。", 4),
+                Message("question-3", "user", "第三问，给我总结。", 5),
+                Message("newest", "assistant", (1..13).joinToString("\n") { "最新回复，第 $it 行。" }, 6)
+            )
+        }
+        ChatScreen(
+            task = Task("answer-demo", "历史长回复", null, "codex", "离线样本", 6, false, ""),
+            messages = history, live = "", draft = "", connected = true, sending = false,
+            loading = false, hasOlder = false, readOnly = true, readOnlyHint = "离线回看",
+            onBack = { finish() }, onRefresh = {}, onDraft = {}, onSend = {}, onStop = {}, onOlder = {}
+        )
+    }
+
+    @Composable
+    private fun OfflineMarkdown() {
+        Column(Modifier.padding(16.dp)) {
+            SelectionContainer {
+                MarkdownBody(
+                    "普通正文，运行 `git status` 查看状态。\n" +
+                        "**加粗段落，运行 `git status` 查看状态。**\n" +
+                        "保留 **`a*b`** 与 __`user_id`__，还有 `**原样**`。\n" +
+                        "英文单引号 'hello'，网址 `https://example.org`。\n" +
+                        "```kotlin\nval preview = true\n```",
+                    startsInCode = false, error = false
+                )
             }
         }
     }

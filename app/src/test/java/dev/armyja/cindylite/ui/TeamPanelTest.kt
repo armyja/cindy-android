@@ -7,6 +7,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TeamPanelTest : LocalizedTest() {
+    @Test fun rosterHeightReservesOneRowAndBoundsLargeTeams() {
+        fun height(count: Int) = teamRosterHeightDp(count, 1f, true)
+        assertEquals(height(1), height(0), 0f)
+        assertEquals(56f, height(2) - height(1), 0f)
+        assertEquals(height(6), height(100), 0f)
+        assertTrue(teamRosterHeightDp(2, 1.4f, true) > height(2))
+        assertTrue(teamRosterHeightDp(2, 1f, false) < height(2))
+    }
+
     private fun worker(
         id: String = "worker-1",
         role: String = "developer",

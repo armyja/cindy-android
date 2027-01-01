@@ -11,11 +11,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.armyja.cindylite.ConversationTarget
+import dev.armyja.cindylite.auth.AndroidVault
+import dev.armyja.cindylite.auth.VaultSlot
+import dev.armyja.cindylite.tasks.BuddyReadCache
 import dev.armyja.cindylite.Conversations
 import dev.armyja.cindylite.im.ChatApi
 import dev.armyja.cindylite.im.CompanionActor
@@ -60,10 +64,15 @@ private val SAMPLE_REPLY_AT: Long = Instant.parse("2026-01-03T09:00:02Z").toEpoc
  * and reset. Nothing here calls markVisible or edits unread state directly.
  */
 @Composable
-internal fun OfflineReadReceipt() {
+internal fun OfflineReadReceipt(persistent: Boolean = false) {
     var run by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    val cache = remember(persistent) {
+        if (persistent) BuddyReadCache(scope, AndroidVault(context, VaultSlot.BUDDY_READS)) else null
+    }
     key(run) {
-        ReadReceiptSample(onReset = { run++ })
+        ReadReceiptSample(cache, onReset = { cache?.clear(); run++ })
     }
 }
 
@@ -78,12 +87,12 @@ private data class ReadReceiptStats(
 )
 
 @Composable
-private fun ReadReceiptSample(onReset: () -> Unit) {
+private fun ReadReceiptSample(cache: BuddyReadCache?, onReset: () -> Unit) {
     val scope = rememberCoroutineScope()
     val fixture = remember { ReadReceiptFixture() }
     val state = remember {
         val http = OkHttpClient.Builder().addInterceptor(fixture).build()
-        Conversations(scope, ChatApi(http, { SAMPLE_OWNER }) { "offline-token" })
+        Conversations(scope, ChatApi(http, { SAMPLE_OWNER }) { "offline-token" }, cache)
     }
     val computer = remember { Computer("offline-mac", "离线电脑", "darwin", true, true, false) }
     val peer = remember {
@@ -116,6 +125,7 @@ private fun ReadReceiptSample(onReset: () -> Unit) {
     }
 
     LaunchedEffect(state) {
+        cache?.restore()
         state.rosterForeground(true, true)
         state.refreshRoster()
     }

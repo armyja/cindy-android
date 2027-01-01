@@ -5,6 +5,8 @@ import dev.armyja.cindylite.Conversations
 import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.Buddy
+import dev.armyja.cindylite.tasks.BuddyReadCache
+import dev.armyja.cindylite.auth.SessionVault
 import dev.armyja.cindylite.tasks.BuddyUnread
 import dev.armyja.cindylite.tasks.CloudPartner
 import dev.armyja.cindylite.tasks.buildBuddyRoster
@@ -127,6 +129,59 @@ class BuddyReadReceiptTest : LocalizedTest() {
             account = "account",
             cloudAccount = "account"
         ).single().unread
+    }
+
+    @Test fun processRestartDoesNotRelightReadDirectMessagesOrHideLaterOnes() = runBlocking {
+        val vault = object : SessionVault {
+            override val deviceId = "fixture"
+            @Volatile var contents: String? = null
+            override fun read() = contents
+            override fun write(refreshToken: String?) { contents = refreshToken }
+        }
+        val first = Conversations(this, api, BuddyReadCache(this, vault))
+        try {
+            first.refreshRoster()
+            until { first.currentActors.isNotEmpty() && first.unread(first.currentActors.single()) }
+            first.open(ConversationTarget(actor = first.currentActors.single()))
+            until { first.ready && !first.historyBusy }
+            first.markVisible(first.messages.last().id)
+            first.close()
+            until { !first.hasPendingReceipts && vault.contents != null }
+        } finally { first.clear() }
+        val cache = BuddyReadCache(this, vault)
+        cache.restore()
+        val second = Conversations(this, api, cache)
+        try {
+            second.refreshRoster()
+            until { second.currentActors.isNotEmpty() && second.preview(second.currentActors.single()) == "伙伴新消息" }
+            val actor = second.currentActors.single()
+            val unread = BuddyUnread(lastReplyAt = confirmed(2), lastReadAt = 0, unreadCount = 1)
+            assertFalse(second.unread(actor))
+            assertFalse(mergedRow(second, actor, unread))
+            assertNull(second.confirmedMainReadAt(actor))
+            assertTrue(mergedRow(second, actor, unread.copy(topicUnreadCount = 1)))
+            assertEquals(1, readCalls.get())
+            rows = listOf(message(3, peer, "bot", "更新消息")) + initialRows
+            second.open(ConversationTarget(actor = actor))
+            until { second.ready && !second.historyBusy }
+            assertTrue(second.unread(actor))
+        } finally { second.clear() }
+    }
+
+    @Test fun coldRosterMapsAlreadyReadCloudReplyToTheSameComputerWithoutOpeningChat() = runBlocking {
+        snapshotReadSeq = 2
+        rows = listOf(message(3, self, "human", "我的回复")) + initialRows
+        val state = Conversations(this, api)
+        try {
+            state.refreshRoster()
+            until { state.currentActors.isNotEmpty() && state.preview(state.currentActors.single()) == "我的回复" }
+            val actor = state.currentActors.single()
+            val old = BuddyUnread(lastReplyAt = confirmed(2), lastReadAt = 0, unreadCount = 1)
+            assertFalse(mergedRow(state, actor, old))
+            assertTrue(mergedRow(state, actor, old.copy(lastReplyAt = confirmed(3))))
+            assertTrue(mergedRow(state, actor, old.copy(topicUnreadCount = 1)))
+            assertEquals(0, readCalls.get())
+        } finally { state.clear() }
     }
 
     @Test fun onlyAServerConfirmedMainReceiptAdvancesTheLocalPartnerReadPosition() = runBlocking {
@@ -435,10 +490,9 @@ class BuddyReadReceiptTest : LocalizedTest() {
             val finished = readFinished.get()
             account = "other"
             gate.countDown()
-            until { readFinished.get() > finished }
-            repeat(10) { yield() }
+            // The HTTP interceptor returns before the UI coroutine processes the result.
+            until { readFinished.get() > finished && !state.hasPendingReceipts }
             account = "account"
-            repeat(2) { yield() }
             assertNull(state.confirmedMainReadAt(actor))
             assertNull(state.optimisticMainReadAt(actor))
             assertTrue(state.unread(actor))

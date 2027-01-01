@@ -3,6 +3,7 @@ package dev.armyja.cindylite
 import androidx.compose.runtime.*
 import dev.armyja.cindylite.im.*
 import dev.armyja.cindylite.tasks.Message
+import dev.armyja.cindylite.tasks.BuddyReadCache
 import dev.armyja.cindylite.tasks.RecentHistory
 import dev.armyja.cindylite.tasks.RosterPartnerKey
 import dev.armyja.cindylite.tasks.rosterPartnerKey
@@ -45,7 +46,8 @@ private data class DisplayedKey(
 private data class DisplayedProof(val seq: BigInteger, val replyAt: Long?)
 
 /** Cloud rooms have a separate lifecycle. A group ID can never be sent to a desktop task RPC. */
-class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
+class Conversations internal constructor(private val scope: CoroutineScope, private val api: ChatApi,
+                    private val readCache: BuddyReadCache? = null,
                     private val preload: (List<String?>) -> Unit = {}) {
     var actors by mutableStateOf(emptyList<CompanionActor>())
         private set
@@ -78,6 +80,10 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
     private val receiptInFlight = mutableSetOf<ReceiptKey>()
     private val optimisticMain = mutableStateMapOf<DisplayedKey, DisplayedProof>()
     private val displayedReplies = LinkedHashMap<DisplayedKey, TreeMap<BigInteger, Long>>()
+    // Build indexes once per snapshot instead of scanning all rooms for each row.
+    private val actorsById by derivedStateOf { actors.associateBy { it.id } }
+    private val snippetsByActor by derivedStateOf { snippets.values.groupBy { it.actorId } }
+    private val displayedByActor by derivedStateOf { optimisticMain.toMap().entries.groupBy { it.key.actorId } }
     private var previewReads: Job? = null
     private fun key(item: ConversationTarget) = key(item.key)
     private fun key(id: String) = RecentHistory.Key(rosterOwner.orEmpty(), "cloud", id)
@@ -91,7 +97,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
     } else ""
 
     fun preview(actor: CompanionActor): String = if (api.belongsTo(rosterOwner)) {
-        snippets.values.asSequence().filter { it.actorId == actor.id }.maxByOrNull { it.createdAt }?.text.orEmpty()
+        snippetsByActor[actor.id]?.maxByOrNull { it.createdAt }?.text.orEmpty()
     } else ""
 
     internal val currentOwner: String? get() = rosterOwner?.takeIf { api.belongsTo(it) }
@@ -104,17 +110,23 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
     internal fun confirmedMainReadAt(actor: CompanionActor): Long? {
         if (!api.belongsTo(rosterOwner)) return null
         val key = rosterPartnerKey(actor.homeDeviceId, actor.externalId) ?: return null
-        return partnerReads[key]
+        if (!currentPartner(actor)) return null
+        val synced = snippetsByActor[actor.id]?.mapNotNull { it.partnerReadAt }?.maxOrNull()
+        return listOfNotNull(partnerReads[key], synced).maxOrNull()
+    }
+
+    private fun currentPartner(actor: CompanionActor): Boolean {
+        if (actors.isEmpty()) return true
+        val current = actorsById[actor.id] ?: return false
+        return current.homeDeviceId == actor.homeDeviceId && current.externalId == actor.externalId
     }
 
     /** Local display-only cursor; never treated as server confirmation. */
     internal fun optimisticMainReadAt(actor: CompanionActor): Long? {
         val owner = rosterOwner ?: return null
         if (!api.belongsTo(owner)) return null
-        if (actors.isNotEmpty() && actors.none {
-                it.id == actor.id && it.homeDeviceId == actor.homeDeviceId && it.externalId == actor.externalId
-            }) return null
-        return optimisticMain.entries.asSequence()
+        if (!currentPartner(actor)) return null
+        return displayedByActor[actor.id].orEmpty().asSequence()
             .filter {
                 it.key.owner == owner && it.key.actorId == actor.id &&
                     it.key.homeDeviceId == actor.homeDeviceId && it.key.externalId == actor.externalId
@@ -125,13 +137,10 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
 
     private fun optimisticMainSeq(room: String, actorId: String): BigInteger? {
         val owner = rosterOwner ?: return null
-        val actor = actors.firstOrNull { it.id == actorId }
-        return optimisticMain.entries.asSequence()
-            .filter {
-                it.key.owner == owner && it.key.room == room && it.key.actorId == actorId &&
-                    (actor == null || (it.key.homeDeviceId == actor.homeDeviceId &&
-                        it.key.externalId == actor.externalId))
-            }
+        val actor = actorsById[actorId]
+        if (actor != null) return optimisticMain[proofKey(owner, room, actor)]?.seq
+        return displayedByActor[actorId].orEmpty().asSequence()
+            .filter { it.key.owner == owner && it.key.room == room }
             .map { it.value.seq }
             .maxOrNull()
     }
@@ -190,22 +199,25 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
         val old = optimisticMain[key]
         if (old == null || seq >= old.seq) {
             val mergedReplyAt = listOfNotNull(old?.replyAt, replyAt).maxOrNull()
-            optimisticMain[key] = DisplayedProof(seq, mergedReplyAt)
-            while (optimisticMain.size > MAX_DISPLAYED_ROOMS) {
-                val oldest = optimisticMain.keys.firstOrNull() ?: break
-                optimisticMain.remove(oldest)
-            }
+            putDisplayed(key, DisplayedProof(seq, mergedReplyAt))
         }
     }
 
-    private fun confirmPartnerRead(owner: String, partner: CompanionActor, room: String, seq: BigInteger) {
+    private fun putDisplayed(key: DisplayedKey, proof: DisplayedProof) {
+        if (key !in optimisticMain && optimisticMain.size >= BuddyReadCache.LIMIT) {
+            optimisticMain.keys.firstOrNull { it !in displayedReplies }?.let { optimisticMain.remove(it) }
+        }
+        optimisticMain[key] = proof
+    }
+
+    private fun confirmPartnerRead(owner: String, partner: CompanionActor, room: String, seq: BigInteger,
+                                   clearedAt: Long) {
         if (!sameAccount(owner)) return
         val key = rosterPartnerKey(partner.homeDeviceId, partner.externalId) ?: return
-        if (actors.isNotEmpty() && actors.none {
-                it.id == partner.id && it.homeDeviceId == partner.homeDeviceId && it.externalId == partner.externalId
-            }) return
-        val at = displayedReplies[proofKey(owner, room, partner)]?.floorEntry(seq)?.value ?: return
-        if (at !in 1..MAX_PARTNER_READ_AT) return
+        if (!currentPartner(partner)) return
+        val at = displayedReplies[proofKey(owner, room, partner)]?.floorEntry(seq)?.value
+        readCache?.saveDirect(owner, partner, room, clearedAt, seq, at)
+        if (at == null || at !in 1..MAX_PARTNER_READ_AT) return
         val previous = partnerReads[key] ?: 0L
         if (at > previous) partnerReads[key] = at
     }
@@ -230,6 +242,11 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
         val partner = current.actor
         receiptInFlight += key
         val job = scope.launch(start = CoroutineStart.LAZY) {
+            val finishDisplay = if (partner != null && root == null && sameAccount(owner)) {
+                val proof = optimisticMain[proofKey(owner, room, partner)]
+                if (proof?.seq == key.seq) readCache?.beginDisplay(owner, partner, room, clearBoundary,
+                    proof.seq, proof.replyAt) else null
+            } else null
             try {
                 var state = positions[room]
                 if (state == null) {
@@ -255,7 +272,17 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
                         rollbackOptimistic(owner, partner, room, line.seq.toBigInteger())
                     return@launch
                 }
-                val observed = state ?: return@launch
+                val observed = state
+                if (observed == null) {
+                    // Older chats may not publish read positions. Retain only what
+                    // was visible here; never convert it to a network acknowledgement.
+                    if (partner != null && root == null) {
+                        val proof = optimisticMain[proofKey(owner, room, partner)]
+                        if (proof?.seq == key.seq) readCache?.saveDirect(owner, partner, room, clearBoundary,
+                            proof.seq, proof.replyAt)
+                    }
+                    return@launch
+                }
                 if (observed.actorId != actorId) {
                     if (partner != null && root == null)
                         rollbackOptimistic(owner, partner, room, line.seq.toBigInteger())
@@ -263,7 +290,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
                 }
                 if (!observed.canAdvance(line)) {
                     if (observed.covers(line) && partner != null && root == null)
-                        confirmPartnerRead(owner, partner, room, line.seq.toBigInteger())
+                        confirmPartnerRead(owner, partner, room, line.seq.toBigInteger(), clearBoundary)
                     else if (partner != null && root == null)
                         rollbackOptimistic(owner, partner, room, line.seq.toBigInteger())
                     return@launch
@@ -282,7 +309,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
                     return@launch
                 }
                 if (partner != null && root == null) {
-                    confirmPartnerRead(owner, partner, room, saved)
+                    confirmPartnerRead(owner, partner, room, saved, clearBoundary)
                 }
                 val latest = positions[room]?.takeIf { it.actorId == actorId } ?: observed
                 positions[room] = latest.preserving(observed).confirmed(root, saved)
@@ -297,6 +324,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
                 if (visible && failure is ChatError && failure.status in setOf(401, 403, 404, 410))
                     dropRoom(current.key)
             } finally {
+                finishDisplay?.invoke()
                 receiptInFlight -= key
                 currentCoroutineContext()[Job]?.let { receiptJobs -= it }
             }
@@ -328,7 +356,7 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
             if (state != null && state.actorId != actor) return
             recordDisplayed(owner, partner, room, line.seq.toBigInteger(), lines.values)
             if (state != null && !state.canAdvance(line)) {
-                if (state.covers(line)) confirmPartnerRead(owner, partner, room, line.seq.toBigInteger())
+                if (state.covers(line)) confirmPartnerRead(owner, partner, room, line.seq.toBigInteger(), boundary)
                 else rollbackOptimistic(owner, partner, room, line.seq.toBigInteger())
                 return
             }
@@ -641,7 +669,11 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
                             api.checkOwner(owner)
                             val remaining = result.mapTo(hashSetOf()) { it.id }
                             knownActors = remaining
-                            actors.filterNot { it.id in remaining }.forEach { dropRoom("buddy/" + it.id) }
+                            val updated = result.associateBy { it.id }
+                            actors.filter { actor ->
+                                val next = updated[actor.id]
+                                next == null || next.homeDeviceId != actor.homeDeviceId || next.externalId != actor.externalId
+                            }.forEach { dropRoom("buddy/" + it.id) }
                             actors = result
                             val keys = result.mapNotNullTo(hashSetOf()) {
                                 rosterPartnerKey(it.homeDeviceId, it.externalId)
@@ -736,6 +768,17 @@ class Conversations(private val scope: CoroutineScope, private val api: ChatApi,
                             evict(old.actorId?.let { "buddy/$it" } ?: "group/" + room.id)
                         }
                         snippets[room.id] = fresh
+                        if (cleared || old != null && fresh.actorId != old.actorId) forgetProofs { it.room == room.id }
+                        if (fresh.actorId != null && readCache != null) {
+                            // Only restore after this account's current direct-room membership was verified.
+                            val partner = actorsById[fresh.actorId]
+                            if (partner != null) {
+                                val proof = proofKey(directory.owner, room.id, partner)
+                                val saved = readCache.direct(directory.owner, partner, room.id, fresh.clearedAt)
+                                if (saved != null && (optimisticMain[proof]?.seq ?: BigInteger.ZERO) < saved.sequence)
+                                    putDisplayed(proof, DisplayedProof(saved.sequence, saved.replyAt.takeIf { it > 0 }))
+                            }
+                        }
                         val previousReads = positions[room.id]
                         when {
                             fresh.reads != null -> positions[room.id] = fresh.reads.preserving(previousReads,

@@ -293,7 +293,7 @@ fun ChatScreen(
                 }, live, connected && task.running && !task.needsInput, loading, hasOlder, connected, onOlder,
                 Modifier.fillMaxSize(), if (motion) entrance else null, taskController,
                 historyCursor, historyBusy, failed, group, liveCard, liveMessageId, task.id, shownWorkers,
-                bottomInset = reserved
+                bottomInset = reserved, replyWidth = available
             )
             if (showCollab || showMetrics) {
                 Box(
@@ -490,16 +490,28 @@ internal fun Timeline(
     connected: Boolean, onOlder: () -> Unit, modifier: Modifier, entrance: SendEntrance?,
     controller: dev.armyja.cindylite.LiteModel?, cursor: String?, historyBusy: Boolean, failed: Boolean,
     room: dev.armyja.cindylite.Conversations?, liveCard: StateFlow<String?>?, liveMessageId: String?,
-    stateKey: String = "", workers: List<WorkerMember> = emptyList(), bottomInset: Dp = 0.dp
+    stateKey: String = "", workers: List<WorkerMember> = emptyList(), bottomInset: Dp = 0.dp,
+    replyWidth: Dp = 0.dp
 ) {
     val reading = LocalChatVisit.current?.reading
-    var expanded by remember { mutableStateOf(reading?.expanded.orEmpty()) }
+    var expanded by remember(stateKey) { mutableStateOf(reading?.expanded.orEmpty()) }
     var reportOverrides by remember(stateKey) { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var reportReveal by remember(stateKey) { mutableStateOf<String?>(null) }
     val locales = LocalConfiguration.current.locales
     val slices = remember(locales) { MessageSlices<Part>() }
-    val history = remember(messages, expanded, slices, workers) {
-        historyParts(messages, expanded, slices.update(messages) { row -> buildList { addParts(row) } }, workers)
+    val anchorId = controller?.targetMessage
+    val searchQuery = controller?.searchQuery
+    val target = remember(messages, anchorId, searchQuery) {
+        if (anchorId == null) null
+        else if (searchQuery != null) messages.singleOrNull { it.clientId == anchorId }
+        else messages.firstOrNull { it.id == anchorId || it.clientId == anchorId }
+    }
+    val columns = if (room?.target?.group != null || replyWidth <= 0.dp) 0 else with(LocalDensity.current) {
+        (replyWidth / 15.sp.toDp() * 2).toInt().coerceIn(20, 240)
+    }
+    val history = remember(messages, expanded, slices, workers, columns, target?.id) {
+        historyParts(messages, expanded, slices.update(messages) { row -> buildList { addParts(row) } },
+            workers, columns, target?.id)
     }
     // Keep an active transfer alive when its row scrolls off screen.
     val transfers = if (controller != null && remember(history) { history.any { it.delivery != null } }) {
@@ -571,8 +583,6 @@ internal fun Timeline(
     val layoutRows = if (segments.isEmpty()) chunks.layoutRows else stream
     val newest by rememberUpdatedState(stream.firstOrNull())
     val waiting = controller == null && running && stream.isEmpty() && !loading
-    val anchorId = controller?.targetMessage
-    val searchQuery = controller?.searchQuery
     val rpc = controller?.sessionRpc
     var context by remember(rpc, controller?.visit) { mutableStateOf<Pair<String, String>?>(null) }
     if (connected && !loading && !failed && anchorId == null && context == null && detailId == null &&
@@ -585,8 +595,7 @@ internal fun Timeline(
     }
     LaunchedEffect(anchorId, searchQuery, messages, loading, connected, rpc, controller?.verifyingLink) {
         if (anchorId != null && !loading && connected && !controller.verifyingLink) {
-            val row = if (searchQuery != null) messages.singleOrNull { it.clientId == anchorId }
-                else messages.firstOrNull { it.id == anchorId || it.clientId == anchorId }
+            val row = target
             reportReveal = workerReportRevealId(row, searchQuery)
             val index = when {
                 row == null -> -1
@@ -594,6 +603,7 @@ internal fun Timeline(
                 else -> history.indexOfFirst { it.key == row.id + "/0" }
             }
             if (index >= 0) {
+                history[index].fold?.let { expanded = expanded + it.key }
                 pinned = null
                 follow = false
                 state.scrollToItem(index + stream.size)
@@ -640,6 +650,18 @@ internal fun Timeline(
             state.requestScrollToItem(anchor.index, anchor.offset)
         }
         reportOverrides = setWorkerReportExpanded(reportOverrides, id, expanded)
+    }
+    fun toggleReply(part: Part) {
+        val fold = part.fold ?: return
+        val layout = state.layoutInfo
+        val header = layout.visibleItemsInfo.firstOrNull { it.key == "history/" + fold.id + "/0" }
+        val hit = layout.visibleItemsInfo.firstOrNull { it.key == "history/" + part.key } ?: return
+        val firstIndex = header?.index ?: (hit.index + part.key.substringAfterLast('/').toInt())
+        val top = header?.let { it.offset + it.size } ?: layout.viewportEndOffset
+        follow = false
+        pinned = null
+        state.requestScrollToItem(fold.neighborIndex(firstIndex), -minOf(top, layout.viewportEndOffset))
+        expanded = if (fold.open) expanded - fold.key else expanded + fold.key
     }
     // Reverse layout puts older messages at the high indices. Wait for the new page to
     // be measured before looking at the edge again, including after a fast fling.
@@ -735,7 +757,7 @@ internal fun Timeline(
                     if (!streaming && row.key == entrance?.key) entrance else null,
                     if (streaming && (persistId == null || row.card == null)) null else controller,
                     if (streaming) null else room, if (streaming) liveCard else null,
-                    reportOverrides, searchQuery, reportReveal) { id, expanded ->
+                    reportOverrides, searchQuery, reportReveal, ::toggleReply) { id, expanded ->
                         toggleCardExpanded(row.key, id, expanded)
                     }
             }
@@ -794,7 +816,7 @@ internal data class Part(
     val pictureOwner: String = "", val taskPictures: List<String> = emptyList(),
     val delivery: dev.armyja.cindylite.tasks.DeliveredFile? = null,
     val reportParts: List<Part> = emptyList(),
-    val dispatch: WorkerDispatch? = null
+    val dispatch: WorkerDispatch? = null, val fold: ReplyFold? = null
 )
 
 // The timeline is reversed. Prefer the earliest chunk containing the literal
@@ -813,8 +835,9 @@ private fun Message.isTool() = tool != null
 
 internal fun historyParts(
     messages: List<Message>, expanded: Set<String>, slices: List<List<Part>>,
-    workers: List<WorkerMember> = emptyList()
+    workers: List<WorkerMember> = emptyList(), replyColumns: Int = 0, revealId: String? = null
 ): List<Part> = buildList<Part> {
+    val boundary = if (replyColumns > 0) lastReplyBoundary(messages) else -1
     // Prefer the answer over its tool copy, within this turn only. Keep media visible
     // when the work log is closed and give each gallery its own stable lazy-list key.
     val images = timelinePictures(messages)
@@ -837,7 +860,11 @@ internal fun historyParts(
         }
         if (!row.isTool()) {
             val rowParts = slices[start]
-            if (isCollapsibleReportRole(row.role) && rowParts.isNotEmpty()) {
+            val fold = if (start < boundary) historicalReply(row, rowParts, replyColumns, expanded, revealId) else null
+            if (fold != null) {
+                if (fold.open) rowParts.forEach { add(it.copy(fold = fold)) }
+                else add(rowParts.first().copy(last = true, fold = fold))
+            } else if (isCollapsibleReportRole(row.role) && rowParts.isNotEmpty()) {
                 // One logical report owns every split fragment so collapse can never leak later pieces.
                 val first = rowParts.first()
                 val full = first.fullText.ifEmpty { row.text }
@@ -1036,6 +1063,7 @@ internal fun MutableList<Part>.splitMessage(
             val boundary = tableBoundary(text, start, end)
             if (boundary > start) end = boundary
         }
+        if (!insideCode && end - start <= maxChars) end = inlineBoundary(text, start, end)
         if (!insideCode && end < text.length && !text[end].isWhitespace()) {
             end = webLinkBoundary(text, start, end)
         }
@@ -1067,6 +1095,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                         reportOverrides: Map<String, Boolean> = emptyMap(),
                         reportSearchQuery: String? = null,
                         reportRevealId: String? = null,
+                        onReplyToggle: ((Part) -> Unit)? = null,
                         onReportExpanded: ((String, Boolean) -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     val user = part.role == "user"
@@ -1100,9 +1129,10 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
     val actions = if (room != null && groupLine != null) groupActionsWithConfirmation(room, groupLine) else emptyMap()
     fun snapshot() = MessageSelection(liveCopy?.value ?: part.fullText,
         rowId = if (user && part.client.isNotBlank()) part.key.substringBeforeLast('/') else null,
-        clientId = part.client, whole = part.first && part.last && liveCopy == null)
+        clientId = part.client, whole = part.first && part.last && liveCopy == null && part.fold?.open != false)
     Column(
         Modifier.fillMaxWidth().padding(bottom = if (part.last) 5.dp else 0.dp)
+            .workerCardTapToggle(part.fold != null, part.fold) { onReplyToggle?.invoke(part) }
             .semantics {
                 if (part.fullText.isBlank() && liveCopy == null) return@semantics
                 onLongClick(tr(R.string.selection_open)) { showSelection(snapshot(), null); true }
@@ -1131,6 +1161,11 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                     Spacer(Modifier.width(6.dp))
                     Text(stamp, fontSize = 11.sp, lineHeight = 16.sp, fontFamily = FontFamily.Monospace,
                         color = colors.onSurfaceVariant)
+                }
+                part.fold?.let { fold ->
+                    Text(tr(if (fold.open) R.string.worker_report_collapse else R.string.worker_report_expand),
+                        Modifier.clickable { onReplyToggle?.invoke(part) }.padding(horizontal = 10.dp, vertical = 3.dp),
+                        color = colors.primary, fontSize = 12.sp, lineHeight = 16.sp)
                 }
                 if (groupLine != null) GroupActionMenu(groupLine, actions)
             }
@@ -1183,6 +1218,8 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                         )
                     }
                 }
+            } else if (part.fold?.open == false) {
+                ReplyPreview(part.text)
             } else {
                 MarkdownBody(part.text, part.startsInCode, error)
             }

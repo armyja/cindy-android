@@ -29,7 +29,7 @@ jobs:
       - name: Prepare AgentNet build tools
         run: |
           rustup toolchain install 1.96.0 --profile minimal --target aarch64-linux-android
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358' 'platforms;android-35' 'build-tools;35.0.0'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358' 'platforms;android-36' 'build-tools;35.0.0'
       - name: Build Android and Linux test libraries from the same pinned sources
         run: |
           ./gradlew --no-daemon :app:agentNetNative

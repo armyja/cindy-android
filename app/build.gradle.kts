@@ -6,15 +6,15 @@ plugins {
 
 android {
     namespace = "dev.armyja.cindylite"
-    compileSdk = 35
+    compileSdk = 36
     sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("generated/agentnet/jniLibs"))
 
     defaultConfig {
         applicationId = "dev.armyja.cindylite"
         minSdk = 28
-        targetSdk = 35
-        versionCode = 19
-        versionName = "0.4.13"
+        targetSdk = 36
+        versionCode = 20
+        versionName = "0.4.14"
         ndk { abiFilters += "arm64-v8a" }
     }
 

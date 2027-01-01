@@ -27,9 +27,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -523,6 +525,17 @@ private fun RoleSettings(
 
 private enum class TeamPanelPage { LIST, DETAIL, CREATE, DISPATCH, EDIT }
 
+/** Size the sheet from the members known at open. The parent constrains short windows
+ * and content scrolls inside the sheet, even if a refreshed roster grows or shrinks. */
+internal fun teamRosterHeightDp(initialCount: Int, fontScale: Float, management: Boolean): Float {
+    val rows = initialCount.coerceIn(1, 6)
+    val scale = fontScale.coerceIn(1f, 1.6f)
+    val headerAndSummary = 16f + 48f * scale
+    val row = 12f + 44f * scale
+    val actions = if (management) 17f + 2 * maxOf(52f, 24f * scale) else 0f
+    return headerAndSummary + rows * row + actions + 18f
+}
+
 private sealed interface TeamConfirm {
     data class Archive(val worker: TeamWorker) : TeamConfirm
     data class Idle(val worker: TeamWorker) : TeamConfirm
@@ -574,6 +587,7 @@ internal fun TeamPanelContent(
         val changed by rememberUpdatedState(onChanged)
         val colors = MaterialTheme.colorScheme
         val fallback = remember(fallbackWorkers) { fallbackWorkers.map { it.toPanelWorker() } }
+        val openingCount = remember { fallback.size }
         var team by remember { mutableStateOf<TeamState?>(null) }
         var loading by remember { mutableStateOf(api != null && task != null) }
         var loadError by remember { mutableStateOf<String?>(null) }
@@ -910,8 +924,13 @@ internal fun TeamPanelContent(
             TeamPanelPage.EDIT -> tr(R.string.team_panel_edit_title)
         }
 
+        val rosterSize = if (page == TeamPanelPage.LIST) {
+            Modifier.height(teamRosterHeightDp(openingCount, LocalDensity.current.fontScale, showManagement).dp)
+        } else Modifier
+        val loadingState = if (loading) tr(R.string.team_panel_loading) else null
+        val pageScroll = key(page) { rememberScrollState() }
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            Modifier.fillMaxWidth().then(rosterSize).verticalScroll(pageScroll)
                 .padding(start = 16.dp, end = 16.dp, bottom = 18.dp)
         ) {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -922,7 +941,9 @@ internal fun TeamPanelContent(
                 } else {
                     Spacer(Modifier.width(8.dp))
                 }
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                Text(title, Modifier.weight(1f).semantics {
+                    if (loadingState != null) stateDescription = loadingState
+                }, style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (!connected) FeedbackText(tr(R.string.team_panel_disconnected), colors.onSurfaceVariant)
@@ -933,7 +954,6 @@ internal fun TeamPanelContent(
             } else if (showManagement && (api == null || task == null) && connected) {
                 FeedbackText(tr(R.string.team_panel_unavailable), colors.onSurfaceVariant)
             }
-            if (loading) FeedbackText(tr(R.string.team_panel_loading), colors.onSurfaceVariant)
             if (loadError != null && !loading) {
                 PanelError(loadError.orEmpty(), showRetry = !writing && api != null && task != null, onRetry = ::reload)
             }
@@ -956,10 +976,11 @@ internal fun TeamPanelContent(
                         Text(tr(R.string.team_panel_summary, activeWorkers.size, running),
                             Modifier.padding(top = 8.dp, bottom = 4.dp),
                             style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                    } else if (!loading) {
-                        Text(tr(R.string.team_panel_no_workers),
-                            Modifier.padding(vertical = 10.dp),
-                            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    } else {
+                        Box(Modifier.heightIn(min = 84.dp), contentAlignment = Alignment.CenterStart) {
+                            if (!loading) Text(tr(R.string.team_panel_no_workers),
+                                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                        }
                     }
                     for (worker in activeWorkers) {
                         PanelWorkerRow(
@@ -981,8 +1002,7 @@ internal fun TeamPanelContent(
                                 listed != null && !listed.canCreate -> listed.hint?.takeIf { it.isNotBlank() }
                                     ?: tr(R.string.team_panel_hard_limit)
                                 listed?.softLimitReached == true -> tr(R.string.team_panel_soft_limit)
-                                loading -> tr(R.string.team_panel_loading)
-                                listed == null -> tr(R.string.team_panel_unavailable)
+                                listed == null && !loading -> tr(R.string.team_panel_unavailable)
                                 else -> null
                             }
                         ) { navigate(TeamPanelPage.CREATE) }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -46,9 +47,16 @@ private const val computerPrefix = """(?:/|~[\\/]|[A-Za-z]:[\\/]|file:///)"""
 private const val webPrefix = """(?i:https?://|www\.)"""
 // Possessive runs keep an unfinished streaming link linear in the length of its target.
 private const val webTarget = """$webPrefix[^\s()<>]++(?:\([^\s()<>]*+\)[^\s()<>]*+)*+"""
+// Consume code as a unit before looking for a closing emphasis marker. Operators
+// and underscores inside a literal are data. Possessive runs avoid backtracking
+// through a partially streamed line when the closing delimiter is still missing.
+private const val codeToken = """(?<!`)(?:``(?!`)(?:[^`\n]++|`(?!`))++``|`[^`\n]++`)(?!`)"""
+private const val starBody = """(?:$codeToken|[^*`\n]++|`)++"""
+private const val strikeBody = """(?:$codeToken|[^~`\n]++|`)++"""
+private const val underscoreBody = """(?:$codeToken|[^_`\n]++|`)++"""
 private const val basicPattern =
-    """\*\*([^*\n]+)\*\*|`([^`\n]+)`|\[([^\]\n]+)]\(($webTarget|<$webPrefix[^\s<>]++>|$taskPrefix[^\s)]+|$computerPrefix[^\s)]*|<$computerPrefix[^<>\r\n]*>)\)""" +
-        """|~~([^~\n]+)~~|(?<!\*)\*([^*\n]+)\*(?!\*)|__([^_\n]+)__""" +
+    """\*\*($starBody)\*\*|($codeToken)|\[([^\]\n]+)]\(($webTarget|<$webPrefix[^\s<>]++>|$taskPrefix[^\s)]+|$computerPrefix[^\s)]*|<$computerPrefix[^<>\r\n]*>)\)""" +
+        """|~~($strikeBody)~~|(?<!\*)\*($starBody)\*(?!\*)|__($underscoreBody)__""" +
         """|(?<![A-Za-z0-9._~:/?=&@#%+\\-])($taskPrefix[A-Za-z0-9._~:/?=&@#%+!;,-]+)"""
 private val basicTokens = Regex(basicPattern)
 internal val inlineTokens = Regex(basicPattern +
@@ -110,11 +118,46 @@ private fun String.hasMessageLink() = "](" in this || mayHaveWebLink()
 
 @Composable
 internal fun userBody(value: String, startsInCode: Boolean = false): AnnotatedString {
-    if (value.hasMessageLink()) {
-        val body = styledText(value, false, startsInCode)
-        if (body.getLinkAnnotations(0, body.length).isNotEmpty()) return body
+    val links = value.hasMessageLink()
+    if (links || '`' in value) {
+        val body = styledText(value, insideCell = !links, startsInCode = startsInCode)
+        if (body.hasLinkAnnotations(0, body.length) ||
+            body.spanStyles.any { it.item.fontFamily == FontFamily.Monospace }) return body
     }
     return remember(value) { AnnotatedString(value) }
+}
+
+/** Keep a short unfinished span in the mutable tail of a streamed message.
+ * A frozen fragment cannot acquire its closing marker from the next fragment.
+ * Scan at most one chunk and never reduce its size by more than half. */
+internal fun inlineBoundary(text: String, start: Int, end: Int): Int {
+    if (end >= text.length || text[end] == '\n' || end <= start + 1) return end
+    var i = end
+    while (i > start && text[i - 1] != '\n') i--
+    var strong = -1
+    var code = -1
+    var ticks = 0
+    while (i < end) {
+        val c = text[i]
+        if (c == '`') {
+            val at = i++
+            while (i <= end && text[i] == '`') i++
+            if (code == -1) {
+                code = at
+                ticks = i - at
+            } else if (i - at == ticks && i <= end) code = -1
+        } else if (code == -1 && (c == '*' || c == '_' || c == '~') && text[i + 1] == c) {
+            if (strong == -1) strong = i
+            else if (text[strong] == c && i + 1 < end) strong = -1
+            i += 2
+        } else i++
+    }
+    val floor = start + (end - start) / 2
+    return when {
+        strong >= floor -> strong
+        code >= floor -> code
+        else -> end
+    }
 }
 
 private fun cells(line: String): List<String> {
@@ -220,6 +263,49 @@ internal fun markdownBlocks(text: String, startsInCode: Boolean): List<Block> = 
     flush()
 }
 
+// Inherit the parent's weight and the platform selection highlight. Only the
+// typeface, size and foreground change, including inside a strong span.
+internal fun inlineCodeStyle(foreground: Color) = SpanStyle(
+    fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = foreground
+)
+
+internal fun AnnotatedString.Builder.appendMarkdownLine(
+    line: String, code: SpanStyle, appendLink: (MatchResult) -> Unit
+) {
+    fun spans(text: String, depth: Int) {
+        val tokens = if (text.mayHaveWebLink()) inlineTokens else basicTokens
+        var cursor = 0
+        for (match in tokens.findAll(text)) {
+            append(text, cursor, match.range.first)
+            val groups = match.groups
+            val literal = groups[2]?.value
+            val content = groups[1] ?: groups[5] ?: groups[6] ?: groups[7]
+            when {
+                literal != null -> withStyle(code) {
+                    val ticks = if (literal.startsWith("``")) 2 else 1
+                    append(literal, ticks, literal.length - ticks)
+                }
+                content != null -> {
+                    val style = when {
+                        groups[5] != null -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+                        groups[6] != null -> SpanStyle(fontStyle = FontStyle.Italic)
+                        else -> SpanStyle(fontWeight = FontWeight.Bold)
+                    }
+                    val body = content.value
+                    withStyle(style) {
+                        if (depth < 3 && ('`' in body || body.hasMessageLink())) spans(body, depth + 1)
+                        else append(body)
+                    }
+                }
+                else -> appendLink(match)
+            }
+            cursor = match.range.last + 1
+        }
+        append(text, cursor, text.length)
+    }
+    spans(line, 0)
+}
+
 @Composable
 private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean = false): AnnotatedString {
     val colors = MaterialTheme.colorScheme
@@ -231,67 +317,45 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
     return remember(value, insideCell, colors, uri, ctx, startsInCode, folders, LocalConfiguration.current.locales) {
         buildAnnotatedString {
             val link = TextLinkStyles(SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline))
-            // Compose draws span backgrounds over the active selection. Leave the highlight visible.
-            val code = SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp,
-                background = colors.onSurface.copy(alpha = .07f))
-            fun spans(line: String, nested: Boolean = false) {
-                var cursor = 0
-                val tokens = if (line.mayHaveWebLink()) inlineTokens else basicTokens
-                for (match in tokens.findAll(line)) {
-                    append(line, cursor, match.range.first)
-                    val groups = match.groups
-                    val literal = groups[2]?.value
-                    val bare = groups[8]?.value
-                    val destination = groups[4]?.value
-                    val web = match.webLink()
-                    when {
-                        literal != null -> withStyle(code) { append(literal) }
-                        web != null -> {
-                            withLink(LinkAnnotation.Url(web.url, link) {
-                                try { uri.openUri(web.url) }
-                                catch (_: Exception) {
-                                    Toast.makeText(ctx, tr(R.string.chat_link_error), Toast.LENGTH_SHORT).show()
-                                }
-                            }) { append(web.label) }
-                            append(web.suffix)
-                        }
-                        groups.size > 9 && groups[9] != null -> append(match.value)
-                        destination != null && !destination.startsWith("cindy:") && !destination.startsWith("xdt-maker:") -> {
-                            val path = if (folders) folderDestination(destination) else null
-                            if (path == null) append(match.value)
-                            else withLink(LinkAnnotation.Clickable("folder", link) { openFolder.value?.invoke(path) }) {
-                                append(groups[3]!!.value)
+            val code = inlineCodeStyle(colors.onSurfaceVariant)
+            fun messageLink(match: MatchResult) {
+                val groups = match.groups
+                val bare = groups[8]?.value
+                val destination = groups[4]?.value
+                val web = match.webLink()
+                when {
+                    web != null -> {
+                        withLink(LinkAnnotation.Url(web.url, link) {
+                            try { uri.openUri(web.url) }
+                            catch (_: Exception) {
+                                Toast.makeText(ctx, tr(R.string.chat_link_error), Toast.LENGTH_SHORT).show()
                             }
-                        }
-                        bare != null || destination != null -> {
-                            val url = bare?.trimEnd('.', ',', ';', ':', '!', '?') ?: destination.orEmpty()
-                            val ref = parseTaskReference(url)
-                            if (ref == null) append(match.value)
-                            else {
-                                val title = groups[3]?.value?.trim()?.takeIf { it.isNotBlank() && it != url }
-                                val target = ref.copy(label = title)
-                                withLink(LinkAnnotation.Clickable(url, link) { jump.value(target) }) {
-                                    append(if (ref.messageId == null) "↳ " else "❝ ")
-                                    append(title ?: if (ref.messageId != null) tr(R.string.chat_message) else tr(R.string.chat_link_task, ref.sessionId.take(8)))
-                                }
-                                if (bare != null) append(bare, url.length, bare.length)
-                            }
-                        }
-                        else -> {
-                            val content = (groups[1] ?: groups[5] ?: groups[6] ?: groups[7])!!.value
-                            val style = when {
-                                groups[5] != null -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-                                groups[6] != null -> SpanStyle(fontStyle = FontStyle.Italic)
-                                else -> SpanStyle(fontWeight = FontWeight.Bold)
-                            }
-                            withStyle(style) {
-                                if (!nested && content.hasMessageLink()) spans(content, true) else append(content)
-                            }
+                        }) { append(web.label) }
+                        append(web.suffix)
+                    }
+                    groups.size > 9 && groups[9] != null -> append(match.value)
+                    destination != null && !destination.startsWith("cindy:") && !destination.startsWith("xdt-maker:") -> {
+                        val path = if (folders) folderDestination(destination) else null
+                        if (path == null) append(match.value)
+                        else withLink(LinkAnnotation.Clickable("folder", link) { openFolder.value?.invoke(path) }) {
+                            append(groups[3]!!.value)
                         }
                     }
-                    cursor = match.range.last + 1
+                    bare != null || destination != null -> {
+                        val url = bare?.trimEnd('.', ',', ';', ':', '!', '?') ?: destination.orEmpty()
+                        val ref = parseTaskReference(url)
+                        if (ref == null) append(match.value)
+                        else {
+                            val title = groups[3]?.value?.trim()?.takeIf { it.isNotBlank() && it != url }
+                            val target = ref.copy(label = title)
+                            withLink(LinkAnnotation.Clickable(url, link) { jump.value(target) }) {
+                                append(if (ref.messageId == null) "↳ " else "❝ ")
+                                append(title ?: if (ref.messageId != null) tr(R.string.chat_message) else tr(R.string.chat_link_task, ref.sessionId.take(8)))
+                            }
+                            if (bare != null) append(bare, url.length, bare.length)
+                        }
+                    }
                 }
-                append(line, cursor, line.length)
             }
             var fenced = startsInCode
             value.lineSequence().forEachIndexed { n, raw ->
@@ -324,7 +388,7 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
                         }
                     }
                 }
-                spans(line)
+                appendMarkdownLine(line, code, ::messageLink)
                 if (heading || quote) pop()
             }
         }
@@ -355,6 +419,21 @@ internal fun CellMarkdown(value: String, align: TextAlign, header: Boolean) {
         Text(content, Modifier.fillMaxWidth(), textAlign = align,
             fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
             fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+@Composable
+internal fun ReplyPreview(source: String) {
+    val first = remember(source) { markdownBlocks(source, false).firstOrNull() }
+    val preview = when (first) {
+        is Block.Prose -> styledText(first.value, false)
+        is Block.Code -> AnnotatedString(first.value, inlineCodeStyle(MaterialTheme.colorScheme.onSurfaceVariant))
+        is Block.Grid -> styledText(first.columns.joinToString(" · "), true)
+        null -> AnnotatedString(source)
+    }
+    InlineLinkTargets(preview) {
+        Text(preview, color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp,
+            lineHeight = 22.sp, letterSpacing = 0.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }
 
