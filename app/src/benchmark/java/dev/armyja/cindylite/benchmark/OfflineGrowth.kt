@@ -12,7 +12,9 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
+import dev.armyja.cindylite.tasks.DeliveredFile
 import dev.armyja.cindylite.tasks.Message
+import dev.armyja.cindylite.tasks.ToolCall
 import dev.armyja.cindylite.ui.LocalContinuousMotion
 import dev.armyja.cindylite.ui.Timeline
 import kotlinx.coroutines.delay
@@ -26,13 +28,13 @@ private fun SemanticsNode.findNode(match: (SemanticsNode) -> Boolean): Semantics
 
 /** Measure actual positions in the offline Compose tree without changing device input settings. */
 @Composable
-internal fun OfflineGrowth(done: () -> Unit) {
+internal fun OfflineGrowth(insertions: Boolean = false, done: () -> Unit) {
     val root = LocalView.current as? RootForTest
     val distance = with(LocalDensity.current) { 36.dp.toPx() }
     val motion by rememberUpdatedState(LocalContinuousMotion.current)
     val prefix = "观察这行字的位置"
     var history by remember { mutableStateOf(List(60) { Message("item$it", "user", "上文 $it", 1) }) }
-    var live by remember { mutableStateOf(prefix) }
+    var live by remember { mutableStateOf(if (insertions) "" else prefix) }
     Timeline(
         history, live, running = live.isNotEmpty(), loading = false, hasOlder = false, connected = true,
         onOlder = {}, modifier = Modifier.fillMaxSize(), entrance = null, controller = null,
@@ -48,6 +50,43 @@ internal fun OfflineGrowth(done: () -> Unit) {
             it.config.getOrNull(SemanticsActions.ScrollBy) != null
         }?.config?.getOrNull(SemanticsActions.ScrollBy)?.action?.invoke(0f, px) == true
         delay(650)
+        if (insertions) {
+            val rows = listOf(
+                Message("tool", "tool_use", "", 2, tool = ToolCall("tool", null, "shell", "{}")),
+                Message("worker", "worker", "检查已完成", 3, author = "测试成员"),
+                Message("answer", "assistant", "结果已汇总", 4, deliveredFiles =
+                    listOf(DeliveredFile("example", "summary.pdf", 800))),
+                Message("input", "user", "继续", 5)
+            )
+            val anchors = listOf("上文 59", "上文 59", "检查已完成", "结果已汇总")
+            val counts = mutableListOf<Int>()
+            var ok = true
+            for ((i, row) in rows.withIndex()) {
+                val ys = mutableListOf<Int>()
+                fun sample() {
+                    position(anchors[i])?.let { if (ys.lastOrNull() != it) ys.add(it) }
+                }
+                sample()
+                val start = withFrameNanos { it }
+                history = history + row
+                do {
+                    val elapsed = withFrameNanos { it } - start
+                    sample()
+                } while (elapsed < 500_000_000L)
+                counts += ys.size
+                ok = ok && ys.size >= 2 && ys.zipWithNext().all { (a, b) -> a > b } &&
+                    (if (motion) ys.size > 2 else ys.size == 2)
+            }
+            val moved = scroll(distance * 3)
+            delay(600)
+            val reading = position("上文 59")
+            history = history + Message("arrival", "assistant", "翻阅历史时的新消息", 6)
+            delay(350)
+            val held = moved && reading != null && reading == position("上文 59")
+            Log.i("CindyLiteQA", "insertions=${ok && held} motion=$motion positions=$counts anchored=$held")
+            done()
+            return@LaunchedEffect
+        }
         val before = position(prefix)
         val prior = position("上文 59")
         val positions = mutableListOf<Int>()

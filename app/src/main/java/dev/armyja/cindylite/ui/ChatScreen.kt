@@ -5,6 +5,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -726,16 +727,37 @@ internal fun Timeline(
         }
         onDispose { }
     }
+    fun partAt(index: Int) = if (index < layoutRows.size) layoutRows[index] else history[index - layoutRows.size]
+    fun itemKey(index: Int): String {
+        val row = partAt(index)
+        return if (index < layoutRows.size && (persistId == null || row.card == null)) "live/" + row.key
+        else "history/" + row.key
+    }
+    val rowCount = layoutRows.size + history.size
+    val tailKeys = remember(layoutRows, history, waiting, persistId, hasOlder) {
+        buildList {
+            if (waiting) add("waiting")
+            for (index in 0 until minOf(TAIL_ROWS, rowCount)) add(itemKey(index))
+            if (rowCount < TAIL_ROWS && !hasOlder) add("anchor/end")
+        }
+    }
+    val grow = LocalContinuousMotion.current && !LocalConversationCovered.current &&
+        follow && atEnd && !scrolling && connected && !loading && !failed &&
+        anchorId == null && context == null && pinned == null && selection == null && detailId == null
+    val arrivals = rememberArrivals(state, tailKeys, grow)
+    val inset by animateDpAsState(bottomInset, if (grow) spring(
+        dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 2916f
+    ) else snap(), label = "Activity bar space")
     Box(modifier) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             state = state,
-            contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 4.dp + bottomInset),
+            contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 4.dp + inset),
             reverseLayout = true,
             verticalArrangement = Arrangement.Top
         ) {
             if (waiting) item(key = "waiting") {
-                Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.revealArrival(grow, "waiting", arrivals["waiting"]).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (LocalMotion.current) {
                         CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(10.dp))
@@ -744,55 +766,53 @@ internal fun Timeline(
                         color = MaterialTheme.colorScheme.primary)
                 }
             }
-            fun partAt(index: Int) = if (index < layoutRows.size) layoutRows[index] else history[index - layoutRows.size]
             items(
-                count = layoutRows.size + history.size,
-                key = { index ->
-                    val row = partAt(index)
-                    if (index < layoutRows.size && (persistId == null || row.card == null)) "live/" + row.key
-                    else "history/" + row.key
-                },
+                count = rowCount,
+                key = { itemKey(it) },
                 contentType = { index -> partAt(index).let { if (it.card != null) "card" else it.role } }
             ) { index ->
                 val streaming = index < layoutRows.size
                 val row = if (streaming && index == 0) newest ?: partAt(index) else partAt(index)
-                val marks = row.marks
-                if (row.delivery != null) {
-                    DeliveredFileCard(row.key, row.pictureOwner, row.delivery, transfers,
-                        connected && controller?.verifyingLink != true)
-                } else if (row.taskPictures.isNotEmpty()) {
-                    if (controller != null) key(controller.visit, controller.sessionRpc) {
-                        CloudMedia(row.taskPictures, emptyMap(), connected && !controller.verifyingLink, false,
-                            taskGallery = true, sizeOf = { row.pictureSizes[it] ?: controller.taskPictureSize(it) }) { url, thumbnail, _ ->
-                            controller.taskPicture(row.pictureOwner, url, thumbnail)
+                val id = itemKey(index)
+                Column(Modifier.revealArrival(grow && index < TAIL_ROWS, id, arrivals[id])) {
+                    val marks = row.marks
+                    if (row.delivery != null) {
+                        DeliveredFileCard(row.key, row.pictureOwner, row.delivery, transfers,
+                            connected && controller?.verifyingLink != true)
+                    } else if (row.taskPictures.isNotEmpty()) {
+                        if (controller != null) key(controller.visit, controller.sessionRpc) {
+                            CloudMedia(row.taskPictures, emptyMap(), connected && !controller.verifyingLink, false,
+                                taskGallery = true, sizeOf = { row.pictureSizes[it] ?: controller.taskPictureSize(it) }) { url, thumbnail, _ ->
+                                controller.taskPicture(row.pictureOwner, url, thumbnail)
+                            }
                         }
-                    }
-                } else if (marks != null) {
-                    val open = row.key in expanded
-                    ToolSummary(row.createdAt, row.workEnd, running && row.atTail && layoutRows.isEmpty(), open, marks) {
-                        val header = state.layoutInfo.visibleItemsInfo.firstOrNull { info -> info.key == "history/" + row.key }
-                        follow = false
-                        pinned = header?.let { info ->
-                            ToolAnchor(if (open) marks.closedKey else row.key, info.offset)
+                    } else if (marks != null) {
+                        val open = row.key in expanded
+                        ToolSummary(row.createdAt, row.workEnd, running && row.atTail && layoutRows.isEmpty(), open, marks) {
+                            val header = state.layoutInfo.visibleItemsInfo.firstOrNull { info -> info.key == "history/" + row.key }
+                            follow = false
+                            pinned = header?.let { info ->
+                                ToolAnchor(if (open) marks.closedKey else row.key, info.offset)
+                            }
+                            expanded = if (open) expanded - row.key else expanded + row.key
                         }
-                        expanded = if (open) expanded - row.key else expanded + row.key
-                    }
-                } else if (row.tool != null) {
-                    ToolEntry(row.tool, running && row.atTail && row.tool.result == null && layoutRows.isEmpty()) {
-                        detailId = row.tool.rowId
-                    }
-                } else if (row.dispatch != null) {
-                    WorkerDispatchPart(row, row.dispatch!!, reportOverrides, searchQuery,
-                        { id, expanded -> toggleCardExpanded(row.key, id, expanded) },
-                        showSelection, controller)
-                } else MessagePart(row, if (streaming) liveCopy else null, showSelection, cardCache,
-                    if (!streaming && row.key == entrance?.key) entrance else null,
-                    if (streaming && (persistId == null || row.card == null)) null else controller,
-                    if (streaming && room?.target?.actor == null) null else room, if (streaming) liveCard else null,
-                    reportOverrides, searchQuery, reportReveal, ::toggleReply, openAutomation,
-                    prose = if (streaming && index == 0) prose else null) { id, expanded ->
-                        toggleCardExpanded(row.key, id, expanded)
-                    }
+                    } else if (row.tool != null) {
+                        ToolEntry(row.tool, running && row.atTail && row.tool.result == null && layoutRows.isEmpty()) {
+                            detailId = row.tool.rowId
+                        }
+                    } else if (row.dispatch != null) {
+                        WorkerDispatchPart(row, row.dispatch!!, reportOverrides, searchQuery,
+                            { id, expanded -> toggleCardExpanded(row.key, id, expanded) },
+                            showSelection, controller)
+                    } else MessagePart(row, if (streaming) liveCopy else null, showSelection, cardCache,
+                        if (!streaming && row.key == entrance?.key) entrance else null,
+                        if (streaming && (persistId == null || row.card == null)) null else controller,
+                        if (streaming && room?.target?.actor == null) null else room, if (streaming) liveCard else null,
+                        reportOverrides, searchQuery, reportReveal, ::toggleReply, openAutomation,
+                        prose = if (streaming && index == 0) prose else null) { id, expanded ->
+                            toggleCardExpanded(row.key, id, expanded)
+                        }
+                }
             }
             if (hasOlder) item(key = "older") {
                 if (failed && connected && !historyBusy) {

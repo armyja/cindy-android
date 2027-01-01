@@ -4,12 +4,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
@@ -42,10 +40,6 @@ private class Fade(val start: Int, val end: Int, val born: Long) {
 
 private class ProseReveal(initial: AnnotatedString, firstBatch: Boolean) {
     private val pacer = StreamPacer()
-    private val growth = StreamGrowth()
-    private var frameMs = 0L
-    var visibleHeight by mutableIntStateOf(Int.MAX_VALUE)
-        private set
     private val fades = ArrayDeque<Fade>()
     private var clock by mutableLongStateOf(0)
     private var layout: TextLayoutResult? = null
@@ -65,11 +59,6 @@ private class ProseReveal(initial: AnnotatedString, firstBatch: Boolean) {
     fun countFor(value: AnnotatedString) = if (pacer.extends(value.text)) visible else value.length
 
     fun advance(value: AnnotatedString, now: Long): Boolean {
-        frameMs = now
-        if (growth.pending) {
-            growth.advance(now)
-            visibleHeight = growth.pixels
-        }
         if (!pacer.matches(value.text)) {
             if (!pacer.extends(value.text)) {
                 fades.clear()
@@ -89,17 +78,10 @@ private class ProseReveal(initial: AnnotatedString, firstBatch: Boolean) {
             while (fades.isNotEmpty() && now - fades.first().born >= StreamPacer.FADE_MS) fades.removeFirst()
             clock = now
         }
-        return pacer.pending || fades.isNotEmpty() || growth.pending
+        return pacer.pending || fades.isNotEmpty()
     }
 
     fun measured(result: TextLayoutResult) {
-        val old = layout?.layoutInput
-        val input = result.layoutInput
-        // Width/font changes and Markdown corrections must be applied in full.
-        val append = fades.isNotEmpty() && old != null && old.constraints.maxWidth == input.constraints.maxWidth &&
-            old.density == input.density && input.text.text.startsWith(old.text.text)
-        growth.measure(result.size.height, append, frameMs)
-        visibleHeight = growth.pixels
         layout = result
         for (run in fades) run.path = null
     }
@@ -137,13 +119,8 @@ internal fun SmoothProse(value: AnnotatedString, motion: ProseMotion) {
     val colors = MaterialTheme.colorScheme
     val backdrop = colors.background
     InlineLinkTargets(text) {
-        // Expose only the measured portion of the next line. Layout observes the
-        // spring, so scrolling follows the same pixels without a second animation.
-        Text(text, Modifier.clipToBounds().layout { measurable, constraints ->
-            val child = measurable.measure(constraints)
-            val height = state.visibleHeight.coerceIn(constraints.minHeight, child.height)
-            layout(child.width, height) { child.placeRelative(0, 0) }
-        }.drawWithContent {
+        // Timeline measures the whole row, including headings, code and media.
+        Text(text, Modifier.drawWithContent {
             drawContent()
             state.fade(this, backdrop)
         }, color = colors.onSurface, fontSize = 15.sp, lineHeight = 22.sp, letterSpacing = 0.sp,

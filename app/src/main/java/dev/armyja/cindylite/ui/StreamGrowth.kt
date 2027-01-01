@@ -36,7 +36,7 @@ internal fun streamReadingAnchor(
  * A critically damped spring closes 99% of a line in ~123 ms. Retargeting only
  * changes the destination, even when multiple lines arrive in the same frame. */
 internal class StreamGrowth {
-    private var target = 0
+    private var target = -1
     private var height = 0.0
     private var velocity = 0.0
     private var time = 0L
@@ -44,7 +44,7 @@ internal class StreamGrowth {
     val pixels get() = height.roundToInt()
 
     fun measure(newHeight: Int, append: Boolean, nowMs: Long) {
-        if (!append || target == 0 || newHeight < target) {
+        if (!append || target < 0 || newHeight < target) {
             height = newHeight.toDouble()
             velocity = 0.0
         }
