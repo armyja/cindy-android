@@ -3,6 +3,7 @@ package dev.armyja.cindylite
 import android.app.Application
 import android.os.Build
 import androidx.compose.runtime.*
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.armyja.cindylite.auth.CindyAuth
@@ -66,7 +67,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         private set
     fun setFontSize(index: Int) {
         fontStep = index.coerceIn(0, 4)
-        prefs.edit().putInt("fontStep", fontStep).apply()
+        prefs.edit { putInt("fontStep", fontStep) }
     }
 
     var frosted by mutableStateOf(prefs.getBoolean("frostedDock", Build.VERSION.SDK_INT >= 31))
@@ -76,11 +77,11 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
 
     fun chooseTheme(value: ThemeMode) {
         themeMode = value
-        prefs.edit().putString("themeMode", value.name).apply()
+        prefs.edit { putString("themeMode", value.name) }
     }
-    fun density(value: Boolean) { compact = value; prefs.edit().putBoolean("compact", value).apply() }
-    fun frost(value: Boolean) { frosted = value; prefs.edit().putBoolean("frostedDock", value).apply() }
-    fun motion(value: Boolean) { animate = value; prefs.edit().putBoolean("animate", value).apply() }
+    fun density(value: Boolean) { compact = value; prefs.edit { putBoolean("compact", value) } }
+    fun frost(value: Boolean) { frosted = value; prefs.edit { putBoolean("frostedDock", value) } }
+    fun motion(value: Boolean) { animate = value; prefs.edit { putBoolean("animate", value) } }
 
     fun switchProtocol(useAgentNet: Boolean) {
         if (encrypted == useAgentNet || sending) return
@@ -90,7 +91,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         computers = emptyList()
         phones = emptyList()
         encrypted = useAgentNet
-        prefs.edit().putBoolean("agentnet", useAgentNet).apply()
+        prefs.edit { putBoolean("agentnet", useAgentNet) }
         chooseScope(null)
     }
 
@@ -226,6 +227,49 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     val notices = Channel<String>(8)
 
     private val recent = RecentHistory()
+    private val historyDisk = HistoryDisk.create(app, viewModelScope)
+    internal var keepHistory by mutableStateOf(prefs.getBoolean("encryptedHistory", true))
+        private set
+    internal var clearingHistory by mutableStateOf<Job?>(null)
+        private set
+    private var cachedText by mutableStateOf(emptyList<Message>())
+    internal val displayedMessages: List<Message>
+        get() = if (messages.isEmpty() && !verifyingLink && !readingBuddy) cachedText else messages
+
+    internal suspend fun historyBytes() = historyDisk.size()
+
+    internal fun keepRecentHistory(enabled: Boolean) {
+        keepHistory = enabled
+        prefs.edit { putBoolean("encryptedHistory", enabled) }
+        if (!enabled) clearHistoryCache()
+    }
+
+    internal fun clearHistoryCache() {
+        recent.clear()
+        cachedText = emptyList()
+        clearingHistory = historyDisk.remove()
+    }
+
+    private fun discardHistory(key: RecentHistory.Key) {
+        recent.remove(key)
+        historyDisk.remove(key, encrypted)
+        if (key.worker == null && selected?.id == key.id && computer?.id == key.source) cachedText = emptyList()
+    }
+
+    private fun authorizedHistory(key: RecentHistory.Key): Boolean {
+        if (signingOut || verifyingLink || !connected || auth.accountId != key.owner || computer?.id != key.source)
+            return false
+        if (computers.none { it.id == key.source && it.enabled && it.online }) return false
+        val target = key.worker?.host
+        return target == null || computers.any { it.id == target && it.enabled && it.online }
+    }
+
+    private fun historyTicket(key: RecentHistory.Key): HistoryDisk.Ticket? {
+        if (!keepHistory || readingBuddy || !authorizedHistory(key) || selected?.id != key.id ||
+            selected?.orcaRole == "worker" || buddies.any { it.sessionId == key.id }) return null
+        return historyDisk.ticket(key, encrypted)
+    }
+
     private val sentImages = PreviewImages()
     internal val imageCache = ImageCache(app, imageDisk, viewModelScope) {
         sentImages.clear()
@@ -410,6 +454,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private var membershipResult: CompletableDeferred<String>? = null
 
     init {
+        // Clean up an interrupted disable even if the previous process exited before I/O finished.
+        if (!keepHistory) clearHistoryCache()
         conversations.companionSource = ::observeCompanion
         auth.chooseMembership = { choices ->
             withContext(Dispatchers.Main.immediate) {
@@ -574,7 +620,6 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         conversations.clear()
         buddyPositions.clear()
         imageCache.clear()
-        recent.clear()
         if (keep) cardActions.clearInputs() else cardActions.clear()
         previews.clear()
         rates.clear()
@@ -613,6 +658,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
 
     // This index outlives individual relay connections. A scope change must not discard it.
     private fun forgetBoards() {
+        clearHistoryCache()
         boardStage = BoardStage.IDLE
         boardElapsed = 0L
         boardFaults = emptyList()
@@ -668,8 +714,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             sentImages.clear()
             val allowedIds = roster.filter { it.enabled }.mapTo(hashSetOf()) { it.id }
             val revoked = collected.map { it.computer.id }.filterNot { it in allowedIds }
-            auth.accountId?.let { owner -> if (revoked.isNotEmpty()) imageDisk.revoke(owner, revoked) }
-            recent.clear()
+            if (revoked.isNotEmpty()) {
+                auth.accountId?.let { owner -> imageDisk.revoke(owner, revoked) }
+                clearHistoryCache()
+            }
             cardActions.clearInputs()
             previews.clear()
             collected = allowed
@@ -681,8 +729,12 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         }.toMap()
     }
 
-    private fun revokeBoard(id: String) {
-        computers = computers.map { if (it.id == id) it.copy(enabled = false) else it }
+    private fun revokeBoard(id: String, accessLost: Boolean = true) {
+        // A Worker record may also depend on a second, remote execution computer.
+        if (accessLost) {
+            if (collected.none { it.computer.id == id }) clearHistoryCache()
+            computers = computers.map { if (it.id == id) it.copy(enabled = false) else it }
+        }
         workerActivity.clearDevice(id)
         restrictBoards(computers)
         if (computer?.id == id) {
@@ -699,7 +751,6 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private fun checkEnrollment(error: Exception) {
         if (!error.enrollmentRevoked()) return
         forgetBoards()
-        recent.clear()
         cardActions.clearInputs()
         previews.clear()
         rates.clear()
@@ -798,7 +849,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 computers = available
                 restrictBoards(computers)
                 computer?.let { pc ->
-                    if (computers.none { it.id == pc.id && it.enabled && it.online }) revokeBoard(pc.id)
+                    val authorized = computers.singleOrNull { it.id == pc.id && it.enabled }
+                    if (authorized?.online != true) revokeBoard(pc.id, accessLost = authorized == null)
                 }
             } catch (e: LoginRequired) {
                 ensureActive()
@@ -1312,7 +1364,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 plugins.remove(key)
                 rates.remove(key)
                 previews.remove(key)
-                recent.remove(key)
+                discardHistory(key)
                 sentImages.remove(key)
                 imageDisk.remove(key)
                 origins.removeAll { it.pc?.id == pc.id && it.task?.id == id }
@@ -2061,7 +2113,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         approvalNotified = false
         val key = keyFor(task.id)
         observe(key, task)
-        val snapshot = recent.get(key)
+        cachedText = emptyList()
+        val snapshot = if (!verifyingLink && computers.any { it.id == key.source && it.enabled && it.online })
+            recent.get(key, task.clearedAt) else null
         messages = snapshot?.rows.orEmpty()
         live = ""
         liveId = null
@@ -2176,8 +2230,18 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         if (!older) initialHistoryRead = false
         fun sameContext() = api === remote && visit === opened && address == keyFor(id) &&
             selected?.id == id && auth.accountId == owner && encrypted == protocol && page == Page.CHAT
+        val ticket = if (!older) historyTicket(address) else null
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             var retries = 0
+            val boundary = selected?.clearedAt ?: 0L
+            // Disk is a presentation-only fallback. Never merge it with authoritative rows,
+            // initiate an action from it, or let a late read replace a successful empty page.
+            val restore = if (ticket != null && firstRead && messages.isEmpty()) launch {
+                val text = ticket.restore(boundary)
+                if (ticket.valid() && sameContext() && authorizedHistory(address) && foreground &&
+                    buddies.none { it.sessionId == id } && selected?.clearedAt == boundary &&
+                    messages.isEmpty() && live.isBlank()) cachedText = text
+            } else null
             try {
                 while (true) {
                     if (!sameContext()) return@launch
@@ -2192,6 +2256,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         val rows = history.messages
                         ensureActive()
                         if (!sameContext()) return@launch
+                        restore?.cancel()
+                        cachedText = emptyList()
                         if (older) {
                             val combined = (rows + messages).distinctBy { it.id }
                             historyCursor = history.before?.takeIf { it != before && (rows.isEmpty() || combined.size > messages.size) }
@@ -2246,7 +2312,14 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         if (!older && revisionAtStart == activityRevision && !historyDue) {
                             syncedTail = rows.lastOrNull()?.let { SyncedTail(address, opened, revisionAtStart, it.id, listed) }
                         }
-                        recent.put(address, messages, historyCursor)
+                        val cleared = selected?.clearedAt ?: 0L
+                        if (cleared != boundary) {
+                            discardHistory(address)
+                            messages = messages.filter { it.createdAt > cleared || it.id.startsWith("pending/") }
+                        } else if (authorizedHistory(address)) {
+                            recent.put(address, messages, historyCursor, cleared, history, paging = older)
+                            if (!readingBuddy && buddies.none { it.sessionId == id }) ticket?.save(rows, cleared)
+                        }
                         issue = null
                         break
                     } catch (e: CancellationException) {
@@ -2256,7 +2329,6 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         if (!sameContext()) return@launch
                         if (e is LinkError && e.code in revokedCodes) {
                             computer?.let { revokeBoard(it.id) }
-                            recent.clear()
                             previews.clear()
                             messages = emptyList()
                             issue = explain(e)
@@ -2288,6 +2360,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             } finally {
+                restore?.cancel()
                 val self = currentCoroutineContext()[Job]
                 if (historyJob === self) {
                     historyJob = null
@@ -2724,7 +2797,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             messages = emptyList()
             live = ""
             liveId = null
-            recent.put(key, emptyList(), null)
+            discardHistory(key)
             previews.remove(key)
             plugins.remove(key)
             rates.remove(key)
@@ -2771,7 +2844,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
 
     internal fun defaultPermission(value: String) {
         val key = permissionKey("default") ?: return
-        if (value in setOf("", "auto", "bypassPermissions")) prefs.edit().putString(key, value).apply()
+        if (value in setOf("", "auto", "bypassPermissions")) prefs.edit { putString(key, value) }
     }
 
     internal suspend fun creationOptions(rpc: TaskRpc): List<NewTaskOption> {
@@ -2795,7 +2868,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             currentCoroutineContext().ensureActive()
             if (api !== remote || page != Page.CREATE || key != permissionKey("last")) return@perform
             if (permission in setOf("auto", "bypassPermissions", "ask", "default", "acceptEdits")) {
-                prefs.edit().putString(key, permission).apply()
+                prefs.edit { putString(key, permission) }
             }
             publishTask(created, insert = true)
             open(created)
@@ -2939,6 +3012,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private fun applyWorkers(leadId: String, members: List<WorkerMember>) {
         val task = selected ?: return
         if (page != Page.CHAT || task.id != leadId || task.orcaRole != "lead" || !connected || !foreground) return
+        val root = keyFor(leadId)
+        val currentKeys = members.mapNotNullTo(hashSetOf()) { root.forWorker(it) }
+        leadWorkers.mapNotNull { root.forWorker(it) }.filterNot { it in currentKeys }.forEach(::discardHistory)
         val preview = workerPreview
         if (preview != null && preview.leadSessionId == leadId) {
             val latest = members.singleOrNull { it.id == preview.worker.id && it.sessionId == preview.worker.sessionId }
@@ -3012,12 +3088,17 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         workerSource = source
         workerLeadRpc = rpc
         val problem = unavailableWorker(worker.target)
+        val key = keyFor(task.id).forWorker(worker)
+        val warm = if (problem == null && key != null && authorizedHistory(key) &&
+            workerTracker.sameMember(leadWorkers, worker.id, worker.sessionId, worker.target) != null)
+            recent.get(key)?.rows.orEmpty() else emptyList()
         val initial = WorkerPreview(
             token = token,
             leadSessionId = task.id,
             worker = worker,
             target = worker.target,
             title = worker.title.orEmpty(),
+            messages = warm,
             loading = problem == null,
             issue = problem,
             running = worker.status == "running",
@@ -3029,7 +3110,11 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         launchWorkerPreview(initial)
     }
 
+    private var workerRestoreJob: Job? = null
+
     private fun cancelWorkerJobs() {
+        workerRestoreJob?.cancel()
+        workerRestoreJob = null
         workerJob?.cancel()
         workerJob = null
         workerHistoryJob?.cancel()
@@ -3184,7 +3269,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val next = preview.copy(
             token = token,
             issue = null,
-            loading = preview.messages.isEmpty(),
+            loading = true,
             connected = true,
             suspended = false,
             subscribed = false
@@ -3206,24 +3291,70 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             task.id == current.leadSessionId && task.orcaRole == "lead" && workerLeadRpc === sessionRpc
     }
 
+    private fun workerCacheKey(preview: WorkerPreview) = keyFor(preview.leadSessionId).forWorker(preview.worker)
+
+    private fun restoreWorker(initial: WorkerPreview, verified: VerifiedWorker, ticket: HistoryDisk.Ticket?) {
+        val current = workerPreview ?: return
+        val key = workerCacheKey(initial) ?: return
+        val boundary = verified.task.clearedAt
+        if (current.messages.isNotEmpty()) {
+            if (recent.get(key, boundary) != null) return
+            if (boundary > 0) workerPreview = current.copy(messages = emptyList(), cursor = null, hasOlder = false)
+            else return
+        }
+        if (ticket == null) return
+        workerRestoreJob = viewModelScope.launch {
+            val text = ticket.restore(boundary)
+            val open = workerPreview ?: return@launch
+            if (ticket.valid() && workerPreviewCurrent(initial.token, initial) && authorizedHistory(key) &&
+                open.loading && open.messages.isEmpty() && open.live.isEmpty() && open.issue == null)
+                workerPreview = open.copy(messages = text)
+        }
+    }
+
+    private fun cacheWorker(preview: WorkerPreview, verified: VerifiedWorker, history: TaskApi.HistoryPage,
+                            ticket: HistoryDisk.Ticket?) {
+        val key = workerCacheKey(preview) ?: return
+        if (!authorizedHistory(key)) return
+        // Only keep the confirmed newest window. Saving paged history would lose the DB boundary.
+        recent.put(key, history.messages, history.before, verified.task.clearedAt)
+        ticket?.save(history.messages, verified.task.clearedAt)
+    }
+
     private fun applyWorkerFailure(token: Long, expected: WorkerPreview, error: Exception) {
         if (!workerPreviewCurrent(token, expected)) return
+        workerRestoreJob?.cancel()
         val current = workerPreview?.takeIf { it.token == token } ?: return
-        workerPreview = current.copy(loading = false, historyBusy = false, issue = workerMessage(error))
+        if (error.invalidatesWorkerHistory()) {
+            workerCacheKey(current)?.let(::discardHistory)
+            workerInput.suspendActive()
+            val local = current.target as? WorkerTarget.Local
+            val rpc = workerTargetRpc
+            cancelWorkerJobs()
+            if (local != null && rpc != null && current.subscribed) viewModelScope.launch {
+                optional { TaskApi(rpc).unsubscribe(local.sessionId) }
+            }
+            workerPreview = current.copy(token = workerTracker.invalidate(), subscribed = false,
+                messages = emptyList(), live = "", liveId = null,
+                cursor = null, hasOlder = false, loading = false, historyBusy = false, issue = workerMessage(error))
+        } else workerPreview = current.copy(loading = false, historyBusy = false, issue = workerMessage(error))
     }
 
     private fun applyWorkerLoaded(
         token: Long, expected: WorkerPreview, verified: VerifiedWorker,
-        history: TaskApi.HistoryPage, subscribed: Boolean
+        history: TaskApi.HistoryPage, subscribed: Boolean, ticket: HistoryDisk.Ticket?
     ) {
         if (!workerPreviewCurrent(token, expected)) return
         val current = workerPreview?.takeIf { it.token == token } ?: return
+        workerRestoreJob?.cancel()
+        cacheWorker(current, verified, history, ticket)
         val member = verified.member
         val title = verified.task.title.takeIf { it.isNotBlank() && it != tr(R.string.task_untitled) }
+        val live = current.unconfirmedText(history.messages)
         workerPreview = current.copy(
             messages = history.messages,
-            live = "",
-            liveId = null,
+            live = live,
+            liveId = current.liveId.takeIf { live.isNotEmpty() },
             loading = false,
             historyBusy = false,
             hasOlder = history.before != null,
@@ -3260,6 +3391,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             )
         }
         updateWorkerListMember(member)
+        if (workerHistoryDue) refreshWorkerHistory(quiet = true)
     }
 
     private fun launchWorkerPreview(initial: WorkerPreview) {
@@ -3271,6 +3403,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         workerSubscribed = false
         workerTargetRpc = null
         val token = initial.token
+        val ticket = workerCacheKey(initial)?.let(::historyTicket)
         val leadRpc = workerLeadRpc ?: return
         val leadDevice = workerSource ?: return
         when (val target = initial.target) {
@@ -3280,6 +3413,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         val verified = WorkerApi(leadRpc).verify(initial.leadSessionId, leadDevice, initial.worker, leadRpc)
                         if (!workerPreviewCurrent(token, initial)) return@launch
                         workerTargetRpc = leadRpc
+                        restoreWorker(initial, verified, ticket)
                         var subscribed = false
                         try {
                             TaskApi(leadRpc).subscribe(target.sessionId)
@@ -3294,7 +3428,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         }
                         val history = TaskApi(leadRpc).history(target.sessionId, null)
                         if (!workerPreviewCurrent(token, initial)) return@launch
-                        applyWorkerLoaded(token, initial, verified, history, subscribed)
+                        applyWorkerLoaded(token, initial, verified, history, subscribed, ticket)
                         startWorkerPolling(token)
                     } catch (e: CancellationException) {
                         throw e
@@ -3323,9 +3457,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         if (!workerPreviewCurrent(token, initial)) return@launch
                         withPeer(pc) { link ->
                             if (!workerPreviewCurrent(token, initial)) return@withPeer
-                            workerTargetRpc = link
                             val verified = WorkerApi(leadRpc).verify(initial.leadSessionId, leadDevice, member, link)
                             if (!workerPreviewCurrent(token, initial)) return@withPeer
+                            workerTargetRpc = link
+                            restoreWorker(initial, verified, ticket)
                             var subscribed = false
                             try {
                                 TaskApi(link).subscribe(target.remoteSessionId)
@@ -3340,7 +3475,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                             }
                             val history = TaskApi(link).history(target.remoteSessionId, null)
                             if (!workerPreviewCurrent(token, initial)) return@withPeer
-                            applyWorkerLoaded(token, initial, verified, history, subscribed)
+                            applyWorkerLoaded(token, initial, verified, history, subscribed, ticket)
                             startWorkerPolling(token)
                             coroutineScope {
                                 if (subscribed) launch { listenWorkerLink(link, token, initial, target.remoteSessionId) }
@@ -3451,13 +3586,14 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val leadDevice = workerSource ?: return
         if (!foreground || page != Page.CHAT || !connected || verifyingLink) return
         if (!workerPreviewCurrent(preview.token, preview)) return
-        if (workerHistoryJob?.isActive == true) {
+        if (preview.loading || workerHistoryJob?.isActive == true) {
             workerHistoryDue = true
             return
         }
         val before = if (older) preview.cursor ?: return else null
         if (older && preview.historyBusy) return
         val token = preview.token
+        val ticket = if (older) null else workerCacheKey(preview)?.let(::historyTicket)
         workerHistoryDue = false
         workerPreview = preview.copy(
             loading = preview.messages.isEmpty() && !older,
@@ -3477,16 +3613,11 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 if (!workerPreviewCurrent(token, preview)) return@launch
                 val current = workerPreview?.takeIf { it.token == token } ?: return@launch
                 val rows = history.messages
-                val combined = if (older) (rows + current.messages).distinctBy { it.id } else rows
-                val cursor = if (older) {
-                    history.before?.takeIf { it != before && (rows.isEmpty() || combined.size > current.messages.size) }
-                        ?: current.cursor
-                } else history.before
-                val settled = !older && current.live.isNotBlank() && rows.any { row ->
-                    row.role == "assistant" && (row.text == current.live || row.id == current.liveId ||
-                        row.text.endsWith(current.live))
-                }
-                val live = if (settled) "" else current.live
+                val page = current.mergeWorkerPage(history, before, verified.task.clearedAt)
+                val combined = page.rows
+                val cursor = page.cursor
+                if (!older) cacheWorker(current, verified, history, ticket)
+                val live = if (older) current.live else current.unconfirmedText(rows)
                 val title = verified.task.title.takeIf { it.isNotBlank() && it != tr(R.string.task_untitled) }
                 workerPreview = current.copy(
                     messages = combined,
@@ -3511,14 +3642,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 ensureActive()
-                if (workerPreviewCurrent(token, preview)) {
-                    val current = workerPreview?.takeIf { it.token == token } ?: return@launch
-                    workerPreview = current.copy(
-                        historyBusy = false,
-                        loading = false,
-                        issue = workerMessage(e)
-                    )
-                }
+                applyWorkerFailure(token, preview, e)
             } finally {
                 if (isActive) {
                     if (workerHistoryJob === job) workerHistoryJob = null
@@ -3567,7 +3691,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val token = workerTracker.open(preview.leadSessionId, preview.worker)
         val next = preview.copy(
             token = token,
-            loading = preview.messages.isEmpty(),
+            loading = problem == null,
             historyBusy = false,
             issue = problem,
             connected = problem == null,

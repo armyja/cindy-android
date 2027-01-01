@@ -197,7 +197,7 @@ if "--self-test" in sys.argv:
 
 # Ratchet existing lint debt by issue category. SDK repository metadata for newer
 # dependencies varies by date and runner, so version suggestions remain advisory.
-limits = dict(PluralsCandidate=20, VectorPath=17, UseKtx=11, UnusedAttribute=1,
+limits = dict(PluralsCandidate=20, VectorPath=17, UseKtx=3, UnusedAttribute=1,
               AppBundleLocaleChanges=1, DiscouragedApi=1, ChromeOsAbiSupport=1,
               ObsoleteSdkInt=1, IconLocation=1)
 issues = ElementTree.parse(build / "reports/lint-results-release.xml").getroot()

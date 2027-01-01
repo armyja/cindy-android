@@ -98,7 +98,7 @@ class MainActivity : ComponentActivity() {
                                         Page.CREATE -> PageArrival(forward = true) { Column { CreateTask(vm) } }
                                         Page.CHAT -> vm.selected?.let { task ->
                                             ChatArrival(vm.visit) {
-                                                ChatScreen(task, vm.messages, vm.reply.timeline, vm.draft, vm.connected && !vm.verifyingLink, vm.sending,
+                                                ChatScreen(task, vm.displayedMessages, vm.reply.timeline, vm.draft, vm.connected && !vm.verifyingLink, vm.sending,
                                                     vm.loading, vm.hasOlder, vm::editDraft, back, vm::refresh,
                                                     { vm.refreshHistory(older = true) }, vm::send, vm::stop,
                                                     vm.computer?.name.orEmpty(), readOnly = vm.readingBuddy || task.archived,

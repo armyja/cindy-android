@@ -1,8 +1,12 @@
 <resources>
     <string name="cache_storage">Storage</string>
-    <string name="cache_images_clear">Clear cache</string>
+    <string name="cache_images_clear">Clear image and sharing cache</string>
     <string name="cache_images_busy">Clearing</string>
     <string name="cache_images_title">Clear cache?</string>
     <string name="cache_images_detail">Remove avatars, image previews and temporary copies made for sharing. Your sign-in, drafts, messages and saved files will be kept.</string>
     <string name="cache_images_confirm">Clear</string>
+    <string name="history_keep">Encrypt and cache recent chats</string>
+    <string name="history_clear">Clear chat cache</string>
+    <string name="history_detail">Only recent task and Worker text is saved, up to 4 MiB for 24 hours. Turning this off clears local copies.</string>
+    <string name="history_confirm">Clear locally cached task and Worker messages? Desktop history, drafts and saved files are kept.</string>
 </resources>

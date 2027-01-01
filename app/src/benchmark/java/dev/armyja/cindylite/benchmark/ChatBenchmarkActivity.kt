@@ -96,6 +96,8 @@ class ChatBenchmarkActivity : ComponentActivity() {
                             OfflineReadReceipt(intent.getBooleanExtra("restart", false))
                         else if (intent.getBooleanExtra("markdown", false)) OfflineMarkdown()
                         else if (intent.getBooleanExtra("answers", false)) OfflineAnswers()
+                        else if (intent.getBooleanExtra("historyCache", false))
+                            OfflineHistory(intent.getBooleanExtra("restart", false)) { finish() }
                         else if (intent.getBooleanExtra("insertions", false)) OfflineGrowth(insertions = true) { finish() }
                         else if (intent.getBooleanExtra("growth", false)) OfflineGrowth { finish() }
                         else if (intent.getBooleanExtra("smooth", false)) OfflineSmooth()

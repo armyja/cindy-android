@@ -387,7 +387,7 @@ internal fun WorkerPreviewScreen(
             }
             WorkerStrip(
                 label = tr(R.string.worker_bar_worker),
-                description = tr(R.string.worker_bar_worker) + " · " + if (preview.loading) {
+                description = tr(R.string.worker_bar_worker) + " · " + if (preview.loading && preview.messages.isEmpty()) {
                     tr(R.string.worker_loading)
                 } else {
                     workerStatusText(preview.worker.status)

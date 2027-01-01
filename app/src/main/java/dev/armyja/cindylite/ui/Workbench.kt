@@ -340,6 +340,7 @@ private fun Settings(vm: LiteModel, back: () -> Unit) {
             NewTaskPermissionPreference(vm)
             NoticeSettings(vm)
             ImageCacheSetting(vm.imageCache)
+            HistoryCacheSetting(vm)
         }
     }
     if (picker) LiteModalBottomSheet(onDismissRequest = { picker = false }, containerColor = c.surface) {
@@ -583,6 +584,41 @@ internal fun ImageCacheSetting(cache: ImageCache) {
         confirmButton = { TextButton(onClick = {
             confirm = false
             cache.clear()
+        }) { Text(tr(R.string.cache_images_confirm)) } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text(tr(R.string.wb_cancel)) } }
+    )
+}
+
+@Composable
+private fun HistoryCacheSetting(vm: LiteModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var confirm by remember { mutableStateOf(false) }
+    val job = vm.clearingHistory
+    var amount by remember(job) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(job) {
+        job?.join()
+        amount = vm.historyBytes()
+    }
+    Surface(Modifier.padding(top = 8.dp), shape = tile) {
+        Column {
+            Preference(Icons.Rounded.Lock, tr(R.string.history_keep), vm.keepHistory, vm::keepRecentHistory)
+            SettingsDivider()
+            Line(Icons.Rounded.CleaningServices, tr(R.string.history_clear), "",
+                onClick = if (amount == null) null else ({ confirm = true })) {
+                Text(amount?.let { android.text.format.Formatter.formatShortFileSize(context, it) } ?: "—",
+                    style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
+            }
+        }
+    }
+    Text(tr(R.string.history_detail), Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        color = c.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    if (confirm) LiteAlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text(tr(R.string.history_clear)) },
+        text = { Text(tr(R.string.history_confirm)) },
+        confirmButton = { TextButton(onClick = {
+            confirm = false
+            vm.clearHistoryCache()
         }) { Text(tr(R.string.cache_images_confirm)) } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text(tr(R.string.wb_cancel)) } }
     )
