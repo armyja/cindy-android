@@ -4,27 +4,30 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collect
 
-internal enum class ProseMotion { FIRST_BATCH, APPEND }
+internal enum class ProseMotion { FIRST_BATCH, APPEND, HOLD }
 
 private class StreamVisit { var wasEmpty = false }
 
 /** Returning from history, a dialog, another tab or the background must never replay a reply. */
 @Composable
-internal fun proseMotion(visit: String, empty: Boolean, active: Boolean): ProseMotion? {
+internal fun proseMotion(visit: String, empty: Boolean, active: Boolean, scrolling: Boolean): ProseMotion? {
     val seen = remember(visit) { StreamVisit() }
     val first = seen.wasEmpty
     SideEffect { seen.wasEmpty = empty }
     if (empty || !active || !LocalContinuousMotion.current || LocalConversationCovered.current) return null
+    if (scrolling) return ProseMotion.HOLD
     return if (first) ProseMotion.FIRST_BATCH else ProseMotion.APPEND
 }
 
@@ -39,6 +42,10 @@ private class Fade(val start: Int, val end: Int, val born: Long) {
 
 private class ProseReveal(initial: AnnotatedString, firstBatch: Boolean) {
     private val pacer = StreamPacer()
+    private val growth = StreamGrowth()
+    private var frameMs = 0L
+    var visibleHeight by mutableIntStateOf(Int.MAX_VALUE)
+        private set
     private val fades = ArrayDeque<Fade>()
     private var clock by mutableLongStateOf(0)
     private var layout: TextLayoutResult? = null
@@ -58,6 +65,11 @@ private class ProseReveal(initial: AnnotatedString, firstBatch: Boolean) {
     fun countFor(value: AnnotatedString) = if (pacer.extends(value.text)) visible else value.length
 
     fun advance(value: AnnotatedString, now: Long): Boolean {
+        frameMs = now
+        if (growth.pending) {
+            growth.advance(now)
+            visibleHeight = growth.pixels
+        }
         if (!pacer.matches(value.text)) {
             if (!pacer.extends(value.text)) {
                 fades.clear()
@@ -77,10 +89,17 @@ private class ProseReveal(initial: AnnotatedString, firstBatch: Boolean) {
             while (fades.isNotEmpty() && now - fades.first().born >= StreamPacer.FADE_MS) fades.removeFirst()
             clock = now
         }
-        return pacer.pending || fades.isNotEmpty()
+        return pacer.pending || fades.isNotEmpty() || growth.pending
     }
 
     fun measured(result: TextLayoutResult) {
+        val old = layout?.layoutInput
+        val input = result.layoutInput
+        // Width/font changes and Markdown corrections must be applied in full.
+        val append = fades.isNotEmpty() && old != null && old.constraints.maxWidth == input.constraints.maxWidth &&
+            old.density == input.density && input.text.text.startsWith(old.text.text)
+        growth.measure(result.size.height, append, frameMs)
+        visibleHeight = growth.pixels
         layout = result
         for (run in fades) run.path = null
     }
@@ -104,7 +123,9 @@ internal fun SmoothProse(value: AnnotatedString, motion: ProseMotion) {
     val latest by rememberUpdatedState(value)
     // A single clock samples the latest packet. Do not restart or cancel an in-flight
     // frame on every delta. After the last fade, wait for actual data without polling.
-    LaunchedEffect(state) {
+    val holding = motion == ProseMotion.HOLD
+    LaunchedEffect(state, holding) {
+        if (holding) return@LaunchedEffect
         snapshotFlow { latest }.collect {
             do {
                 val more = withFrameNanos { state.advance(latest, it / 1_000_000) }
@@ -116,7 +137,13 @@ internal fun SmoothProse(value: AnnotatedString, motion: ProseMotion) {
     val colors = MaterialTheme.colorScheme
     val backdrop = colors.background
     InlineLinkTargets(text) {
-        Text(text, Modifier.drawWithContent {
+        // Expose only the measured portion of the next line. Layout observes the
+        // spring, so scrolling follows the same pixels without a second animation.
+        Text(text, Modifier.clipToBounds().layout { measurable, constraints ->
+            val child = measurable.measure(constraints)
+            val height = state.visibleHeight.coerceIn(constraints.minHeight, child.height)
+            layout(child.width, height) { child.placeRelative(0, 0) }
+        }.drawWithContent {
             drawContent()
             state.fade(this, backdrop)
         }, color = colors.onSurface, fontSize = 15.sp, lineHeight = 22.sp, letterSpacing = 0.sp,
