@@ -1,6 +1,6 @@
 # Cindy Lite
 
-**0.4.24** · 面向 [Cindy 国际版](https://cindy.app/) 的非官方 Android 客户端。手机界面用 Kotlin 和 Jetpack Compose 独立实现，任务在所选电脑上执行。包名为 `dev.armyja.cindylite`，可与官方应用并存。支持 Android 9 及以上的 `arm64-v8a` 设备。
+**0.4.25** · 面向 [Cindy 国际版](https://cindy.app/) 的非官方 Android 客户端。手机界面用 Kotlin 和 Jetpack Compose 独立实现，任务在所选电脑上执行。包名为 `dev.armyja.cindylite`，可与官方应用并存。支持 Android 9 及以上的 `arm64-v8a` 设备。
 
 [GitHub 发布记录](https://github.com/armyja/cindy-android/releases)
 
