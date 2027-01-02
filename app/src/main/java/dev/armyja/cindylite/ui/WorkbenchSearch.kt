@@ -45,6 +45,7 @@ internal fun WorkbenchSearch(
     query: String?, hint: String, change: (String?) -> Unit,
     searchLabel: String = hint, detailVisible: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
+    searchActions: @Composable RowScope.() -> Unit = {},
     leading: @Composable () -> Unit
 ) {
     val manager = LocalFocusManager.current
@@ -95,6 +96,7 @@ internal fun WorkbenchSearch(
                     }
                 }
             }
+            searchActions()
             TextButton(onClick = cancel) { Text(tr(R.string.wb_cancel)) }
             LaunchedEffect(requestFocus) {
                 if (requestFocus) {

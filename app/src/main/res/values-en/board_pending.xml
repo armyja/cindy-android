@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="board_pending_hint_cd">Jump to action required tasks</string>
+</resources>

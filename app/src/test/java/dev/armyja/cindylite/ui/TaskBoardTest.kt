@@ -184,7 +184,7 @@ class TaskBoardTest : LocalizedTest() {
 
         val hit = BoardSearchHit(pc, active, "Earlier message", "message-1")
         val extra = BoardSearchHit(mac, active.copy(id = "outside"), "Earlier message", "message-2")
-        val matches = boardSearchRows(entries, "message", listOf(hit, hit, extra), listOf(mac, pc), false)
+        val matches = boardSearchRows(entries, "message", listOf(hit, hit, extra), listOf(mac, pc), BoardSource.LIVE)
         val search = boardSections(matches, today, project = task.workingDir, period = Period.TODAY)
         assertEquals(2, search.count)
         for (section in listOf(Group.PINNED, Group.RUNNING)) {

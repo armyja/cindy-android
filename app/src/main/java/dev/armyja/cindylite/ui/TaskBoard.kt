@@ -7,12 +7,10 @@ import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +44,7 @@ import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.uiLanguageTag
 import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.Page
+import dev.armyja.cindylite.Tab
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.Attention
 import dev.armyja.cindylite.tasks.BoardSnapshot
@@ -132,20 +131,8 @@ internal data class BoardEntry(
     fun matches(query: String, project: String?, status: Group?, period: Period?, today: LocalDate): Boolean {
         if (task.archived != (status == Group.ARCHIVED)) return false
         if (project != null && project != path) return false
-        when (status) {
-            null -> Unit
-            Group.PINNED -> if (task.pinnedAt == null) return false
-            Group.RUNNING -> if (!active) return false
-            else -> if (status != group) return false
-        }
-        if (period != null) {
-            val day = time?.toLocalDate() ?: return false
-            when (period) {
-                Period.TODAY -> if (day != today) return false
-                Period.YESTERDAY -> if (day != today.minusDays(1)) return false
-                Period.WEEK -> if (day !in today.minusDays(6)..today) return false
-            }
-        }
+        if (status != null && !matchesStatus(status)) return false
+        if (period != null && !matchesPeriod(period, today)) return false
         return matchesText(query)
     }
 
@@ -173,27 +160,17 @@ internal data class BoardSections(val count: Int, val groups: Map<Group, List<Bo
  * each once. A running task can also be pinned and/or waiting for user input. */
 internal fun boardSections(
     rows: List<BoardEntry>, today: LocalDate, status: Group? = null, project: String? = null, period: Period? = null
-): BoardSections {
-    val groups = mutableMapOf<Group, MutableList<BoardEntry>>()
-    fun add(section: Group, entry: BoardEntry) {
-        groups.getOrPut(section) { mutableListOf() }.add(entry)
+): BoardSections = boardSectionsFor(rows, today, status, project, period)
+
+/** Keep the pending shortcut and its corresponding row on the same device's avatar. */
+private fun LiteModel.boardBuddy(entry: BoardEntry): Pair<String?, String?> {
+    val task = entry.task
+    val id = task.buddyId ?: return task.buddyName to task.avatar
+    val local = buddyLists[entry.computer]?.firstOrNull { it.id == id }
+    val cloud = conversations.currentActors.firstOrNull {
+        it.externalId == id && it.homeDeviceId == entry.computer.id
     }
-    var count = 0
-    for (entry in rows) {
-        if (!entry.matches("", project, status, period, today)) continue
-        count++
-        if (status != null) {
-            add(status, entry)
-        } else if (entry.task.archived) {
-            add(Group.ARCHIVED, entry)
-        } else {
-            if (entry.group == Group.ACTION) add(Group.ACTION, entry)
-            if (entry.task.pinnedAt != null) add(Group.PINNED, entry)
-            if (entry.active) add(Group.RUNNING, entry)
-            else if (entry.group != Group.ACTION && entry.task.pinnedAt == null) add(entry.group, entry)
-        }
-    }
-    return BoardSections(count, groups)
+    return (task.buddyName ?: local?.name ?: cloud?.name) to (task.avatar ?: local?.avatar ?: cloud?.avatar)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -204,61 +181,64 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
     val selectedId by remember(vm) { derivedStateOf { vm.selected?.id } }
     val selectedComputer = if (detail) vm.computer?.id else null
     val manager = LocalFocusManager.current
-    val scope = if (all) "all" else vm.computer?.let { "device/${it.id}" } ?: "none"
-    var status by rememberSaveable(scope) { mutableStateOf<Group?>(null) }
-    val archived = status == Group.ARCHIVED
-    // The tablet can keep the live board on screen beside a chat. Archived results
-    // are a separate list and should never keep live-board validation running.
-    if (!archived && (vm.page == Page.TASKS || detail)) {
+    val scope = vm.boardViewScope
+    val owner = vm.filterOwner
+    val filter = vm.boardFilters.filter(owner, scope)
+    val viewName = vm.boardFilters.name(owner, scope)
+    val hasFilter = taskFilterSummaryVisible(filter, viewName)
+    var showFilters by remember(owner, scope) { mutableStateOf(false) }
+    val source = filter.source
+    val archived = source == BoardSource.ARCHIVED
+    if (source.live && (vm.page == Page.TASKS || detail)) {
         DisposableEffect(vm) {
             vm.setTaskBoardVisible(true)
             onDispose { vm.setTaskBoardVisible(false) }
         }
     }
-    val boards = if (archived) vm.archivedBoards else vm.boards
-    // Creating a new task still targets a live, authorized computer, even while viewing archives.
-    val destinations = if (archived && all) vm.boards else boards
-    val canCreate = if (all) destinations.isNotEmpty() else vm.connected
+    val boards = vm.boards
+    val canCreate = if (all) boards.isNotEmpty() else vm.connected
     val archiveTargets: Set<String> = when {
-        !archived -> emptySet()
+        !source.archive -> emptySet()
         all -> vm.computers.filter { it.enabled && it.online }.mapTo(mutableSetOf()) { it.id }
         vm.connected -> setOfNotNull(vm.computer?.id)
         else -> emptySet()
     }
     val archiveReady = archiveTargets.isNotEmpty()
     if (archiveReady) {
+        DisposableEffect(vm, owner, scope, archiveTargets) {
+            val lease = vm.acquireArchiveLease(owner, scope)
+            onDispose { lease?.let(vm::releaseArchiveLease) }
+        }
         // Neither the result nor its loading state is a trigger. Empty results must stay idle.
-        LaunchedEffect(scope, archiveTargets) { vm.refreshArchives() }
+        LaunchedEffect(vm, owner, scope, archiveTargets) { vm.refreshArchivesFor(archiveTargets) }
     }
-    val busy = if (archived) vm.archiveLoading else vm.loading
+    val busy = source.live && vm.loading || archiveReady && vm.archiveLoading
     val archiveIssue = if (archiveReady) vm.archiveIssue else null
-    val refresh: () -> Unit = if (archived) vm::refreshArchives else vm::refresh
     val colors = MaterialTheme.colorScheme
     val today = LocalDate.now()
     val dates = rememberBoardDates()
-    val entries = remember(boards, archived, archiveTargets) {
-        val visible = if (archived) boards.filter { it.computer.id in archiveTargets } else boards
-        boardEntries(visible, archived)
+    val activeRows = remember(boards, source.live) {
+        if (source.live) boardEntries(boards) else emptyList()
     }
-    var query by rememberSaveable(scope) { mutableStateOf<String?>(null) }
-    var project by rememberSaveable(scope) { mutableStateOf<String?>(null) }
-    var period by rememberSaveable(scope) { mutableStateOf<Period?>(null) }
-    var folded by rememberSaveable(scope) { mutableIntStateOf(0) }
+    val archives = if (archiveReady) vm.archivedBoards else emptyList()
+    val archiveRows = remember(archives, archiveTargets) {
+        boardEntries(archives.filter { it.computer.id in archiveTargets }, archived = true)
+    }
+    val entries = remember(activeRows, archiveRows) { combineBoardRows(activeRows, archiveRows) }
+    var query by rememberSaveable(owner, scope) { mutableStateOf<String?>(null) }
+    var folded by rememberSaveable(owner, scope) { mutableIntStateOf(0) }
     val term = query.orEmpty().trim()
-    val search = rememberBoardSearch(vm, term, archived)
+    val search = rememberBoardSearch(vm, term, source)
     val devices = if (all) vm.computers else listOfNotNull(vm.computer)
     val rows = if (term.isEmpty()) entries else {
         val buddies = if (search.hits.isEmpty()) emptyMap() else vm.buddyLists
-        remember(entries, term, search.hits, devices, archived, buddies) {
-            boardSearchRows(entries, term, search.hits, devices, archived, buddies)
+        remember(entries, term, search.hits, devices, source, buddies) {
+            boardSearchRows(entries, term, search.hits, devices, source, buddies)
         }
     }
-    val projects = remember(entries, rows) {
-        (entries.asSequence() + rows.asSequence().filterNot { it.listed }).map { it.path }.distinct().sorted().toList()
-    }
-    val filtered = term.isNotEmpty() || status != null || period != null || project != null
-    val (taskCount, groups) = remember(rows, project, status, period, today) {
-        boardSections(rows, today, status, project, period)
+    val filtered = term.isNotEmpty() || hasFilter
+    val (taskCount, groups) = remember(rows, filter, today) {
+        filteredBoardSections(rows, today, filter)
     }
     val animateRows = term.isEmpty() && vm.animate && LocalContinuousMotion.current
     val runningAngle = rememberRunningAngle(scroll, groups, folded)
@@ -276,16 +256,29 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
         if (query.orEmpty() != value.orEmpty()) resetPosition()
         query = value
     }
+    fun editFilters() {
+        exposed = null
+        manager.clearFocus()
+        showFilters = true
+    }
+    fun clearFilters() {
+        manager.clearFocus()
+        query = null
+        vm.boardFilters.reset()
+        resetPosition()
+    }
     Column(Modifier.fillMaxSize().background(colors.background)) {
         WorkbenchSearch(query, tr(R.string.board_search_hint), ::changeSearch,
-            searchLabel = tr(R.string.wb_search_tasks), detailVisible = detail, actions = {
+            searchLabel = tr(R.string.wb_search_tasks), detailVisible = detail,
+            searchActions = { TaskFilterButton(hasFilter, ::editFilters) }, actions = {
+                TaskFilterButton(hasFilter, ::editFilters)
                 if (canCreate) Box {
                     var picker by remember { mutableStateOf(false) }
                     WorkbenchAdd(tr(R.string.wb_new_task)) {
                         if (all) picker = true else vm.fromTaskList { vm.newTask() }
                     }
                     LiteDropdownMenu(picker, { picker = false }, shape = RoundedCornerShape(18.dp)) {
-                        destinations.forEach { board ->
+                        boards.forEach { board ->
                             DropdownMenuItem(text = { Text(board.computer.name) },
                                 leadingIcon = { Icon(Icons.Rounded.Computer, null) },
                                 onClick = {
@@ -304,13 +297,15 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
             }
         }
         BackHandler(enabled = exposed != null) { exposed = null }
-        BoardFilters(projects, project, status, period,
-            { project = it; resetPosition() }, { status = it; resetPosition() }, { period = it; resetPosition() })
+        AppliedTaskFilter(filter, viewName, ::editFilters, ::clearFilters)
+        if (showFilters) key(owner, scope) {
+            BoardFilterMenu(vm, owner, scope, filter, viewName, entries, rows, resetPosition) { showFilters = false }
+        }
         val content: @Composable () -> Unit = {
             LazyColumn(state = scroll, modifier = Modifier.fillMaxSize(), overscrollEffect = null,
                 contentPadding = PaddingValues(bottom = dockClearance)) {
                 if (archiveIssue != null) item(key = "archive-issue") {
-                    ListTransition(animateRows) { Issue(archiveIssue, refresh) }
+                    ListTransition(animateRows) { Issue(archiveIssue, vm::refreshArchives) }
                 }
                 if (term.isNotEmpty()) item(key = "search-summary", contentType = "summary") {
                     val label = when {
@@ -350,11 +345,7 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                                     else -> tr(R.string.wb_empty_device)
                                 }, style = MaterialTheme.typography.titleMedium)
                                 if (!ready && !detail) TextButton(onClick = vm::refresh) { Text(tr(R.string.wb_refresh)) }
-                                else if (filtered && !emptyArchive) TextButton(onClick = {
-                                    project = null; period = null
-                                    if (!archived) status = null
-                                    query = null; resetPosition()
-                                }) { Text(tr(R.string.wb_clear_filters)) }
+                                if (filtered) TextButton(onClick = ::clearFilters) { Text(tr(R.string.wb_clear_filters)) }
                             }
                         }
                     }
@@ -370,11 +361,6 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                     }
                     if (!collapsed) itemsIndexed(rows, key = { _, entry -> entry.rowKey(section) },
                         contentType = { _, _ -> "task" }) { i, entry ->
-                        val id = entry.task.buddyId
-                        val local = if (id == null) null else vm.buddyLists[entry.computer]?.firstOrNull { it.id == id }
-                        val cloud = if (id == null) null else vm.conversations.actors.firstOrNull {
-                            it.externalId == id && it.homeDeviceId == entry.computer.id
-                        }
                         val task = entry.task
                         val active = detail && selectedComputer == entry.computer.id && selectedId == entry.id
                         val row = Modifier.listPlacement(this, animateRows)
@@ -406,22 +392,40 @@ fun TaskBoard(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                             val preview by remember(vm, entry) {
                                 derivedStateOf { vm.taskPreview(entry.computer.id, task) }
                             }
+                            val (buddy, avatar) = vm.boardBuddy(entry)
                             BoardRow(entry, section, today, dates, vm.compact, i == rows.lastIndex,
-                                task.buddyName ?: local?.name ?: cloud?.name,
-                                task.avatar ?: local?.avatar ?: cloud?.avatar, dual && all, term,
-                                runningAngle, preview)
+                                buddy, avatar, dual && all, term, runningAngle, preview)
                         }
                     }
                 }
             }
         }
-        val canRefresh = if (archived) archiveReady else !detail
-        if (canRefresh) BoardRefresh(
-            onRefresh = { vm.refreshTasksAndWait(archived) },
-            scopeKey = scope to archived,
-            actionLabel = tr(R.string.wb_refresh_tasks),
-            content = content
-        ) else content()
+        val canRefresh = source.live && !detail || archiveReady
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            if (canRefresh) BoardRefresh(
+                onRefresh = {
+                    if (source.live && !detail) vm.refreshTasksAndWait(false)
+                    if (archiveReady && vm.filterOwner == owner && vm.boardViewScope == scope &&
+                        vm.tab == Tab.TASKS && vm.boardFilters.filter(owner, scope).source.archive)
+                        vm.refreshTasksAndWait(true)
+                },
+                scopeKey = scope to source,
+                actionLabel = tr(R.string.wb_refresh_tasks),
+                content = content
+            ) else content()
+            val pending = groups[Group.ACTION]
+            if (!pending.isNullOrEmpty()) key(owner, scope, term, filter) {
+                val mask = 1 shl Group.ACTION.ordinal
+                val preceding = (if (archiveIssue != null) 1 else 0) + (if (term.isNotEmpty()) 1 else 0)
+                BoardPendingHint(scroll, pending, folded and mask != 0, preceding, onExpand = {
+                    exposed = null
+                    folded = folded and mask.inv()
+                }) { entry, size ->
+                    val (buddy, avatar) = vm.boardBuddy(entry)
+                    BoardAvatar(entry, buddy, avatar, size)
+                }
+            }
+        }
     }
 }
 
@@ -493,56 +497,6 @@ private fun ScopePicker(vm: LiteModel, choose: (Computer?) -> Unit) {
                     }
                 )
                 if (pc == null && choices.isNotEmpty()) HorizontalDivider(color = colors.outlineVariant)
-            }
-        }
-    }
-}
-
-@Composable
-internal fun BoardFilters(
-    projects: List<String>, project: String?, status: Group?, period: Period?,
-    projectChanged: (String?) -> Unit, statusChanged: (Group?) -> Unit, periodChanged: (Period?) -> Unit
-) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-        .padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        if (projects.size > 1 || project != null) BoardFilter(tr(R.string.wb_all_projects), project, projects, { it.projectName() },
-            detail = { it }, update = projectChanged)
-        BoardFilter(tr(R.string.wb_all_statuses), status, Group.entries,
-            { it.label }, update = statusChanged)
-        BoardFilter(tr(R.string.wb_all_time), period, Period.entries, { it.label }, update = periodChanged)
-    }
-}
-
-@Composable
-private fun <T : Any> BoardFilter(
-    all: String, selected: T?, options: List<T>, title: (T) -> String, detail: ((T) -> String)? = null,
-    update: (T?) -> Unit
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val colors = MaterialTheme.colorScheme
-    Box {
-        Surface(onClick = { expanded = true }, shape = CircleShape,
-            color = if (selected == null) colors.surfaceContainerHigh else colors.primaryContainer,
-            contentColor = if (selected == null) colors.onSurfaceVariant else colors.onPrimaryContainer) {
-            Row(Modifier.padding(start = 12.dp, end = 7.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(selected?.let(title) ?: all, Modifier.widthIn(max = 130.dp),
-                    style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Icon(Icons.Rounded.KeyboardArrowDown, null, Modifier.size(16.dp))
-            }
-        }
-        if (detail != null) {
-            if (expanded) ProjectSheet(options, selected, all, title, detail,
-                onDismiss = { expanded = false }) { expanded = false; update(it) }
-            return@Box
-        }
-        LiteDropdownMenu(expanded, { expanded = false }, shape = RoundedCornerShape(18.dp)) {
-            for (option in listOf(null) + options) {
-                DropdownMenuItem(text = {
-                    Text(option?.let(title) ?: all, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }, onClick = { expanded = false; update(option) }, trailingIcon = {
-                    if (option == selected) Icon(Icons.Rounded.Check, null, tint = colors.primary)
-                })
             }
         }
     }
@@ -665,20 +619,35 @@ internal fun BoardRow(
             Text(if (error) tr(R.string.wb_error) else entry.group.label, color = tint, style = MaterialTheme.typography.labelMedium)
         }) else null
     ) { size ->
-        val icon = when {
-            error -> Icons.Rounded.ErrorOutline
-            entry.group == Group.ARCHIVED -> Icons.Rounded.Archive
-            entry.group == Group.ACTION && !entry.unread -> Icons.Rounded.PanTool
-            task.agent == "codex" -> Icons.Rounded.Terminal
-            task.agent == "claude-code" -> Icons.Rounded.Code
-            task.agent == "pi" -> Icons.Rounded.AutoAwesome
-            else -> Icons.Rounded.Forum
-        }
         RunningRingBox(running = entry.active, size = size, angle = runningAngle) {
-            if (buddy != null || avatar != null) BuddyAvatar(buddy ?: tr(R.string.wb_buddy), avatar, size)
-            else Box(Modifier.size(size).background(tint.copy(alpha = .12f), CircleShape),
-                contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(17.dp), tint = tint) }
+            BoardAvatar(entry, buddy, avatar, size)
         }
+    }
+}
+
+@Composable
+internal fun BoardAvatar(entry: BoardEntry, buddy: String?, avatar: String?, size: Dp) {
+    val colors = MaterialTheme.colorScheme
+    val task = entry.task
+    val error = entry.error
+    val tint = when {
+        error -> colors.error
+        entry.unread -> Group.RECENT.tint()
+        else -> entry.group.tint()
+    }
+    val icon = when {
+        error -> Icons.Rounded.ErrorOutline
+        entry.group == Group.ARCHIVED -> Icons.Rounded.Archive
+        entry.group == Group.ACTION && !entry.unread -> Icons.Rounded.PanTool
+        task.agent == "codex" -> Icons.Rounded.Terminal
+        task.agent == "claude-code" -> Icons.Rounded.Code
+        task.agent == "pi" -> Icons.Rounded.AutoAwesome
+        else -> Icons.Rounded.Forum
+    }
+    if (buddy != null || avatar != null) BuddyAvatar(buddy ?: tr(R.string.wb_buddy), avatar, size)
+    else Box(Modifier.size(size).background(tint.copy(alpha = .12f), CircleShape),
+        contentAlignment = Alignment.Center) {
+        Icon(icon, null, Modifier.size(if (size >= 28.dp) 17.dp else size * 0.56f), tint = tint)
     }
 }
 

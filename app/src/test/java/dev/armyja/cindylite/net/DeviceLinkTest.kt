@@ -174,6 +174,82 @@ class DeviceLinkTest : LocalizedTest() {
         assertEquals(9, (push.data as JSONObject).getInt("n"))
     }
 
+    @Test fun concurrentBoardReadsObserveEachAttentionPushOnceAndRetireTheirLease() = session {
+        connect()
+        val seen = Channel<Pair<String, () -> Boolean>>(Channel.UNLIMITED)
+        fun borrow() = link.addAttentionTap { push, current -> seen.trySend(push.channel to current) }
+        suspend fun deliver(channel: String) {
+            send(fromComputer("push", """{"channel":"$channel","payload":{"sessionId":"task"}}"""))
+            // This second frame can only arrive after the first callback has returned.
+            send(fromComputer("push", """{"channel":"unrelated"}"""))
+            assertEquals(channel, link.events.receive().channel)
+            assertEquals("unrelated", link.events.receive().channel)
+        }
+        val first = borrow()
+        val second = borrow()
+        deliver("maker:interaction-request")
+        val (channel, current) = seen.receive()
+        assertEquals("maker:interaction-request", channel)
+        assertTrue(seen.tryReceive().isFailure)
+        first()
+        first()
+        assertTrue(current())
+        deliver("local-db:sessions:activity")
+        assertEquals("local-db:sessions:activity", seen.receive().first)
+        assertTrue(seen.tryReceive().isFailure)
+        second()
+        assertFalse(current())
+        deliver("maker:interaction-dismissed")
+        assertTrue(seen.tryReceive().isFailure)
+        val last = borrow()
+        assertFalse(current())
+        deliver("maker:interaction-dismissed")
+        val newer = seen.receive().second
+        assertTrue(newer())
+        link.close()
+        assertFalse(newer())
+        assertTrue(link.pushValid)
+        last()
+    }
+
+    @Test fun pushValidSurvivesNormalCloseButNotRevocationAndSkipsSessionOrCompanionDuplicates() = session {
+        connect()
+        val seen = Channel<String>(Channel.UNLIMITED)
+        val release = link.addAttentionTap { push, _ -> seen.trySend(push.channel) }
+        suspend fun deliver(channel: String) {
+            send(fromComputer("push", """{"channel":"$channel","payload":{"sessionId":"task"}}"""))
+            send(fromComputer("push", """{"channel":"unrelated"}"""))
+        }
+
+        // Main session consumer suppresses attentionTap while still delivering to events.
+        link.sessionConsumerActive = true
+        deliver("maker:interaction-request")
+        assertEquals("maker:interaction-request", link.events.receive().channel)
+        assertEquals("unrelated", link.events.receive().channel)
+        assertTrue(seen.tryReceive().isFailure)
+
+        // Detaching session consumer restores single attentionTap delivery.
+        link.sessionConsumerActive = false
+        deliver("maker:interaction-dismissed")
+        assertEquals("maker:interaction-dismissed", seen.receive())
+        assertEquals("maker:interaction-dismissed", link.events.receive().channel)
+        assertEquals("unrelated", link.events.receive().channel)
+
+        // Normal borrower release + close keeps pushValid true for already-received frames.
+        release()
+        link.close()
+        assertTrue(link.pushValid)
+    }
+
+    @Test fun revocationInvalidatesBufferedAttentionFrames() = session {
+        connect()
+        assertTrue(link.pushValid)
+        send(fromComputer("link-close", """{"reason":"revoked"}"""))
+        val failure = runCatching { link.monitor() }.exceptionOrNull()
+        assertEquals("ACCESS_REVOKED", (failure as LinkError).code)
+        assertFalse(link.pushValid)
+    }
+
     @Test fun companionSnapshotBeforeAckAndBoardPushesShareOneConnection() = session {
         connect()
         val actor = CompanionActor("cloud", "bot", "Luna", "computer")

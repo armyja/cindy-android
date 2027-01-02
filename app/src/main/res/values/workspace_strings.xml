@@ -68,8 +68,6 @@
     <string name="wb_search_tasks">搜索任务</string>
     <string name="wb_new_task">新建任务</string>
     <string name="wb_all_projects">全部项目</string>
-    <string name="wb_all_statuses">全部状态</string>
-    <string name="wb_all_time">全部时间</string>
     <string name="wb_syncing_tasks">正在同步任务…</string>
     <string name="wb_no_computers">暂无可连接的电脑</string>
     <string name="wb_tasks_unavailable">暂时无法读取电脑上的任务</string>

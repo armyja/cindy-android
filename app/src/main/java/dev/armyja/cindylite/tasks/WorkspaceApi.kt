@@ -13,6 +13,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -43,7 +45,8 @@ internal data class TaskAlerts(
     val items: List<Attention>,
     val extraTasks: List<Task>,
     val incomplete: Boolean,
-    val unreadRuns: Map<String, UnreadRuns> = emptyMap()
+    val unreadRuns: Map<String, UnreadRuns> = emptyMap(),
+    val runsAuthoritative: Boolean = true
 )
 
 /** Read-only views of the selected desktop. Limit reads to its public, mobile-visible roster. */
@@ -182,7 +185,11 @@ class WorkspaceApi(private val rpc: TaskRpc) {
     ): TaskAlerts = coroutineScope {
         val runs = async {
             try {
-                withTimeoutOrNull(ALERT_READ_MS) { rpc.unreadRunsBySession() }
+                // Bound only the IPC/network call by ALERT_READ_MS so thread-pool scheduling
+                // on Dispatchers.Default cannot race the RPC timeout (or runTest virtual time).
+                val rows = withTimeoutOrNull(ALERT_READ_MS) { rpc.readUnreadRunsJson() } ?: return@async null
+                currentCoroutineContext().ensureActive()
+                withContext(Dispatchers.Default) { unreadScheduleRuns(rows) }
             } catch (error: Exception) {
                 checkAlertFailure(error)
                 null
@@ -191,10 +198,12 @@ class WorkspaceApi(private val rpc: TaskRpc) {
         val active = taskAlerts(tasks, people)
         val visible = (tasks + active.extraTasks).mapTo(hashSetOf()) { it.id }
         visible.removeAll(people.mapNotNull { it.sessionId }.toSet())
+        val freshRuns = runs.await()
         val fallback = previous?.attention.orEmpty().filter { it.taskId in visible }
         active.copy(
             items = if (active.incomplete && active.items.isEmpty()) fallback else active.items,
-            unreadRuns = (runs.await() ?: previous?.unreadRuns.orEmpty()).filterKeys { it in visible }
+            unreadRuns = (freshRuns ?: previous?.unreadRuns.orEmpty()).filterKeys { it in visible },
+            runsAuthoritative = freshRuns != null
         )
     }
 

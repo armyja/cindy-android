@@ -19,6 +19,10 @@ import dev.armyja.cindylite.ui.preloadBuddyAvatars
 import dev.armyja.cindylite.ui.BoardSearchHit
 import dev.armyja.cindylite.ui.SearchScope
 import dev.armyja.cindylite.ui.SearchStore
+import dev.armyja.cindylite.ui.BoardFilterState
+import dev.armyja.cindylite.ui.SavedTaskViews
+import dev.armyja.cindylite.ui.boardViewScope
+import dev.armyja.cindylite.ui.source
 import dev.armyja.cindylite.net.*
 import dev.armyja.cindylite.notify.*
 import dev.armyja.cindylite.tasks.*
@@ -39,6 +43,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         .followRedirects(false).retryOnConnectionFailure(false)
         .pingInterval(18, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
     private val auth = CindyAuth(app, http)
+    internal val boardFilters = BoardFilterState(SavedTaskViews(app))
+    internal val filterOwner get() = auth.accountId?.takeUnless { signingOut }
     internal val releases by lazy { dev.armyja.cindylite.update.ReleaseClient() }
     internal val cardActions = AnswerInteractions(viewModelScope, AndroidVault(app, VaultSlot.CARD_RECEIPTS))
     private val buddyPositions = BuddyReadCache(viewModelScope, AndroidVault(app, VaultSlot.BUDDY_READS))
@@ -402,13 +408,14 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private val rates = mutableStateMapOf<RecentHistory.Key, Reading>()
     private var activityRevision = 0L
     private var liveContext = LiveContext()
-    private var attentionRevision = 0L
+    private val boardAttentionOverlay = BoardAttentionOverlay()
     internal data class SyncedTail(
         val key: RecentHistory.Key, val visit: ChatVisit, val revision: Long, val message: String,
         val buddyAtRequest: Buddy?
     )
     private data class BuddyReadKey(val owner: String, val source: String, val bot: String, val session: String)
     private val buddyReads = mutableMapOf<BuddyReadKey, Job>()
+    private val taskReads = mutableMapOf<Pair<RecentHistory.Key, TaskReadState>, Job>()
     internal var syncedTail by mutableStateOf<SyncedTail?>(null)
         private set
     internal fun lastRate(task: Task): Double? = rates[keyFor(task.id)]
@@ -486,11 +493,15 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private val workerActivity = OrcaWorkerActivityStore()
     private val taskRunningOverlay = OrcaTaskRunningOverlay()
     private val allDevicesSyncPlanner = OrcaBoardSyncPlanner()
+    private val allDevicesSyncWake = Channel<Unit>(Channel.CONFLATED)
     private var allDevicesSyncJob: Job? = null
+    private var allDevicesSyncScope: Pair<String, Boolean>? = null
+    private var boardIdentityEpoch = 0L
     private var collectionEpoch = 0L
     private var visibleTaskBoards = 0
     private val taskBoardVisible get() = visibleTaskBoards > 0
     private var workerActivitySyncRequested = false
+    private var urgentListQueued = false
     private var pushHistoryRefresh = false
     private var pushListRefresh = false
     private var listRefreshQueued = false
@@ -498,6 +509,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private val boardReadGeneration = mutableMapOf<String, Long>()
     private var subscription: Job? = null
     private var pendingRefresh: Job? = null
+    private var pendingRefreshDeadline = 0L
+    private var pendingRefreshUrgent = false
     private var sendingJob: Job? = null
     private var editJob: Job? = null
     private var titleRevision = 0L
@@ -668,6 +681,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 auth.forgetAccount(id)
+                boardFilters.forget(id)
                 savedAccounts = auth.savedAccounts()
                 loginError = null
             } catch (e: Exception) {
@@ -685,6 +699,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
 
     private fun leaveAccount(keep: Boolean) {
         if (signingOut) return
+        val leaving = auth.accountId
         signingOut = true
         NoticeBackground.onLogout(getApplication())
         conversations.clear()
@@ -709,7 +724,10 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         busy = tr(if (keep) R.string.accounts_switch else R.string.lite_signing_out)
         viewModelScope.launch {
             try {
-                if (keep) auth.pauseAccount() else auth.logout()
+                if (keep) auth.pauseAccount() else {
+                    if (leaving != null) boardFilters.forget(leaving)
+                    auth.logout()
+                }
                 savedAccounts = auth.savedAccounts()
             } catch (e: Exception) {
                 ensureActive()
@@ -728,12 +746,16 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
 
     // This index outlives individual relay connections. A scope change must not discard it.
     private fun forgetBoards() {
+        taskReads.values.toList().forEach { it.cancel() }
+        taskReads.clear()
         clearHistoryCache()
         boardStage = BoardStage.IDLE
         boardElapsed = 0L
         boardFaults = emptyList()
         boardProgress = null
         searchStore.clear()
+        boardFilters.reset()
+        activeArchiveLeases.clear()
         cancelArchives()
         archives = emptyList()
         stopUsage()
@@ -743,11 +765,13 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         sentImages.clear()
         workerActivity.clear()
         taskRunningOverlay.clear()
-        allDevicesSyncJob?.cancel()
-        allDevicesSyncJob = null
+        boardAttentionOverlay.clear()
+        boardIdentityEpoch++
+        stopAllDevicesSync()
         allDevicesSyncPlanner.reset(clearHistory = true)
         boardReadGeneration.clear()
         workerActivitySyncRequested = false
+        urgentListQueued = false
         pushHistoryRefresh = false
         pushListRefresh = false
         listRefreshQueued = false
@@ -790,6 +814,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val availableIds = roster.availableDesktops().mapTo(hashSetOf()) { it.id }
         workerActivity.retainDevices(availableIds)
         taskRunningOverlay.retainDevices(availableIds)
+        boardAttentionOverlay.retainDevices(availableIds)
         allDevicesSyncPlanner.retainDevices(availableIds)
         boardReadGeneration.keys.retainAll(availableIds)
         val allowed = mergeBoards(roster, collected)
@@ -820,6 +845,8 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         }
         workerActivity.clearDevice(id)
         taskRunningOverlay.clearDevice(id)
+        boardAttentionOverlay.clearDevice(id)
+        boardIdentityEpoch++
         allDevicesSyncPlanner.clearDevice(id)
         boardReadGeneration.remove(id)
         restrictBoards(computers)
@@ -1040,6 +1067,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 }
                 var failures = emptyList<BoardFailure>()
                 val count = targets.availableDesktops().size
+                val boardReads = mutableMapOf<String, Long>()
                 var attempt = 0
                 collectBoards(targets, read = { pc ->
                     boardStage = BoardStage.CONNECT
@@ -1056,11 +1084,22 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         boardStage = BoardStage.LIST
                         val known = localRoster.entries.firstOrNull { it.key.id == pc.id }?.value.orEmpty()
                         val snapshotAt = android.os.SystemClock.elapsedRealtime()
-                        beginBoardRead(pc.id)
+                        val boardRead = beginBoardRead(pc.id)
+                        boardReads[pc.id] = boardRead
                         val liveRevision = taskRunningOverlay.revision(pc.id)
+                        val liveAttentionRev = boardAttentionOverlay.revision(pc.id)
                         val previewEpoch = previews.epoch
                         val taskPage = TaskApi(link, pc.id).page()
                         val now = android.os.SystemClock.elapsedRealtime()
+                        ensureActive()
+                        if (owner != auth.accountId || protocol != encrypted) {
+                            throw CancellationException("account changed")
+                        }
+                        if (!isLatestBoardRead(pc.id, boardRead) ||
+                            computers.none { it.id == pc.id && it.enabled && it.online }) {
+                            return@withBoardLink collected.firstOrNull { it.computer.id == pc.id }
+                                ?: BoardSnapshot(pc, emptyList(), emptyList(), inboxUnavailable = true)
+                        }
                         workerActivity.updateSnapshot(pc.id, taskPage.workers, snapshotAt, now)
                         val sessions = workerActivity.applyTasks(pc.id,
                             taskRunningOverlay.overlay(pc.id, taskPage.tasks, liveRevision)).map {
@@ -1075,26 +1114,52 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                             old?.attention.orEmpty().filter { it.taskId in visibleIds },
                             inboxUnavailable = true,
                             unreadRuns = old?.unreadRuns.orEmpty().filterKeys { it in visibleIds }).withoutPrivateRooms(known)
-                        val appliedPrimary = primary.copy(tasks = workerActivity.applyTasks(pc.id, primary.tasks))
+                        val appliedPrimary = boardAttentionOverlay.overlay(pc.id, primary, liveAttentionRev)
+                            .let { it.copy(tasks = workerActivity.applyTasks(pc.id, it.tasks)) }
                         publish(appliedPrimary) { snapshot ->
+                            if (owner != auth.accountId || protocol != encrypted ||
+                                !isLatestBoardRead(pc.id, boardRead) ||
+                                computers.none { it.id == pc.id && it.enabled && it.online }) return@publish
                             boardStage = BoardStage.DETAILS
                             collected = mergeBoards(computers, collected, listOf(snapshot)).withWorkerActivity()
                             saveBoards()
                         }
-                        WorkspaceApi(link).enrichBoard(pc, sessions, known, old) { list ->
+                        var alertsMeta: TaskAlerts? = null
+                        WorkspaceApi(link).enrichBoard(pc, sessions, known, old,
+                            onAlerts = { alertsMeta = it }
+                        ) { list ->
+                            if (owner != auth.accountId || protocol != encrypted ||
+                                !isLatestBoardRead(pc.id, boardRead) ||
+                                computers.none { it.id == pc.id && it.enabled && it.online }) return@enrichBoard
                             val latest = localRoster.entries.firstOrNull { it.key.id == pc.id }?.value ?: known
                             val restored = buddyPositions.local(owner, pc.id, list.withReadPositions(latest))
                             localRoster = localRoster.filterKeys { it.id != pc.id } + (pc to restored)
                             preloadBuddyAvatars(getApplication(), list.map { it.avatar })
                         }.let { snapshot ->
-                            val updated = snapshot.copy(tasks = workerActivity.applyTasks(pc.id,
+                            ensureActive()
+                            if (owner != auth.accountId || protocol != encrypted) {
+                                throw CancellationException("account changed")
+                            }
+                            if (!isLatestBoardRead(pc.id, boardRead) ||
+                                computers.none { it.id == pc.id && it.enabled && it.online }) {
+                                return@withBoardLink collected.firstOrNull { it.computer.id == pc.id } ?: appliedPrimary
+                            }
+                            val withRunning = snapshot.copy(tasks = workerActivity.applyTasks(pc.id,
                                 taskRunningOverlay.overlay(pc.id, snapshot.tasks, liveRevision)))
+                            val updated = boardAttentionOverlay.overlay(pc.id, withRunning, liveAttentionRev)
                             taskRunningOverlay.pruneThrough(pc.id, liveRevision)
+                            val meta = alertsMeta
+                            boardAttentionOverlay.pruneThrough(
+                                pc.id, liveAttentionRev,
+                                pruneAlerts = meta != null && !meta.incomplete,
+                                pruneRuns = meta?.runsAuthoritative == true
+                            )
                             allDevicesSyncPlanner.noteCollected(pc.id, android.os.SystemClock.elapsedRealtime())
                             updated
                         }
                     }
                 }) { snapshots, failed ->
+                    if (owner != auth.accountId || protocol != encrypted) return@collectBoards
                     for (failure in failed) {
                         allDevicesSyncPlanner.noteFailed(failure.computer.id, android.os.SystemClock.elapsedRealtime())
                         if (failure.fault == BoardFault.ACCESS && computers.any { it.id == failure.computer.id && it.enabled })
@@ -1106,7 +1171,13 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     }
                     failures = failed
                     boardFaults = failed.map { it.fault }
-                    collected = mergeBoards(computers, collected, snapshots).withWorkerActivity()
+                    val validSnapshots = snapshots.filter { snap ->
+                        val id = snap.computer.id
+                        val seq = boardReads[id]
+                        seq != null && isLatestBoardRead(id, seq) &&
+                            computers.any { it.id == id && it.enabled && it.online }
+                    }
+                    collected = mergeBoards(computers, collected, validSnapshots).withWorkerActivity()
                 }
                 ensureActive()
                 saveBoards()
@@ -1205,7 +1276,42 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun <T> withBoardLink(
         pc: Computer, initial: AgentAccount? = null, block: suspend (TaskRpc) -> T
-    ): T = withPeer(pc, initial, block = block)
+    ): T {
+        val owner = auth.accountId
+        val protocol = encrypted
+        val epoch = boardIdentityEpoch
+        return withPeer(pc, initial) { link ->
+            val detach = if (owner != null && allDevices) {
+                link.addAttentionTap { push, _ ->
+                    val data = push.data as? org.json.JSONObject ?: return@addAttentionTap
+                    viewModelScope.launch {
+                        if (!shouldAcceptBufferedAttentionPush(
+                                pushValid = link.pushValid,
+                                sameSession = sessionRpc === link,
+                                sameAccountAndProtocol = auth.accountId == owner && encrypted == protocol,
+                                sameGeneration = boardIdentityEpoch == epoch,
+                                deviceAvailable = computers.any { it.id == pc.id && it.enabled && it.online },
+                                foreground = foreground,
+                                allDevices = allDevices,
+                                signingOut = signingOut
+                            )
+                        ) return@launch
+                        if (applyBoardAttentionPush(pc.id, push.channel, data, interruptSync = false) &&
+                            push.channel == "maker:interaction-dismissed") {
+                            noteDevicesBoardChanged(pc.id, interruptActive = false)
+                        }
+                    }
+                }
+            } else {
+                {}
+            }
+            try {
+                block(link)
+            } finally {
+                detach()
+            }
+        }
+    }
 
     internal val searchStore = SearchStore()
     internal val searchScope: SearchScope?
@@ -1468,6 +1574,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
 
     private var archives by mutableStateOf(emptyList<BoardSnapshot>())
     private var archiveJob: Job? = null
+    private var archiveGeneration = 0L
+    private var archiveLeaseSequence = 0L
+    private val activeArchiveLeases = mutableMapOf<Long, Pair<String, String>>()
     internal var archiveLoading by mutableStateOf(false)
         private set
     internal var archiveIssue by mutableStateOf<String?>(null)
@@ -1477,7 +1586,33 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             computers.any { it.id == board.computer.id && it.enabled && it.online }
     }
 
+    private fun archiveScopeMatches(expectedOwner: String, expectedScope: String): Boolean =
+        !signingOut &&
+            filterOwner == expectedOwner &&
+            boardViewScope == expectedScope &&
+            tab == Tab.TASKS &&
+            boardFilters.filter(expectedOwner, expectedScope).source.archive
+
+    internal fun acquireArchiveLease(owner: String?, scope: String): Long? {
+        if (owner == null || !archiveScopeMatches(owner, scope)) return null
+        val id = ++archiveLeaseSequence
+        activeArchiveLeases[id] = owner to scope
+        return id
+    }
+
+    internal fun releaseArchiveLease(id: Long) {
+        activeArchiveLeases.remove(id)
+        val owner = filterOwner
+        val scope = boardViewScope
+        // During dual-pane transitions the outgoing board may dispose after the incoming
+        // board has already acquired its lease for the current scope.
+        val wanted = owner != null && archiveScopeMatches(owner, scope) &&
+            activeArchiveLeases.values.any { it.first == owner && it.second == scope }
+        if (!wanted) cancelArchives()
+    }
+
     private fun cancelArchives() {
+        archiveGeneration++
         archiveJob?.cancel()
         archiveJob = null
         archiveLoading = false
@@ -1485,20 +1620,43 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Archives are requested only for the archive filter and never enter the persisted active board. */
-    internal fun refreshArchives() {
-        val owner = auth.accountId ?: return
+    internal fun refreshArchives() = refreshArchivesFor(null)
+
+    internal fun refreshArchivesFor(expectedTargets: Set<String>?) {
+        val owner = filterOwner ?: run { cancelArchives(); return }
+        val scope = boardViewScope
         val protocol = encrypted
+        if (!archiveScopeMatches(owner, scope)) {
+            cancelArchives()
+            return
+        }
         cancelArchives()
+        val generation = archiveGeneration
         val targets = (if (allDevices) computers else listOfNotNull(computer))
-            .filter { it.enabled && it.online }.distinctBy { it.id }
+            .filter { it.enabled && it.online && (expectedTargets == null || it.id in expectedTargets) }
+            .distinctBy { it.id }
         if (targets.isEmpty()) {
             archiveIssue = tr(R.string.lite_no_computers)
             return
         }
-        archiveLoading = true
-        archiveJob = viewModelScope.launch {
+        val self = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 for (pc in targets) {
+                    fun current() = archiveReadAllowed(
+                        expectedOwner = owner,
+                        currentOwner = filterOwner,
+                        expectedProtocol = protocol,
+                        currentProtocol = encrypted,
+                        expectedGeneration = generation,
+                        currentGeneration = archiveGeneration,
+                        expectedScope = scope,
+                        currentScope = boardViewScope,
+                        onTasksTab = tab == Tab.TASKS,
+                        sourceWantsArchive = boardFilters.filter(owner, scope).source.archive,
+                        hasTarget = computers.any { it.id == pc.id && it.enabled && it.online },
+                        signingOut = signingOut
+                    )
+                    if (!current()) return@launch
                     try {
                         val rows = withTimeoutOrNull(15_000) {
                             val active = sessionRpc?.takeIf { connected && computer?.id == pc.id }
@@ -1506,23 +1664,29 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                             else withBoardLink(pc) { TaskApi(it).archived() }
                         } ?: throw IOException(tr(R.string.lite_computer_timeout))
                         ensureActive()
-                        if (owner != auth.accountId || protocol != encrypted) return@launch
-                        if (computers.none { it.id == pc.id && it.enabled && it.online }) continue
+                        if (!current()) return@launch
                         val roster = buddyLists.entries.firstOrNull { it.key.id == pc.id }?.value.orEmpty()
                         archives = archives.filterNot { it.computer.id == pc.id } +
                             BoardSnapshot(pc, rows, emptyList()).withoutPrivateRooms(roster)
                     } catch (e: Exception) {
                         ensureActive()
+                        if (!current()) return@launch
                         if (e is LoginRequired) { logout(); return@launch }
                         if (e.enrollmentRevoked()) { checkEnrollment(e); return@launch }
                         if (e is LinkError && e.code in revokedCodes) revokeBoard(pc.id)
-                        archiveIssue = tr(R.string.archive_load_failed)
+                        if (archiveGeneration == generation) archiveIssue = tr(R.string.archive_load_failed)
                     }
                 }
             } finally {
-                if (isActive) archiveLoading = false
+                if (archiveGeneration == generation) {
+                    archiveLoading = false
+                    archiveJob = null
+                }
             }
         }
+        archiveLoading = true
+        archiveJob = self
+        self.start()
     }
 
     internal fun pinFromMenu(task: Task) {
@@ -1687,6 +1851,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
 
     internal suspend fun refreshTasksAndWait(archived: Boolean) {
         if (archived) {
+            val owner = filterOwner ?: return
+            val scope = boardViewScope
+            if (tab != Tab.TASKS || !boardFilters.filter(owner, scope).source.archive) return
             if (archiveJob?.isActive != true) refreshArchives()
             archiveJob?.join()
         } else if (page == Page.TASKS) awaitBoardRead(people = false)
@@ -1964,6 +2131,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         workspace = WorkspaceApi(link)
                         modelApi = ModelOptions(link)
                         sessionRpc = link
+                        link.sessionConsumerActive = true
                         listSubscribed = false
                         sessionSubscribed = false
                         if (tab == Tab.PEOPLE && !allDevices && page != Page.CHAT) loadBuddies()
@@ -2014,6 +2182,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         api = null
                         workspace = null
                         modelApi = null
+                        (sessionRpc as? DeviceLink)?.sessionConsumerActive = false
                         sessionRpc = null
                         connected = false
                         cancelReads()
@@ -2134,6 +2303,9 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (change.refresh && !change.historyOnly && listSurface) listRefresh = true
             }
+            val urgentList = urgentListQueued
+            urgentListQueued = false
+            if (urgentList && listSurface) listRefresh = true
             if (workerActivitySyncRequested) {
                 workerActivitySyncRequested = false
                 if (listSurface) listRefresh = true
@@ -2152,8 +2324,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 continue
             }
             if (page == Page.TASKS && tab != Tab.TASKS) continue
-            if (terminal) pendingRefresh?.cancel()
-            if (historyRefresh || listRefresh) schedulePushRefresh(terminal, historyRefresh, listRefresh)
+            if (historyRefresh || listRefresh) schedulePushRefresh(terminal || urgentList, historyRefresh, listRefresh)
         }
     }
 
@@ -2161,13 +2332,22 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         if (!history && !list) return
         pushHistoryRefresh = pushHistoryRefresh || history
         pushListRefresh = pushListRefresh || list
-        if (terminal) pendingRefresh?.cancel()
-        if (pendingRefresh?.isActive == true) return
-        val wait = if (terminal) 300L else 1_500L
+        val now = android.os.SystemClock.elapsedRealtime()
+        val decision = decidePushRefresh(
+            active = pendingRefresh?.isActive == true,
+            urgent = terminal,
+            currentUrgent = pendingRefreshUrgent,
+            currentDeadlineMs = pendingRefreshDeadline,
+            nowMs = now
+        )
+        if (!decision.reschedule) return
+        pendingRefresh?.cancel()
+        pendingRefreshDeadline = decision.deadlineMs
+        pendingRefreshUrgent = terminal
         pendingRefresh = viewModelScope.launch {
             val self = currentCoroutineContext()[Job]
             try {
-                delay(wait)
+                delay(decision.delayMs)
                 val doHistory = pushHistoryRefresh
                 val doList = pushListRefresh
                 pushHistoryRefresh = false
@@ -2177,7 +2357,11 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     refreshList(quiet = true)
                 }
             } finally {
-                if (pendingRefresh === self) pendingRefresh = null
+                if (pendingRefresh === self) {
+                    pendingRefresh = null
+                    pendingRefreshDeadline = 0L
+                    pendingRefreshUrgent = false
+                }
                 if (currentCoroutineContext().isActive && (pushHistoryRefresh || pushListRefresh)) {
                     val h = pushHistoryRefresh
                     val l = pushListRefresh
@@ -2244,6 +2428,35 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun applyBoardAttentionPush(
+        sourceDeviceId: String,
+        channel: String,
+        data: org.json.JSONObject,
+        interruptSync: Boolean = true
+    ): Boolean {
+        if (channel == "local-db:sessions:activity") {
+            val activityId = data.string("sessionId") ?: return false
+            if (isPrivateRoom(sourceDeviceId, activityId)) return false
+            val op = data.liveAttentionOp() ?: return false
+            recordAndApplyAttention(sourceDeviceId, op, interruptSync = interruptSync)
+            return op.phase == "needs-interaction" || op.phase == "completed" || op.phase == "error"
+        }
+        if (channel == "maker:interaction-request" || channel == "maker:interaction-dismissed") {
+            val interactionId = data.string("sessionId") ?: return false
+            if (isPrivateRoom(sourceDeviceId, interactionId) ||
+                !data.interactionScopeValid(interactionId, sourceDeviceId)) return false
+            if (channel == "maker:interaction-request") {
+                recordAndApplyAttention(
+                    sourceDeviceId,
+                    BoardAttentionOp.LivePhase(interactionId, "needs-interaction", null, null),
+                    interruptSync = interruptSync
+                )
+            }
+            return true
+        }
+        return false
+    }
+
     private fun pushChanges(push: Push, sourceDeviceId: String, link: TaskRpc): List<TaskChange> {
         if (sessionRpc !== link || computer?.id != sourceDeviceId) return emptyList()
         val data = push.data as? org.json.JSONObject
@@ -2257,8 +2470,11 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             if (worker != null) workerInput.pushed(worker, data)
         }
         if (data != null && push.channel == "local-db:sessions:activity") {
-            if (page == Page.CHAT && selected?.id == data.string("sessionId")) syncedTail = null
-            updateAttention { it.withLiveAttention(data) }
+            val activityId = data.string("sessionId")
+            if (page == Page.CHAT && selected?.id == activityId) syncedTail = null
+            if (applyBoardAttentionPush(sourceDeviceId, push.channel, data)) {
+                urgentListQueued = true
+            }
             parseOrcaWorkerActivity(data)?.let { activity ->
                 when (workerActivity.applyActivityResult(
                     sourceDeviceId, activity, android.os.SystemClock.elapsedRealtime()
@@ -2267,6 +2483,11 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     OrcaWorkerActivityResult.NEEDS_SNAPSHOT -> workerActivitySyncRequested = true
                     OrcaWorkerActivityResult.UNCHANGED -> Unit
                 }
+            }
+        }
+        if (data != null && (push.channel == "maker:interaction-request" || push.channel == "maker:interaction-dismissed")) {
+            if (applyBoardAttentionPush(sourceDeviceId, push.channel, data)) {
+                urgentListQueued = true
             }
         }
         if (data != null && selected?.id == data.optString("sessionId")) {
@@ -2313,6 +2534,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         listJob = viewModelScope.launch {
             try {
                 val readRevision = taskRunningOverlay.revision(source)
+                val readAttentionRev = boardAttentionOverlay.revision(source)
                 val snapshotAt = android.os.SystemClock.elapsedRealtime()
                 val boardRead = beginBoardRead(source)
                 val previewEpoch = previews.epoch
@@ -2330,10 +2552,14 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 }
                 taskRunningOverlay.pruneThrough(source, readRevision)
                 if (all) {
-                    val current = computers.firstOrNull { it.id == source } ?: return@launch
-                    val merged = mergeLightBoardSnapshot(
-                        collected.firstOrNull { it.computer.id == source }, current, list
-                    ).withoutPrivateRooms(localRoster.entries.firstOrNull { it.key.id == source }?.value.orEmpty())
+                    val current = computers.firstOrNull { it.id == source && it.enabled && it.online } ?: return@launch
+                    val known = localRoster.entries.firstOrNull { it.key.id == source }?.value.orEmpty()
+                    val initialOld = collected.firstOrNull { it.computer.id == source }
+                    val merged = boardAttentionOverlay.overlay(
+                        source,
+                        mergeLightBoardSnapshot(initialOld, current, list).withoutPrivateRooms(known),
+                        readAttentionRev
+                    )
                     val next = mergeBoards(computers, collected, listOf(merged)).withWorkerActivity()
                     if (next != collected) {
                         collected = next
@@ -2341,6 +2567,51 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     }
                     allDevicesSyncPlanner.noteCollected(source, android.os.SystemClock.elapsedRealtime(), resetIdle = false)
                     refreshSelectedWorkerFlag(source)
+                    val space = workspace
+                    if (space != null) {
+                        val runRevAfterPage = taskRunningOverlay.revision(source)
+                        try {
+                            val alerts = space.boardAlerts(merged.tasks, known, merged)
+                            ensureActive()
+                            if (api !== remote || workspace !== space || computer?.id != source || !allDevices ||
+                                auth.accountId != owner || encrypted != protocol || !foreground ||
+                                page != Page.CHAT || readingBuddy || !isLatestBoardRead(source, boardRead)) return@launch
+                            val latestPc = computers.firstOrNull { it.id == source && it.enabled && it.online } ?: return@launch
+                            val latestOld = collected.firstOrNull { it.computer.id == source }
+                            val latestKnown = localRoster.entries.firstOrNull { it.key.id == source }?.value ?: known
+                            val latestTasks = taskRunningOverlay.overlay(source, list, runRevAfterPage)
+                            val updatedBoard = boardAttentionOverlay.overlay(
+                                source,
+                                mergeLightBoardSnapshot(latestOld, latestPc, latestTasks, alerts).withoutPrivateRooms(latestKnown),
+                                readAttentionRev
+                            )
+                            boardAttentionOverlay.pruneThrough(
+                                source, readAttentionRev,
+                                pruneAlerts = !alerts.incomplete,
+                                pruneRuns = alerts.runsAuthoritative
+                            )
+                            val refreshed = mergeBoards(computers, collected, listOf(updatedBoard)).withWorkerActivity()
+                            if (refreshed != collected) {
+                                collected = refreshed
+                                saveBoards()
+                            }
+                            refreshSelectedWorkerFlag(source)
+                        } catch (e: Exception) {
+                            ensureActive()
+                            if (e is LoginRequired || e is LinkError && e.code in revokedCodes) throw e
+                            if (api !== remote || workspace !== space || computer?.id != source || !allDevices ||
+                                auth.accountId != owner || encrypted != protocol || !foreground ||
+                                page != Page.CHAT || readingBuddy || !isLatestBoardRead(source, boardRead) ||
+                                computers.none { it.id == source && it.enabled && it.online }) return@launch
+                            val latestOld = collected.firstOrNull { it.computer.id == source }
+                            if (latestOld != null && !latestOld.inboxUnavailable) {
+                                collected = collected.map {
+                                    if (it.computer.id == source) it.copy(inboxUnavailable = true) else it
+                                }
+                                saveBoards()
+                            }
+                        }
+                    }
                     return@launch
                 }
                 val previous = tasks.associateBy { it.id }
@@ -2357,12 +2628,16 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         optional {
                             val peers = space.buddies()
                             ensureActive()
-                            if (workspace !== space) return@optional
+                            if (workspace !== space || api !== remote || computer?.id != source || allDevices ||
+                                auth.accountId != owner || encrypted != protocol || !isLatestBoardRead(source, boardRead) ||
+                                computers.none { it.id == source && it.enabled && it.online }) return@optional
                             buddies = buddyPositions.local(auth.accountId, computer?.id, peers.withReadPositions(buddies))
                             preloadBuddyAvatars(getApplication(), peers.map { it.avatar })
                             val updated = space.attribute(list, peers)
                             ensureActive()
-                            if (workspace === space) {
+                            if (workspace === space && api === remote && computer?.id == source && !allDevices &&
+                                auth.accountId == owner && encrypted == protocol && isLatestBoardRead(source, boardRead) &&
+                                computers.any { it.id == source && it.enabled && it.online }) {
                                 val names = updated.associateBy { it.id }
                                 tasks = tasks.map { task ->
                                     val ref = names[task.id]
@@ -2374,18 +2649,30 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                     try {
-                        val before = attentionRevision
                         val alerts = space.boardAlerts(list, buddies, boards.firstOrNull())
                         ensureActive()
-                        if (workspace !== space || before != attentionRevision) return@launch
-                        attention = alerts.items
-                        unreadRuns = alerts.unreadRuns
+                        if (workspace !== space || api !== remote || computer?.id != source || allDevices ||
+                            auth.accountId != owner || encrypted != protocol || !isLatestBoardRead(source, boardRead)) return@launch
+                        val currentPc = computers.firstOrNull { it.id == source && it.enabled && it.online } ?: return@launch
+                        val mergedTasks = workerActivity.applyTasks(source, (tasks + alerts.extraTasks).distinctBy { it.id })
+                        val freshBoard = BoardSnapshot(
+                            currentPc, mergedTasks, alerts.items, alerts.incomplete, alerts.unreadRuns
+                        ).withoutPrivateRooms(buddies)
+                        val overlaid = boardAttentionOverlay.overlay(source, freshBoard, readAttentionRev)
+                        attention = overlaid.attention
+                        unreadRuns = overlaid.unreadRuns
                         inboxError = if (alerts.incomplete) tr(R.string.lite_task_attention_partial) else null
-                        tasks = (tasks + alerts.extraTasks).distinctBy { it.id }
+                        tasks = overlaid.tasks
+                        boardAttentionOverlay.pruneThrough(
+                            source, readAttentionRev,
+                            pruneAlerts = !alerts.incomplete,
+                            pruneRuns = alerts.runsAuthoritative
+                        )
                     } catch (e: Exception) {
                         ensureActive()
                         if (e is LoginRequired || e is LinkError && e.code in revokedCodes) throw e
-                        attention = emptyList()
+                        if (workspace !== space || api !== remote || computer?.id != source || allDevices ||
+                            auth.accountId != owner || encrypted != protocol || !isLatestBoardRead(source, boardRead)) return@launch
                         inboxError = explain(e)
                     }
                 }
@@ -2423,22 +2710,30 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     private fun stopAllDevicesSync() {
         allDevicesSyncJob?.cancel()
         allDevicesSyncJob = null
+        allDevicesSyncScope = null
+        while (allDevicesSyncWake.tryReceive().isSuccess) { }
     }
 
     /** Foreground-only, adaptive lightweight validation. One reused-peer read at a time,
-     * woken by resume/activity/visibility changes, with geometric idle backoff. */
+     * woken by resume/activity/visibility changes without interrupting an in-flight RPC. */
     private fun ensureAllDevicesSync(immediate: Boolean = false) {
         if (immediate) allDevicesSyncPlanner.requestImmediate()
         val owner = auth.accountId
-        val active = liveBoardInForeground() && !signingOut && owner != null &&
+        val protocol = encrypted
+        val active = liveBoardInForeground() && !signingOut &&
             computers.availableDesktops().isNotEmpty() &&
             collectionJob?.isActive != true && !sending
-        if (!active) {
+        if (!active || owner == null) {
             stopAllDevicesSync()
             return
         }
+        val scope = owner to protocol
+        if (allDevicesSyncJob?.isActive == true && allDevicesSyncScope == scope) {
+            allDevicesSyncWake.trySend(Unit)
+            return
+        }
         stopAllDevicesSync()
-        val protocol = encrypted
+        allDevicesSyncScope = scope
         allDevicesSyncJob = viewModelScope.launch {
             runAllDevicesSync(owner, protocol)
         }
@@ -2449,6 +2744,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         val self = context[Job]
         try {
             while (context.isActive) {
+                while (allDevicesSyncWake.tryReceive().isSuccess) { }
                 if (!liveBoardInForeground() || signingOut || auth.accountId != owner ||
                     encrypted != protocol || collectionJob?.isActive == true || sending) break
                 val peers = computers.availableDesktops()
@@ -2458,7 +2754,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     val board = collected.firstOrNull { it.computer.id == pc.id }
                     OrcaBoardSyncPeer(
                         deviceId = pc.id,
-                        hasSnapshot = board != null && workerActivity.hasSnapshot(pc.id),
+                        hasSnapshot = board != null && workerActivity.hasSnapshot(pc.id) && !board.inboxUnavailable,
                         active = board?.tasks?.any { task ->
                             !task.archived && (task.running ||
                                 task.orcaRole == "lead" && task.workerRunning)
@@ -2473,20 +2769,18 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                     peers = peerStates, now = now
                 )
                 if (plan.mode == OrcaBoardSyncMode.STOPPED || plan.deviceId == null || plan.delayMs == null) break
-                val delayMs = plan.delayMs
-                if (delayMs > 0) delay(delayMs)
+                if (awaitBoardSyncDelay(plan.delayMs, allDevicesSyncWake)) continue
                 if (!liveBoardInForeground() || signingOut || auth.accountId != owner ||
                     encrypted != protocol || collectionJob?.isActive == true || sending) break
                 val pc = computers.availableDesktops().firstOrNull { it.id == plan.deviceId } ?: break
                 if ((computer?.id == pc.id && page == Page.CHAT) ||
                     (computer?.id == pc.id && connected && api != null)) continue
                 allDevicesSyncPlanner.markStarted(plan, android.os.SystemClock.elapsedRealtime())
-                var success = false
+                var outcome = BoardLightSyncOutcome.FAILED
                 try {
-                    success = withTimeoutOrNull(12_000L) {
+                    outcome = withTimeoutOrNull(12_000L) {
                         validateBoardLight(pc, owner, protocol)
-                        true
-                    } == true
+                    } ?: BoardLightSyncOutcome.FAILED
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: LoginRequired) {
@@ -2501,30 +2795,50 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
                 } finally {
                     if (context.isActive && auth.accountId == owner && protocol == encrypted &&
                         computers.any { it.id == pc.id && it.online && it.enabled }) {
-                        allDevicesSyncPlanner.markFinished(plan, android.os.SystemClock.elapsedRealtime(), success)
+                        allDevicesSyncPlanner.applyOutcome(plan, android.os.SystemClock.elapsedRealtime(), outcome)
                     }
                 }
             }
         } finally {
-            if (allDevicesSyncJob === self) allDevicesSyncJob = null
+            if (allDevicesSyncJob === self) {
+                allDevicesSyncJob = null
+                allDevicesSyncScope = null
+            }
         }
     }
 
-    private suspend fun validateBoardLight(pc: Computer, owner: String?, protocol: Boolean) {
+    private suspend fun validateBoardLight(pc: Computer, owner: String?, protocol: Boolean): BoardLightSyncOutcome {
         val snapshotAt = android.os.SystemClock.elapsedRealtime()
         val readRevision = taskRunningOverlay.revision(pc.id)
+        val readAttentionRev = boardAttentionOverlay.revision(pc.id)
         val boardRead = beginBoardRead(pc.id)
         val epoch = collectionEpoch
         val previewEpoch = previews.epoch
-        val pageResult = withBoardLink(pc) { rpc -> TaskApi(rpc, pc.id).page() }
+        val cachedOld = collected.firstOrNull { it.computer.id == pc.id }
+        val known = localRoster.entries.firstOrNull { it.key.id == pc.id }?.value.orEmpty()
+        val (pageResult, alerts) = withBoardLink(pc) { rpc ->
+            val taskPage = TaskApi(rpc, pc.id).page()
+            val taskIds = taskPage.tasks.mapTo(hashSetOf()) { it.id }
+            val candidates = taskPage.tasks + cachedOld?.tasks.orEmpty().filterNot { it.id in taskIds }
+            val boardAlerts = try {
+                WorkspaceApi(rpc).boardAlerts(candidates, known, cachedOld)
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (e is LoginRequired || e is CancellationException ||
+                    e is LinkError && e.code in revokedCodes) throw e
+                null
+            }
+            taskPage to boardAlerts
+        }
         currentCoroutineContext().ensureActive()
         if (!liveBoardInForeground() ||
             signingOut || auth.accountId != owner || encrypted != protocol ||
             collectionEpoch != epoch || collectionJob?.isActive == true || sending ||
-            !isLatestBoardRead(pc.id, boardRead)) return
+            !isLatestBoardRead(pc.id, boardRead)) return BoardLightSyncOutcome.SKIPPED
         if ((computer?.id == pc.id && page == Page.CHAT) ||
-            (computer?.id == pc.id && connected && api != null)) return
-        val currentPc = computers.firstOrNull { it.id == pc.id && it.enabled && it.online } ?: return
+            (computer?.id == pc.id && connected && api != null)) return BoardLightSyncOutcome.SKIPPED
+        val currentPc = computers.firstOrNull { it.id == pc.id && it.enabled && it.online }
+            ?: return BoardLightSyncOutcome.SKIPPED
         val now = android.os.SystemClock.elapsedRealtime()
         workerActivity.updateSnapshot(pc.id, pageResult.workers, snapshotAt, now)
         val tasks = workerActivity.applyTasks(pc.id,
@@ -2533,32 +2847,58 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         }
         taskRunningOverlay.pruneThrough(pc.id, readRevision)
         val old = collected.firstOrNull { it.computer.id == pc.id }
-        val merged = mergeLightBoardSnapshot(old, currentPc, tasks)
-            .withoutPrivateRooms(localRoster.entries.firstOrNull { it.key.id == pc.id }?.value.orEmpty())
+        val latestKnown = localRoster.entries.firstOrNull { it.key.id == pc.id }?.value ?: known
+        val mergedBase = mergeLightBoardSnapshot(old, currentPc, tasks, alerts).let {
+            if (alerts == null) it.copy(inboxUnavailable = true) else it
+        }.withoutPrivateRooms(latestKnown)
+        val merged = boardAttentionOverlay.overlay(pc.id, mergedBase, readAttentionRev)
+        boardAttentionOverlay.pruneThrough(
+            pc.id, readAttentionRev,
+            pruneAlerts = alerts != null && !alerts.incomplete,
+            pruneRuns = alerts?.runsAuthoritative == true
+        )
         val next = mergeBoards(computers, collected, listOf(merged)).withWorkerActivity()
         if (next != collected) {
             collected = next
             saveBoards()
         }
+        return if (alerts == null || alerts.incomplete) BoardLightSyncOutcome.FAILED
+            else BoardLightSyncOutcome.MERGED
     }
 
-    private fun noteDevicesBoardChanged(deviceId: String) {
-        if (!allDevices || page != Page.TASKS) return
+    private fun noteDevicesBoardChanged(deviceId: String, interruptActive: Boolean = true) {
+        if (!liveBoardInForeground()) return
         allDevicesSyncPlanner.noteChanged(deviceId, android.os.SystemClock.elapsedRealtime())
-        ensureAllDevicesSync()
+        if (interruptActive || allDevicesSyncJob?.isActive != true) ensureAllDevicesSync()
+        else allDevicesSyncWake.trySend(Unit)
     }
 
-    private fun updateAttention(transform: (BoardSnapshot) -> BoardSnapshot) {
-        val source = computer?.id ?: return
-        val before = boards.firstOrNull { it.computer.id == source } ?: return
-        val next = transform(before)
-        if (before == next) return
-        attentionRevision++
+    private fun isPrivateRoom(sourceDeviceId: String, sessionId: String): Boolean =
+        (computer?.id == sourceDeviceId && buddies.any { it.sessionId == sessionId }) ||
+            localRoster.entries.firstOrNull { it.key.id == sourceDeviceId }
+                ?.value?.any { it.sessionId == sessionId } == true
+
+    private fun recordAndApplyAttention(
+        sourceDeviceId: String,
+        op: BoardAttentionOp,
+        interruptSync: Boolean = true
+    ) {
+        if (signingOut || computers.none { it.id == sourceDeviceId && it.enabled && it.online }) return
+        if (isPrivateRoom(sourceDeviceId, op.taskId)) return
+        boardAttentionOverlay.record(sourceDeviceId, op)
         if (allDevices) {
-            collected = collected.map { if (it.computer.id == source) next else it }
-            saveBoards()
-            noteDevicesBoardChanged(source)
+            val before = collected.firstOrNull { it.computer.id == sourceDeviceId } ?: return
+            val next = before.applyAttentionOp(op)
+            if (before != next) {
+                collected = collected.map { if (it.computer.id == sourceDeviceId) next else it }
+                saveBoards()
+            }
+            noteDevicesBoardChanged(sourceDeviceId, interruptActive = interruptSync)
         } else {
+            if (computer?.id != sourceDeviceId) return
+            val before = boards.firstOrNull { it.computer.id == sourceDeviceId } ?: return
+            val next = before.applyAttentionOp(op)
+            if (before == next) return
             attention = next.attention
             unreadRuns = next.unreadRuns
             cacheCurrent()
@@ -2619,8 +2959,28 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             boards.firstOrNull { it.computer.id == tail.key.source }?.readTarget(task)
         }
         val original = target() ?: return
-        val result = original.send(rpc) { current() && target() == original }
-        if (current()) updateAttention(result::applyTo)
+        val key = tail.key
+        val pending = key to original
+        if (taskReads[pending]?.isActive == true) return
+        val protocol = encrypted
+        val epoch = boardIdentityEpoch
+        fun sameBoard() = !signingOut && auth.accountId == key.owner && encrypted == protocol &&
+            epoch == boardIdentityEpoch && (allDevices || computer?.id == key.source) &&
+            computers.any { it.id == key.source && it.enabled && it.online }
+        // Leaving this row cancels its visibility effect. Keep an already sent, versioned
+        // receipt alive, but re-check the actual visible target before every new write.
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val result = original.send(rpc, ::sameBoard) { sameBoard() && current() && target() == original }
+                if (sameBoard() && (result.alert != null || result.runs != null)) {
+                    recordAndApplyAttention(key.source, BoardAttentionOp.ReadReceipt(result))
+                }
+            } finally {
+                if (taskReads[pending] === currentCoroutineContext()[Job]) taskReads.remove(pending)
+            }
+        }
+        taskReads[pending] = job
+        job.start()
     }
 
     private fun applyBuddyHostRead(owner: String, source: String, bot: String, session: String, at: Long) {
@@ -4555,6 +4915,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         pushHistoryRefresh = false
         pushListRefresh = false
         listRefreshQueued = false
+        urgentListQueued = false
         workerActivitySyncRequested = false
     }
 
@@ -4567,10 +4928,13 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         pushHistoryRefresh = false
         pushListRefresh = false
         listRefreshQueued = false
+        urgentListQueued = false
         workerActivitySyncRequested = false
         if (resetScope) {
             workerActivity.clear()
             taskRunningOverlay.clear()
+            boardAttentionOverlay.clear()
+            boardIdentityEpoch++
             allDevicesSyncPlanner.reset(clearHistory = true)
             boardReadGeneration.clear()
             cancelArchives()
@@ -4594,6 +4958,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         sending = false
         selected = null
         modelApi = null
+        (sessionRpc as? DeviceLink)?.sessionConsumerActive = false
         sessionRpc = null
         attachments = emptyList()
         workspace = null

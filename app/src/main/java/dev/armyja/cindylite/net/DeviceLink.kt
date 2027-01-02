@@ -122,9 +122,40 @@ class DeviceLink(
     private val pending = ConcurrentHashMap<String, Pending>()
     private val hello = CompletableDeferred<Unit>()
     private val closed = AtomicBoolean()
+    @Volatile private var invalidated = false
+    @Volatile internal var sessionConsumerActive = false
+    /** Stays true across borrower release and local close(); flips false on any error or revocation. */
+    internal val pushValid: Boolean get() = !invalidated
     private val ended = CompletableDeferred<Throwable>()
     val events = Channel<Push>(256)
+    private class AttentionTap(val handle: (Push, () -> Boolean) -> Unit) {
+        var users = 0
+        @Volatile var active = true
+        val current = { active }
+    }
+    private var attentionTap: AttentionTap? = null
     internal val companionInbox = SessionInbox()
+
+    /** Overlapping board reads on this account/peer share one observer. A callback posted
+     * to Main can check its lease even if this link has since been borrowed again. */
+    internal fun addAttentionTap(handler: (Push, () -> Boolean) -> Unit): () -> Unit {
+        val tap = synchronized(events) {
+            if (closed.get()) return {}
+            val shared = attentionTap ?: AttentionTap(handler).also { attentionTap = it }
+            shared.users++
+            shared
+        }
+        var released = false
+        return {
+            synchronized(events) {
+                if (!released && attentionTap === tap && --tap.users == 0) {
+                    tap.active = false
+                    attentionTap = null
+                }
+                released = true
+            }
+        }
+    }
     @Volatile private var socket: WebSocket? = null
     @Volatile private var linked = false
     internal val isOpen get() = linked && !closed.get()
@@ -260,11 +291,16 @@ class DeviceLink(
                             "revoked" -> "ACCESS_REVOKED"
                             else -> "NOT_CONNECTED"
                         }))
-                        "push" -> synchronized(events) {
-                            if (linked && !parked) {
-                                val push = Push(body.optString("channel"), body.opt("payload"))
-                                if (!companionInbox.route(push)) events.trySend(push)
+                        "push" -> {
+                            val push = Push(body.optString("channel"), body.opt("payload"))
+                            val tap = synchronized(events) {
+                                if (!linked || parked) return@synchronized null
+                                val routed = companionInbox.route(push)
+                                if (!routed) events.trySend(push)
+                                if (routed || sessionConsumerActive) null
+                                else attentionTap?.takeIf { isAttentionPushChannel(push.channel) }
                             }
+                            if (tap != null && tap.active) tap.handle(push, tap.current)
                         }
                     }
                 }
@@ -371,14 +407,19 @@ class DeviceLink(
     fun close() {
         if (linked) socket?.send(frame("link-close").put("dst", peer)
             .put("payload", JSONObject().put("reason", "user")).toString())
-        finish(LinkError("NOT_CONNECTED"))
+        finish(LinkError("NOT_CONNECTED"), normal = true)
     }
 
-    private fun finish(e: Throwable) {
+    private fun finish(e: Throwable, normal: Boolean = false) {
         if (!closed.compareAndSet(false, true)) return
+        if (!normal) invalidated = true
         linked = false
         val interruptedHello = hello.completeExceptionally(e)
         pending.values.forEach { it.response.completeExceptionally(e) }
+        synchronized(events) {
+            attentionTap?.active = false
+            attentionTap = null
+        }
         companionInbox.close()
         events.close()
         ended.complete(e)
@@ -386,6 +427,11 @@ class DeviceLink(
         if (interruptedHello) socket?.cancel() else socket?.close(1000, null)
     }
 }
+
+internal fun isAttentionPushChannel(channel: String): Boolean =
+    channel == "local-db:sessions:activity" ||
+        channel == "maker:interaction-request" ||
+        channel == "maker:interaction-dismissed"
 
 internal fun decodeResult(encoded: String): Any? {
     val buffer = ByteArray(8192)

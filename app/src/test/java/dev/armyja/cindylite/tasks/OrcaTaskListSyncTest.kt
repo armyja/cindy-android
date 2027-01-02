@@ -2,9 +2,19 @@ package dev.armyja.cindylite.tasks
 
 import dev.armyja.cindylite.LocalizedTest
 import dev.armyja.cindylite.net.Computer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.IOException
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class OrcaTaskListSyncTest : LocalizedTest() {
     private fun task(id: String, running: Boolean = false, startedAt: Long? = null) = Task(
         id, "Task", null, "codex", "model", 1L, running, "",
@@ -107,6 +117,93 @@ class OrcaTaskListSyncTest : LocalizedTest() {
         // Worker state is applied independently later, never lost by the light merge.
         val withWorker = merged.copy(tasks = merged.tasks.map { if (it.id == "a") it.copy(workerRunning = true) else it })
         assertEquals(merged.attention, withWorker.attention)
+    }
+
+    @Test fun lightBoardMergeAppliesAuthoritativeAlertsClearsEmptyAndPreservesOnFailure() {
+        val mac = Computer("mac", "Studio", "darwin", true, true, false)
+        val old = BoardSnapshot(
+            mac, listOf(task("a")),
+            listOf(Attention("a", "old", "completed", "v1")),
+            inboxUnavailable = false,
+            unreadRuns = mapOf("a" to UnreadRuns(listOf("r1")))
+        )
+        // Fresh alerts with extra verified task replace attention and unreadRuns.
+        val freshAlerts = TaskAlerts(
+            items = listOf(Attention("a", "等待", "needs-interaction"), Attention("extra", "确认", "needs-interaction")),
+            extraTasks = listOf(task("extra"), task("a", running = true)),
+            incomplete = false,
+            unreadRuns = mapOf("a" to UnreadRuns(listOf("r2"))),
+            runsAuthoritative = true
+        )
+        val updated = mergeLightBoardSnapshot(old, mac, listOf(task("a", running = false)), freshAlerts)
+        assertEquals(listOf("a", "extra"), updated.tasks.map { it.id })
+        assertFalse(updated.tasks.first().running)
+        assertEquals(listOf("a", "extra"), updated.attention.map { it.taskId })
+        assertEquals(listOf("r2"), updated.unreadRuns.getValue("a").ids)
+        assertFalse(updated.inboxUnavailable)
+
+        // Authoritative empty clears both attention and unreadRuns.
+        val emptyAlerts = TaskAlerts(emptyList(), emptyList(), incomplete = false, unreadRuns = emptyMap(), runsAuthoritative = true)
+        val cleared = mergeLightBoardSnapshot(updated, mac, listOf(task("a")), emptyAlerts)
+        assertTrue(cleared.attention.isEmpty())
+        assertTrue(cleared.unreadRuns.isEmpty())
+        assertFalse(cleared.inboxUnavailable)
+
+        // Null alerts (transient failure) keeps valid cached alerts and unreadRuns.
+        val preserved = mergeLightBoardSnapshot(updated, mac, listOf(task("a")), alerts = null)
+        assertEquals(updated.attention, preserved.attention)
+        assertEquals(updated.unreadRuns, preserved.unreadRuns)
+    }
+
+    @Test fun boardAlertsTracksRunsAuthorityAndClearsEmptyWhilePreservingFailures() = runTest {
+        val mac = Computer("mac", "Studio", "darwin", true, true, false)
+        val previous = BoardSnapshot(
+            mac, listOf(task("a")),
+            listOf(Attention("a", "old", "completed", "v1")),
+            inboxUnavailable = false,
+            unreadRuns = mapOf("a" to UnreadRuns(listOf("r1")))
+        )
+        val calls = mutableListOf<String>()
+        val emptyOk = WorkspaceApi { channel, _ ->
+            calls.add(channel)
+            when (channel) {
+                "maker:list-active" -> JSONObject().put("format", "active-sessions-v2").put("sessions", JSONArray())
+                "maker:schedule:list-sidebar-index-runs" -> JSONObject().put("runs", JSONArray())
+                else -> fail("unexpected RPC $channel")
+            }
+        }
+        val cleared = emptyOk.boardAlerts(previous.tasks, emptyList(), previous)
+        assertEquals(listOf("maker:list-active", "maker:schedule:list-sidebar-index-runs"), calls.sorted())
+        assertFalse(cleared.incomplete)
+        assertTrue(cleared.runsAuthoritative)
+        assertTrue(cleared.items.isEmpty())
+        assertTrue(cleared.unreadRuns.isEmpty())
+
+        val runsFail = WorkspaceApi { channel, _ ->
+            when (channel) {
+                "maker:list-active" -> JSONObject().put("format", "active-sessions-v2").put("sessions", JSONArray())
+                "maker:schedule:list-sidebar-index-runs" -> throw IOException("down")
+                else -> fail("unexpected RPC $channel")
+            }
+        }
+        val partialRuns = runsFail.boardAlerts(previous.tasks, emptyList(), previous)
+        assertFalse(partialRuns.incomplete)
+        assertFalse(partialRuns.runsAuthoritative)
+        assertTrue(partialRuns.items.isEmpty())
+        assertEquals(previous.unreadRuns, partialRuns.unreadRuns)
+
+        val activeFail = WorkspaceApi { channel, _ ->
+            when (channel) {
+                "maker:list-active" -> throw IOException("down")
+                "maker:schedule:list-sidebar-index-runs" -> JSONObject().put("runs", JSONArray())
+                else -> fail("unexpected RPC $channel")
+            }
+        }
+        val partialActive = activeFail.boardAlerts(previous.tasks, emptyList(), previous)
+        assertTrue(partialActive.incomplete)
+        assertTrue(partialActive.runsAuthoritative)
+        assertEquals(previous.attention, partialActive.items)
+        assertTrue(partialActive.unreadRuns.isEmpty())
     }
 
     private val macPeer = OrcaBoardSyncPeer("mac", hasSnapshot = true, active = false)
@@ -244,5 +341,201 @@ class OrcaTaskListSyncTest : LocalizedTest() {
         val normal = plannerDecision(planner, listOf(present), 1_100L)
         assertEquals(OrcaBoardSyncMode.IDLE, normal.mode)
         assertEquals(30_000L, normal.delayMs)
+    }
+
+    @Test fun pushRefreshPullsNormalDeadlineEarlierAndNeverStarvesUrgentBursts() {
+        val idleNormal = decidePushRefresh(active = false, urgent = false, currentUrgent = false, currentDeadlineMs = 0L, nowMs = 1_000L)
+        assertEquals(PushRefreshDecision(reschedule = true, delayMs = 1_500L, deadlineMs = 2_500L), idleNormal)
+
+        // Repeated normal pushes never push the deadline further out.
+        val repeatNormal = decidePushRefresh(active = true, urgent = false, currentUrgent = false, currentDeadlineMs = 2_500L, nowMs = 1_600L)
+        assertFalse(repeatNormal.reschedule)
+
+        // Urgent push pulls a distant normal deadline earlier to 300 ms.
+        val pulled = decidePushRefresh(active = true, urgent = true, currentUrgent = false, currentDeadlineMs = 2_500L, nowMs = 1_200L)
+        assertEquals(PushRefreshDecision(reschedule = true, delayMs = 300L, deadlineMs = 1_500L), pulled)
+
+        // Urgent push arriving when normal refresh is already due within 300 ms does not extend it.
+        val imminent = decidePushRefresh(active = true, urgent = true, currentUrgent = false, currentDeadlineMs = 2_500L, nowMs = 2_350L)
+        assertFalse(imminent.reschedule)
+
+        // Repeated urgent/interaction pushes never cancel and reset an active urgent deadline.
+        val repeatUrgent = decidePushRefresh(active = true, urgent = true, currentUrgent = true, currentDeadlineMs = 1_500L, nowMs = 1_450L)
+        assertFalse(repeatUrgent.reschedule)
+
+        val idleUrgent = decidePushRefresh(active = false, urgent = true, currentUrgent = false, currentDeadlineMs = 0L, nowMs = 5_000L)
+        assertEquals(PushRefreshDecision(reschedule = true, delayMs = 300L, deadlineMs = 5_300L), idleUrgent)
+    }
+
+    @Test fun boardAlertsExcludesPrivateRoomsAndNeverFansOutForCompletedRuns() = runTest {
+        val mac = Computer("mac", "Studio", "darwin", true, true, false)
+        val buddy = Buddy("b1", "Buddy", "detail", sessionId = "dm-room")
+        val calls = mutableListOf<String>()
+        val api = WorkspaceApi { channel, _ ->
+            calls.add(channel)
+            when (channel) {
+                "maker:list-active" -> JSONObject().put("format", "active-sessions-v2").put("sessions", JSONArray()
+                    .put(JSONObject().put("sessionId", "a").put("activityPhase", "completed").put("activityAttention", true))
+                    .put(JSONObject().put("sessionId", "dm-room").put("activityPhase", "needs-interaction"))
+                    .put(JSONObject().put("sessionId", "other-done").put("activityPhase", "completed").put("activityAttention", true)))
+                "maker:schedule:list-sidebar-index-runs" -> JSONObject().put("runs", JSONArray()
+                    .put(JSONObject().put("runId", "r-task").put("scheduleId", "s1").put("sessionId", "a").put("status", "success"))
+                    .put(JSONObject().put("runId", "r-dm").put("scheduleId", "s2").put("sessionId", "dm-room").put("status", "success"))
+                    .put(JSONObject().put("runId", "r-offpage").put("scheduleId", "s3").put("sessionId", "other-done").put("status", "success")))
+                else -> fail("unexpected fan-out RPC $channel")
+            }
+        }
+        val alerts = api.boardAlerts(listOf(task("a")), listOf(buddy), BoardSnapshot(mac, listOf(task("a")), emptyList()))
+        assertEquals(listOf("maker:list-active", "maker:schedule:list-sidebar-index-runs"), calls.sorted())
+        assertTrue(alerts.runsAuthoritative)
+        assertFalse(alerts.incomplete)
+        assertEquals(listOf("a"), alerts.items.map { it.taskId })
+        assertEquals(setOf("a"), alerts.unreadRuns.keys)
+    }
+
+    @Test fun bufferedAttentionGuardRejectsRevokedSessionMismatchOrBackgroundFrames() {
+        assertTrue(
+            shouldAcceptBufferedAttentionPush(
+                pushValid = true, sameSession = false, sameAccountAndProtocol = true,
+                sameGeneration = true, deviceAvailable = true, foreground = true,
+                allDevices = true, signingOut = false
+            )
+        )
+        assertFalse(
+            shouldAcceptBufferedAttentionPush(
+                pushValid = false, sameSession = false, sameAccountAndProtocol = true,
+                sameGeneration = true, deviceAvailable = true, foreground = true,
+                allDevices = true, signingOut = false
+            )
+        )
+        assertFalse(
+            shouldAcceptBufferedAttentionPush(
+                pushValid = true, sameSession = true, sameAccountAndProtocol = true,
+                sameGeneration = true, deviceAvailable = true, foreground = true,
+                allDevices = true, signingOut = false
+            )
+        )
+        assertFalse(
+            shouldAcceptBufferedAttentionPush(
+                pushValid = true, sameSession = false, sameAccountAndProtocol = false,
+                sameGeneration = true, deviceAvailable = true, foreground = true,
+                allDevices = true, signingOut = false
+            )
+        )
+        assertFalse(
+            shouldAcceptBufferedAttentionPush(
+                pushValid = true, sameSession = false, sameAccountAndProtocol = true,
+                sameGeneration = false, deviceAvailable = true, foreground = true,
+                allDevices = true, signingOut = false
+            )
+        )
+        assertFalse(
+            shouldAcceptBufferedAttentionPush(
+                pushValid = true, sameSession = false, sameAccountAndProtocol = true,
+                sameGeneration = true, deviceAvailable = false, foreground = true,
+                allDevices = true, signingOut = false
+            )
+        )
+        assertFalse(
+            shouldAcceptBufferedAttentionPush(
+                pushValid = true, sameSession = false, sameAccountAndProtocol = true,
+                sameGeneration = true, deviceAvailable = true, foreground = false,
+                allDevices = true, signingOut = false
+            )
+        )
+    }
+
+    @Test fun skippedLightSyncAppliesBoundedCooldownWithoutClearingFailuresOrUpdatingLastChecked() {
+        val planner = OrcaBoardSyncPlanner()
+        val peer = OrcaBoardSyncPeer("mac", hasSnapshot = true, active = false)
+        planner.noteCollected("mac", 1_000L)
+        planner.noteChanged("mac", 2_000L)
+
+        // First skip backs off 5s, keeps RECENT mode (changedAt preserved), never hot-loops.
+        val first = plannerDecision(planner, listOf(peer), 2_000L)
+        assertEquals(OrcaBoardSyncMode.RECENT, first.mode)
+        assertEquals(0L, first.delayMs)
+        planner.markStarted(first, 2_000L)
+        planner.applyOutcome(first, 2_000L, BoardLightSyncOutcome.SKIPPED)
+        val afterSkip1 = plannerDecision(planner, listOf(peer), 2_000L)
+        assertEquals(OrcaBoardSyncMode.RECENT, afterSkip1.mode)
+        assertEquals(5_000L, afterSkip1.delayMs)
+
+        // Repeated skips grow boundedly (5s -> 10s -> 20s -> 40s cap).
+        planner.applyOutcome(afterSkip1, 7_000L, BoardLightSyncOutcome.SKIPPED)
+        assertEquals(10_000L, plannerDecision(planner, listOf(peer), 7_000L).delayMs)
+        planner.applyOutcome(afterSkip1, 17_000L, BoardLightSyncOutcome.SKIPPED)
+        assertEquals(20_000L, plannerDecision(planner, listOf(peer), 17_000L).delayMs)
+        planner.applyOutcome(afterSkip1, 37_000L, BoardLightSyncOutcome.SKIPPED)
+        assertEquals(40_000L, plannerDecision(planner, listOf(peer), 37_000L).delayMs)
+        planner.applyOutcome(afterSkip1, 77_000L, BoardLightSyncOutcome.SKIPPED)
+        assertEquals(40_000L, plannerDecision(planner, listOf(peer), 77_000L).delayMs)
+
+        // A real change wakes it immediately and resets skip cooldown.
+        planner.noteChanged("mac", 80_000L)
+        val woken = plannerDecision(planner, listOf(peer), 80_000L)
+        assertEquals(0L, woken.delayMs)
+        planner.applyOutcome(woken, 80_000L, BoardLightSyncOutcome.MERGED)
+        assertEquals(15_000L, plannerDecision(planner, listOf(peer), 80_000L).delayMs)
+
+        // Failed outcome still backs off geometrically instead of hot-looping.
+        val missing = OrcaBoardSyncPeer("win", hasSnapshot = false, active = false)
+        val snap = plannerDecision(planner, listOf(missing), 1_000L)
+        planner.markStarted(snap, 1_000L)
+        planner.applyOutcome(snap, 1_000L, BoardLightSyncOutcome.FAILED)
+        val afterFail = plannerDecision(planner, listOf(missing), 1_000L)
+        assertEquals(OrcaBoardSyncMode.IDLE, afterFail.mode)
+        assertEquals(30_000L, afterFail.delayMs)
+    }
+
+    @Test fun wakeSignalInterruptsIdleSleepWithoutCancellingInFlightRpc() = runTest {
+        val planner = OrcaBoardSyncPlanner()
+        val mac = OrcaBoardSyncPeer("mac", hasSnapshot = true, active = false)
+        val win = OrcaBoardSyncPeer("win", hasSnapshot = true, active = false)
+        planner.noteCollected("mac", 0L)
+        planner.noteCollected("win", 0L)
+
+        // Sleeping 30s on awaitBoardSyncDelay wakes immediately on wake.trySend(Unit).
+        val wake = Channel<Unit>(Channel.CONFLATED)
+        val idlePlan = plannerDecision(planner, listOf(mac, win), 0L)
+        assertEquals(OrcaBoardSyncMode.IDLE, idlePlan.mode)
+        assertEquals(30_000L, idlePlan.delayMs)
+        var wokeEarly: Boolean? = null
+        val sleeper = launch { wokeEarly = awaitBoardSyncDelay(idlePlan.delayMs!!, wake) }
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertNull(wokeEarly)
+        planner.noteChanged("win", 1_000L)
+        wake.trySend(Unit)
+        runCurrent()
+        assertEquals(true, wokeEarly)
+        assertTrue(sleeper.isCompleted)
+
+        val woken = plannerDecision(planner, listOf(mac, win), 1_000L)
+        assertEquals("win", woken.deviceId)
+        assertEquals(OrcaBoardSyncMode.RECENT, woken.mode)
+        assertEquals(0L, woken.delayMs)
+
+        // A change arriving while mac's RPC is in flight leaves mac uncancelled and queues win next.
+        val macGate = CompletableDeferred<Unit>()
+        var macCancelled = false
+        val inFlight = launch {
+            try {
+                macGate.await()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                macCancelled = true
+                throw e
+            }
+        }
+        runCurrent()
+        planner.noteChanged("win", 2_000L)
+        wake.trySend(Unit)
+        runCurrent()
+        assertFalse(macCancelled)
+        assertTrue(inFlight.isActive)
+        macGate.complete(Unit)
+        runCurrent()
+        assertTrue(inFlight.isCompleted)
+        assertEquals("win", plannerDecision(planner, listOf(mac, win), 2_000L).deviceId)
     }
 }

@@ -26,9 +26,13 @@ internal fun Task.hasUnreadResult(alert: Attention?, runs: UnreadRuns? = null): 
 }
 
 /** Read one compact snapshot per computer. A failed read must not look like an empty inbox. */
-internal suspend fun TaskRpc.unreadRunsBySession(): Map<String, UnreadRuns> {
+internal suspend fun TaskRpc.readUnreadRunsJson(): JSONArray {
     val reply = invoke("maker:schedule:list-sidebar-index-runs", JSONArray().put(JSONObject().put("compact", true)))
-    val rows = (reply as? JSONObject)?.optJSONArray("runs") ?: throw IOException(tr(R.string.task_status_unavailable))
+    return (reply as? JSONObject)?.optJSONArray("runs") ?: throw IOException(tr(R.string.task_status_unavailable))
+}
+
+internal suspend fun TaskRpc.unreadRunsBySession(): Map<String, UnreadRuns> {
+    val rows = readUnreadRunsJson()
     return withContext(Dispatchers.Default) { unreadScheduleRuns(rows) }
 }
 

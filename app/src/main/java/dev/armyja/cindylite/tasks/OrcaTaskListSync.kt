@@ -1,5 +1,8 @@
 package dev.armyja.cindylite.tasks
 
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
+
 /** A running-state update observed from a live push. Revision is per source device. */
 internal data class OrcaTaskRunningPatch(
     val deviceId: String,
@@ -81,28 +84,67 @@ internal class OrcaTaskRunningOverlay(private val limit: Int = 256) {
 /**
  * Merge a lightweight task-page read without dropping cached rows that are outside that
  * page (alerts can include verified tasks beyond the page) or dropping their alerts.
+ * When [alerts] is provided, its authoritative attention/unreadRuns replace cached ones
+ * (while failed sub-reads already fall back inside [WorkspaceApi.boardAlerts]).
  * Full collection remains responsible for authoritative removal/archiving.
  */
 internal fun mergeLightBoardSnapshot(
     old: BoardSnapshot?, computer: dev.armyja.cindylite.net.Computer,
-    freshTasks: List<Task>
+    freshTasks: List<Task>,
+    alerts: TaskAlerts? = null
 ): BoardSnapshot {
     val fresh = freshTasks.distinctBy { it.id }
     val freshIds = fresh.mapTo(hashSetOf()) { it.id }
     val previous = old?.tasks.orEmpty().associateBy { it.id }
     val kept = old?.tasks.orEmpty().filterNot { it.id in freshIds }
-    val tasks = fresh.map { it.withCachedBuddy(previous[it.id]) } + kept
+    val extra = alerts?.extraTasks.orEmpty().filterNot { task ->
+        task.id in freshIds || previous.containsKey(task.id)
+    }.distinctBy { it.id }
+    val tasks = fresh.map { it.withCachedBuddy(previous[it.id]) } + kept + extra
     val visibleIds = tasks.mapTo(hashSetOf()) { it.id }
-    return BoardSnapshot(
-        computer = computer,
-        tasks = tasks,
-        attention = old?.attention.orEmpty().filter { it.taskId in visibleIds },
-        inboxUnavailable = old?.inboxUnavailable ?: true,
-        unreadRuns = old?.unreadRuns.orEmpty().filterKeys { it in visibleIds }
-    )
+    return if (alerts == null) {
+        BoardSnapshot(
+            computer = computer,
+            tasks = tasks,
+            attention = old?.attention.orEmpty().filter { it.taskId in visibleIds },
+            inboxUnavailable = old?.inboxUnavailable ?: true,
+            unreadRuns = old?.unreadRuns.orEmpty().filterKeys { it in visibleIds }
+        )
+    } else {
+        BoardSnapshot(
+            computer = computer,
+            tasks = tasks,
+            attention = alerts.items.filter { it.taskId in visibleIds },
+            inboxUnavailable = alerts.incomplete,
+            unreadRuns = alerts.unreadRuns.filterKeys { it in visibleIds }
+        )
+    }
 }
 
 internal enum class OrcaBoardSyncMode { ACTIVE, RECENT, SNAPSHOT, IDLE, STOPPED }
+
+internal enum class BoardLightSyncOutcome { MERGED, SKIPPED, FAILED }
+
+internal fun shouldAcceptBufferedAttentionPush(
+    pushValid: Boolean,
+    sameSession: Boolean,
+    sameAccountAndProtocol: Boolean,
+    sameGeneration: Boolean,
+    deviceAvailable: Boolean,
+    foreground: Boolean,
+    allDevices: Boolean,
+    signingOut: Boolean
+): Boolean = pushValid && !sameSession && sameAccountAndProtocol &&
+    sameGeneration && deviceAvailable && foreground && allDevices && !signingOut
+
+/** Returns true when woken early by [wake] before [delayMs] elapsed. */
+internal suspend fun awaitBoardSyncDelay(delayMs: Long, wake: Channel<Unit>): Boolean {
+    if (delayMs <= 0L) return false
+    return withTimeoutOrNull(delayMs) {
+        wake.receive()
+        true
+    } == true
+}
 
 internal data class OrcaBoardSyncPeer(
     val deviceId: String,
@@ -141,6 +183,8 @@ internal class OrcaBoardSyncPlanner(
     private val snapshotTried = mutableSetOf<String>()
     private val changedAt = mutableMapOf<String, Long>()
     private val failures = mutableMapOf<String, Int>()
+    private val retryAfter = mutableMapOf<String, Long>()
+    private val skipCounts = mutableMapOf<String, Int>()
     private var forceNext = false
 
     fun reset(clearHistory: Boolean = false) {
@@ -153,6 +197,8 @@ internal class OrcaBoardSyncPlanner(
             snapshotTried.clear()
             changedAt.clear()
             failures.clear()
+            retryAfter.clear()
+            skipCounts.clear()
         }
     }
 
@@ -162,6 +208,8 @@ internal class OrcaBoardSyncPlanner(
         snapshotTried.retainAll(deviceIds)
         changedAt.keys.retainAll(deviceIds)
         failures.keys.retainAll(deviceIds)
+        retryAfter.keys.retainAll(deviceIds)
+        skipCounts.keys.retainAll(deviceIds)
     }
 
     fun clearDevice(deviceId: String) {
@@ -170,17 +218,23 @@ internal class OrcaBoardSyncPlanner(
         snapshotTried.remove(deviceId)
         changedAt.remove(deviceId)
         failures.remove(deviceId)
+        retryAfter.remove(deviceId)
+        skipCounts.remove(deviceId)
     }
 
     fun noteChanged(deviceId: String, now: Long) {
         changedAt[deviceId] = now
         failures.remove(deviceId)
+        retryAfter.remove(deviceId)
+        skipCounts.remove(deviceId)
         idleStep = 0
     }
 
     fun noteCollected(deviceId: String, now: Long, resetIdle: Boolean = true) {
         lastChecked[deviceId] = now
         failures.remove(deviceId)
+        retryAfter.remove(deviceId)
+        skipCounts.remove(deviceId)
         snapshotTried.remove(deviceId)
         changedAt.remove(deviceId)
         if (resetIdle) idleStep = 0
@@ -188,6 +242,8 @@ internal class OrcaBoardSyncPlanner(
 
     fun noteFailed(deviceId: String, now: Long) {
         lastChecked[deviceId] = now
+        retryAfter.remove(deviceId)
+        skipCounts.remove(deviceId)
         failures[deviceId] = ((failures[deviceId] ?: 0) + 1).coerceAtMost(idleDelaysMs.size)
         snapshotTried.add(deviceId)
     }
@@ -196,6 +252,8 @@ internal class OrcaBoardSyncPlanner(
         forceNext = true
         idleStep = 0
         snapshotTried.clear()
+        retryAfter.clear()
+        skipCounts.clear()
     }
 
     fun decide(
@@ -237,7 +295,8 @@ internal class OrcaBoardSyncPlanner(
             // a new relay connection attempt every five seconds.
             val missed = failures[peer.deviceId] ?: 0
             val retryAt = if (missed == 0 || last == null) due else last + idleDelaysMs[missed - 1]
-            Candidate(peer, mode, maxOf(due, retryAt))
+            val skipAt = retryAfter[peer.deviceId] ?: Long.MIN_VALUE
+            Candidate(peer, mode, maxOf(due, retryAt, skipAt))
         }
         val forced = forceNext
         val best = candidates.sortedWith(
@@ -260,6 +319,8 @@ internal class OrcaBoardSyncPlanner(
         if (success) {
             lastChecked[deviceId] = now
             failures.remove(deviceId)
+            retryAfter.remove(deviceId)
+            skipCounts.remove(deviceId)
         } else noteFailed(deviceId, now)
         lastOrder[deviceId] = ++order
         if (plan.mode == OrcaBoardSyncMode.IDLE) {
@@ -269,11 +330,59 @@ internal class OrcaBoardSyncPlanner(
         }
     }
 
+    /** Record an early exit that did not merge into state: never mark success or hot-loop. */
+    fun markSkipped(plan: OrcaBoardSyncPlan, now: Long, baseCooldownMs: Long = 5_000L) {
+        val deviceId = plan.deviceId ?: return
+        val count = (skipCounts[deviceId] ?: 0).coerceAtMost(3)
+        skipCounts[deviceId] = (count + 1).coerceAtMost(3)
+        retryAfter[deviceId] = now + (baseCooldownMs shl count)
+        lastOrder[deviceId] = ++order
+    }
+
+    fun applyOutcome(plan: OrcaBoardSyncPlan, now: Long, outcome: BoardLightSyncOutcome) {
+        when (outcome) {
+            BoardLightSyncOutcome.MERGED -> markFinished(plan, now, success = true)
+            BoardLightSyncOutcome.FAILED -> markFinished(plan, now, success = false)
+            BoardLightSyncOutcome.SKIPPED -> markSkipped(plan, now)
+        }
+    }
+
     private fun priority(mode: OrcaBoardSyncMode): Int = when (mode) {
         OrcaBoardSyncMode.SNAPSHOT -> 0
         OrcaBoardSyncMode.ACTIVE -> 1
         OrcaBoardSyncMode.RECENT -> 2
         OrcaBoardSyncMode.IDLE -> 3
         OrcaBoardSyncMode.STOPPED -> 4
+    }
+}
+
+internal data class PushRefreshDecision(
+    val reschedule: Boolean,
+    val delayMs: Long,
+    val deadlineMs: Long
+)
+
+/**
+ * Pull an existing slow (1500 ms) refresh earlier when an urgent/terminal push arrives,
+ * but never cancel and extend an already-imminent or urgent deadline. This prevents bursts
+ * of interaction/completion events from starving list/history refreshes.
+ */
+internal fun decidePushRefresh(
+    active: Boolean,
+    urgent: Boolean,
+    currentUrgent: Boolean,
+    currentDeadlineMs: Long,
+    nowMs: Long,
+    urgentDelayMs: Long = 300L,
+    normalDelayMs: Long = 1_500L
+): PushRefreshDecision {
+    val targetDelay = if (urgent) urgentDelayMs else normalDelayMs
+    if (!active) return PushRefreshDecision(true, targetDelay, nowMs + targetDelay)
+    if (!urgent || currentUrgent) return PushRefreshDecision(false, 0L, currentDeadlineMs)
+    val remaining = (currentDeadlineMs - nowMs).coerceAtLeast(0L)
+    return if (remaining <= urgentDelayMs) {
+        PushRefreshDecision(false, 0L, currentDeadlineMs)
+    } else {
+        PushRefreshDecision(true, urgentDelayMs, nowMs + urgentDelayMs)
     }
 }

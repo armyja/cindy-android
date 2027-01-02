@@ -27,11 +27,11 @@ class BoardSearchRowsTest : LocalizedTest() {
         val previewMatch = BoardEntry(pc, task.copy(id = "c", preview = "Recorded MESSAGE"), null)
         val entries = listOf(local, titleMatch, previewMatch)
         val devices = listOf(mac, pc)
-        val initial = boardSearchRows(entries, "message", emptyList(), devices, false)
+        val initial = boardSearchRows(entries, "message", emptyList(), devices, BoardSource.LIVE)
         assertEquals(listOf("b", "c"), initial.map { it.id })
         val more = boardSearchRows(entries, "message",
             listOf(hit(result = task.copy(title = "Stale", running = true)), hit(), hit(result = titleMatch.task, snippet = "")),
-            devices, false)
+            devices, BoardSource.LIVE)
         assertEquals(listOf("b", "c", "a"), more.map { it.id })
         val result = more.last()
         assertSame(local.task, result.task)
@@ -44,7 +44,7 @@ class BoardSearchRowsTest : LocalizedTest() {
         assertFalse(result.matches("", "/wrong", Group.ACTION, null, today))
         assertFalse(result.matches("", null, Group.RUNNING, null, today))
         assertFalse(result.matches("", null, null, Period.YESTERDAY, today))
-        assertSame(entries, boardSearchRows(entries, "  ", listOf(hit()), devices, false))
+        assertSame(entries, boardSearchRows(entries, "  ", listOf(hit()), devices, BoardSource.LIVE))
     }
 
     @Test fun extrasStaySeparateForDifferentComputersAndNeverCrossScopeOrIncludeBuddyRooms() {
@@ -55,14 +55,38 @@ class BoardSearchRowsTest : LocalizedTest() {
             hit(mac, task.copy(id = "buddy")), hit(offline), hit(phone), hit(mac, task.copy(archived = true))
         )
         val people = mapOf(mac.copy(name = "Old name") to listOf(Buddy("bot", "Buddy", "", "buddy")))
-        val results = boardSearchRows(emptyList(), "message", hits, listOf(mac, pc, offline, phone), false, people)
+        val results = boardSearchRows(emptyList(), "message", hits, listOf(mac, pc, offline, phone), BoardSource.LIVE, people)
         assertEquals(4, results.size)
         assertEquals(4, results.map { it.key }.toSet().size)
         assertTrue(results.none { it.listed || it.task.archived || it.id == "buddy" })
-        assertEquals(listOf("b", "a"), boardSearchRows(emptyList(), "message", hits, listOf(pc), false).map { it.id })
-        val archived = boardSearchRows(emptyList(), "message", hits, listOf(mac), true).single()
+        assertEquals(listOf("b", "a"), boardSearchRows(emptyList(), "message", hits, listOf(pc), BoardSource.LIVE).map { it.id })
+        val archived = boardSearchRows(emptyList(), "message", hits, listOf(mac), BoardSource.ARCHIVED).single()
         assertTrue(archived.matches("", null, Group.ARCHIVED, null, today))
         assertFalse(archived.matches("", null, null, null, today))
+    }
+
+    @Test fun mixedArchiveSearchKeepsTheLiveCopyButNeverStealsItsStaleExcerpt() {
+        assertEquals(BoardSource.LIVE, TaskFilter().source)
+        assertEquals(BoardSource.ARCHIVED, TaskFilter(statuses = setOf(Group.ARCHIVED)).source)
+        val filter = TaskFilter(statuses = setOf(Group.ARCHIVED, Group.RUNNING))
+        assertEquals(BoardSource.BOTH, filter.source)
+        val live = BoardEntry(mac, task.copy(running = true, pinnedAt = 1), null)
+        val stale = BoardEntry(mac, task.copy(archived = true), null)
+        val other = BoardEntry(pc, task.copy(archived = true), null)
+        val entries = combineBoardRows(listOf(live), listOf(stale, other))
+        assertEquals(listOf(live, other), entries)
+        val archivedHits = listOf(hit(mac, stale.task), hit(pc, other.task))
+        val devices = listOf(mac, pc)
+        assertEquals(listOf(pc), boardSearchRows(entries, "message", archivedHits, devices,
+            filter.source).map { it.computer })
+        val activeHit = hit(mac, live.task, "live message")
+        for (hits in listOf(archivedHits + activeHit, listOf(activeHit) + archivedHits)) {
+            val results = boardSearchRows(entries, "message", hits, devices, filter.source)
+            val sections = filteredBoardSections(results, today, filter)
+            assertEquals(2, sections.count)
+            assertEquals("live message", sections.groups.getValue(Group.RUNNING).single().hit?.snippet)
+            assertEquals(pc, sections.groups.getValue(Group.ARCHIVED).single().computer)
+        }
     }
 
     @Test fun aBodyExcerptKeepsWholeCharactersAndHighlightsOnlyLiteralOccurrences() {
