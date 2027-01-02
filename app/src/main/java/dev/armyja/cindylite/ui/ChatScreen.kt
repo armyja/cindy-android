@@ -827,7 +827,7 @@ internal fun Timeline(
                         WorkPageSlot(row.loadWork, workReader, connected)
                     } else if (marks != null || row.work != null && row.tool == null) {
                         val open = row.key in expanded
-                        val active = running && (row.work?.streaming ?: (row.atTail && layoutRows.isEmpty()))
+                        val active = workSummaryActive(running, row.work, row.atTail, layoutRows.isEmpty())
                         ToolSummary(row.createdAt, row.workEnd, active, open, marks, row.work?.count) {
                             val header = state.layoutInfo.visibleItemsInfo.firstOrNull { info -> info.key == "history/" + row.key }
                             follow = false
@@ -837,7 +837,7 @@ internal fun Timeline(
                             expanded = if (open) expanded - row.key else expanded + row.key
                         }
                     } else if (row.tool != null) {
-                        ToolEntry(row.tool, running && row.atTail && row.tool.result == null && layoutRows.isEmpty()) {
+                        ToolEntry(row.tool, toolEntryActive(running, row, layoutRows.isEmpty())) {
                             detailId = row.key
                         }
                     } else if (row.dispatch != null) {
@@ -1084,11 +1084,10 @@ internal fun timelinePictures(rows: List<Message>): Map<String, List<String>> {
 @Composable
 private fun ToolSummary(start: Long, end: Long?, active: Boolean, open: Boolean, marks: ToolMarks?,
                         count: Int?, toggle: () -> Unit) {
-    val label = when {
-        active && start > 0 -> tr(R.string.chat_working_time, durationLabel(start, monotonic = false).value)
-        active -> tr(R.string.chat_working)
-        start > 0 && end != null && end >= start -> tr(R.string.chat_worked_time, formatDuration(end - start))
-        else -> tr(R.string.chat_work_log)
+    val label = when (workSummaryClock(start, end, active)) {
+        WorkSummaryClock.LIVE -> tr(R.string.chat_working_time, durationLabel(start, monotonic = false).value)
+        WorkSummaryClock.LIVE_NO_START -> tr(R.string.chat_working)
+        WorkSummaryClock.FIXED, WorkSummaryClock.NONE -> workSummaryStaticLabel(start, end)
     }
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     val angle by animateFloatAsState(if (open) 90f else 0f,

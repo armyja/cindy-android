@@ -99,8 +99,9 @@ internal class WorkPages(initial: HistoryWork, private val cache: WorkPageCache?
     }
 
     private fun entriesFor(value: WorkSnapshot?): List<Part> {
-        val parts = if (value != null && value.progress.work.streaming != work.streaming) {
-            value.parts.map { if (it.tool != null && it.tool.result == null) it.copy(atTail = work.streaming) else it }
+        val showRunning = work.showRunningInDetails
+        val parts = if (value != null && value.progress.work.showRunningInDetails != showRunning) {
+            value.parts.map { if (it.tool != null && it.tool.result == null) it.copy(atTail = showRunning) else it }
         } else value?.parts.orEmpty()
         if (parts.isNotEmpty() && value?.window?.after == null) {
             if (exhausted) return parts
@@ -137,14 +138,16 @@ internal class WorkPages(initial: HistoryWork, private val cache: WorkPageCache?
             val calls = next.rows.filter { it.tool != null }
             val outcomes = if (next.after == null && calls.isNotEmpty() && calls.size == requested.count)
                 ToolMarks(calls, 0, calls.size) else null
+            val showRunning = requested.showRunningInDetails
             val slices = next.rows.mapIndexed { index, row ->
                 if (previous != null && previous.window.rows.getOrNull(index) === row &&
-                    (row.tool == null || previous.progress.work.streaming == requested.streaming)) {
+                    (row.tool == null || row.tool.result != null ||
+                        previous.progress.work.showRunningInDetails == showRunning)) {
                     previous.slices[index]
                 } else buildList {
                     if (row.tool != null) {
                         add(Part("work-call/" + prefix + row.id, "tool", row.createdAt, "", "", true, true,
-                            false, 0, tool = row.tool, workGroup = "work/" + requested.firstId, atTail = requested.streaming))
+                            false, 0, tool = row.tool, workGroup = "work/" + requested.firstId, atTail = showRunning))
                     } else {
                         // Work commentary is read-only. Never replay embedded actions.
                         splitMessage(row.copy(id = "work-text/" + prefix + row.id), row.text, 1536)

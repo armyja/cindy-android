@@ -13,11 +13,17 @@ data class HistoryWork(
     val start: Long, val end: Long, val streaming: Boolean, val count: Int, val revision: String,
     val firstStored: String?, val lastStored: String?, val liveIds: List<String>, val parent: String?,
     val images: List<String> = emptyList(), val messageCount: Int? = null,
-    val contentRevision: String? = null, val lastToolName: String? = null
+    val contentRevision: String? = null, val lastToolName: String? = null,
+    val lastToolKey: String? = null, val lastToolLabel: String? = null,
+    val hasRunningTools: Boolean = false
 ) {
+    // A completed batch may still own background processes. Only isStreaming
+    // drives the heading clock. Unsettled tools can still be active in details.
+    internal val showRunningInDetails get() = streaming || hasRunningTools
     internal val retainedChars get() = key.length + firstId.length + lastId.length + revision.length + contentRevision.orEmpty().length +
         firstStored.orEmpty().length + lastStored.orEmpty().length + parent.orEmpty().length +
-        lastToolName.orEmpty().length + liveIds.sumOf { it.length }
+        lastToolName.orEmpty().length + lastToolKey.orEmpty().length + lastToolLabel.orEmpty().length +
+        liveIds.sumOf { it.length }
 
     internal fun reference(): JSONObject = JSONObject().put("key", key)
         .put("firstMessageId", firstId).put("lastMessageId", lastId)
@@ -47,19 +53,23 @@ private fun JSONObject.summary(session: String): HistoryWork {
         ?.filter { it.opt("kind") == "image" && it.isNull("source") }
         ?.mapNotNull { it.string("url")?.takeIf(::isManagedImageUrl) }
         ?.distinct()?.take(4)?.toList().orEmpty()
-    // A work line may include reasoning, commands or a diff. Retain only the
-    // final operation name for the same localized label used by normal calls.
-    val toolName = optJSONArray("lines")?.let { it.optJSONObject(it.length() - 1) }
-        ?.takeIf { it.string("kind") == "tool" }?.string("toolName")
+    // Only inspect the tail. A trailing thought cannot be replaced with an earlier
+    // command. Discard the descriptor, including any diff or arguments, here.
+    val last = optJSONArray("lines")?.let { it.optJSONObject(it.length() - 1) }
+        ?.takeIf { it.string("kind") == "tool" }
+    val toolName = last?.string("toolName")
         ?.takeIf { it.length <= 128 && it.none(Char::isISOControl) }
+    val toolKey = if (toolName == null) null else last.string("key")
+        ?.takeIf { it.length <= 256 && it.none(Char::isISOControl) }
+    val label = toolName?.let { workToolLabel(it, last.optJSONObject("descriptor")) }
     return HistoryWork(session, identifier("key"), identifier("firstMessageId"), identifier("lastMessageId"),
         contextNumber("startedAtMs") ?: 0L, contextNumber("endedAtMs") ?: 0L,
-        opt("isStreaming") == true || opt("hasRunningTools") == true,
+        opt("isStreaming") == true,
         contextNumber("toolCount")?.takeIf { it <= 100_000 }?.toInt() ?: 0,
         string("revision").orEmpty(),
         optionalId("firstStoredMessageId"), optionalId("lastStoredMessageId"), liveIds, optionalId("parentToolUseId"), images,
         contextNumber("messageCount")?.takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt(),
-        optionalId("contentRevision"), toolName)
+        optionalId("contentRevision"), toolName, toolKey, label, hasRunningTools = opt("hasRunningTools") == true)
 }
 
 class WorkPatch internal constructor(val base: String, val work: HistoryWork)

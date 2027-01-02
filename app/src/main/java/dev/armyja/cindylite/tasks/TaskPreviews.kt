@@ -8,11 +8,53 @@ private val Task.previewRevision get() = activityAt ?: updatedAt
 internal val Message.previewAt get() = maxOf(createdAt, tool?.result?.createdAt ?: 0, work?.end ?: 0)
 
 private fun HistoryWork.preview(): String {
+    lastToolLabel?.takeIf { it.isNotBlank() }?.let { return it }
     if (lastToolName != null) {
-        val label = ToolCall(lastId, null, lastToolName, null).label()
+        val label = genericToolLabel(lastToolName)
         if (label.kind != ToolKind.OTHER) return label.action
     }
     return tr(if (streaming) R.string.chat_working else R.string.chat_work_log)
+}
+
+private fun String?.previewId() = this?.takeIf { it.length in 1..256 && it.isNotBlank() && it.none(Char::isISOControl) }
+
+/** Only a bounded identity and the vetted label survive a frame. A tool result has
+ * its own storage row, so only its toolUseId can identify the original invocation. */
+private data class ToolRef(
+    val name: String,
+    val key: String?,
+    val rowId: String?,
+    val useId: String?,
+    val detail: String?
+) {
+    fun matches(next: ToolRef): Boolean {
+        if (name.isBlank()) return false
+        if (key != null && next.key != null && key != next.key) return false
+        if (useId != null && next.useId != null && useId != next.useId) return false
+        if (next.name.isBlank()) return useId != null && useId == next.useId
+        if (name != next.name) return false
+        return (key != null && (key == next.key || key == next.rowId || key == next.useId)) ||
+            (next.key != null && (next.key == rowId || next.key == useId)) ||
+            (useId != null && useId == next.useId) || (rowId != null && rowId == next.rowId)
+    }
+
+    fun keeping(previous: ToolRef?): ToolRef {
+        if (previous == null || !previous.matches(this)) return this
+        return ToolRef(previous.name, key ?: previous.key, previous.rowId ?: rowId,
+            useId ?: previous.useId, detail ?: previous.detail)
+    }
+}
+
+private fun ToolCall.toolRef(clientId: String?, action: String): ToolRef = ToolRef(
+    name.takeIf { it.length <= 128 }.orEmpty(), clientId.previewId(), rowId.previewId(), useId.previewId(),
+    action.takeIf { input != null && name.isNotBlank() && it != genericToolLabel(name).action }
+)
+
+private fun HistoryWork.toolRef(): ToolRef? {
+    val name = lastToolName ?: return null
+    val key = lastToolKey.previewId()
+    return ToolRef(name, key, if (key == null) lastId.previewId() else null, null,
+        lastToolLabel?.takeIf { it.isNotBlank() && it != genericToolLabel(name).action })
 }
 
 internal fun Message.previewText(): String = when {
@@ -39,7 +81,9 @@ internal fun List<Message>.latestPreview(cleared: Long): Message? {
         if (latest != null) {
             if (row.tool?.result == null && row.work == null || row.previewAt <= latest.previewAt) continue
         }
-        if (row.previewText().isNotBlank()) latest = row
+        // Tool and work rows always have a fallback. Parse their input only once,
+        // after the last eligible invocation has actually been selected.
+        if (row.tool != null || row.work != null || row.previewText().isNotBlank()) latest = row
     }
     return latest
 }
@@ -50,10 +94,14 @@ internal fun List<Message>.latestPreview(cleared: Long): Message? {
 internal class TaskPreviews(private val capacity: Int = 512) {
     private data class Tail(val row: String, val version: String?, val at: Long)
     private fun Message.tail() = Tail(id, work?.revision ?: tool?.result?.rowId, previewAt)
-    private data class Preview(val revision: Long, val cleared: Long, val text: String, val tail: Tail?)
+    private data class Preview(
+        val revision: Long, val cleared: Long, val text: String, val tail: Tail?,
+        val tool: ToolRef? = null
+    )
     private data class Pending(
         val text: String, val cleared: Long, val revision: Long, val epoch: Long, val base: Tail?,
-        val stream: String? = null, val id: String? = null, val tool: Boolean = false
+        val stream: String? = null, val id: String? = null,
+        val toolInfo: ToolRef? = null
     )
     private val cache = LinkedHashMap<RecentHistory.Key, Preview>(32, .75f, true)
     private val active = mutableStateMapOf<RecentHistory.Key, Pending>()
@@ -80,7 +128,7 @@ internal class TaskPreviews(private val capacity: Int = 512) {
         var text = old?.text.orEmpty()
         var stream = old?.stream
         var id = old?.id
-        var tool = old?.tool == true
+        var toolInfo = if (old == null) cache[key]?.takeIf { it.cleared == task.clearedAt }?.tool else old.toolInfo
         var changed = false
         for (change in changes) {
             if (change.sessionId != key.id) continue
@@ -91,17 +139,18 @@ internal class TaskPreviews(private val capacity: Int = 512) {
                     work != null && maxOf(work.start, work.end) <= task.clearedAt)) continue
             when {
                 call != null -> {
-                    val sameTool = tool && (call.useId == null || id == call.useId)
-                    if (!sameTool || call.input != null) text = call.label().action
-                    id = call.useId
+                    val action = call.label().action
+                    val next = call.toolRef(row?.clientId, action).keeping(toolInfo)
+                    text = next.detail ?: if (call.name.isBlank()) genericToolLabel(next.name).action else action
+                    toolInfo = next
+                    id = next.useId ?: next.rowId ?: next.key
                     stream = null
-                    tool = true
                 }
                 work != null && work.session == key.id -> {
-                    text = work.preview()
+                    toolInfo = work.toolRef()?.keeping(toolInfo)
+                    text = toolInfo?.detail ?: work.preview()
                     id = work.firstId
                     stream = null
-                    tool = false
                 }
                 row != null -> {
                     val next = row.previewText()
@@ -109,14 +158,14 @@ internal class TaskPreviews(private val capacity: Int = 512) {
                     text = next
                     id = row.id
                     stream = null
-                    tool = false
+                    toolInfo = null
                 }
                 change.text != null -> {
                     val prefix = if (change.append && (change.messageId == null || id == change.messageId))
                         stream.orEmpty() else ""
                     stream = (prefix + change.text.take(1200)).take(1200)
                     id = change.messageId ?: id
-                    tool = false
+                    toolInfo = null
                 }
                 else -> continue
             }
@@ -128,14 +177,15 @@ internal class TaskPreviews(private val capacity: Int = 512) {
             text = previewLine(stream)
         }
         if (text.isBlank()) return
-        val next = Pending(text, task.clearedAt, task.previewRevision, ++epoch, cache[key]?.tail, stream, id, tool)
+        val next = Pending(text, task.clearedAt, task.previewRevision, ++epoch, cache[key]?.tail, stream, id, toolInfo)
         if (old?.copy(epoch = epoch) != next) active[key] = next
         if (active.size > minOf(32, capacity)) active.minByOrNull { it.value.epoch }?.let { active.remove(it.key) }
     }
 
-    private fun Pending.coveredBy(fresh: Message?, live: String, readEpoch: Long): Boolean {
+    private fun Pending.coveredBy(fresh: Message?, freshTool: ToolRef?, live: String, readEpoch: Long): Boolean {
         if (readEpoch < epoch || fresh == null) return false
-        val same = id != null && (fresh.id == id || fresh.clientId == id || fresh.tool?.useId == id)
+        val same = (id != null && (fresh.id == id || fresh.clientId == id || fresh.tool?.useId == id)) ||
+            (toolInfo != null && freshTool != null && toolInfo.matches(freshTool))
         if (!same && (fresh.tail() == base || base != null && fresh.previewAt < base.at)) return false
         if (stream == null) return true
         if (fresh.work != null || fresh.tool != null) return !same && base != null && fresh.previewAt > base.at
@@ -149,29 +199,49 @@ internal class TaskPreviews(private val capacity: Int = 512) {
         val previous = cache[key]?.takeIf { it.cleared == task.clearedAt }
         val revision = task.previewRevision
         val fresh = messages?.latestPreview(task.clearedAt)
+        val freshText = fresh?.previewText().orEmpty()
+        val freshTool = fresh?.tool?.toolRef(fresh.clientId, freshText) ?: fresh?.work?.toolRef()
         val pending = active[key]
+        var remembered = previous?.tool
         if (pending != null) {
             val advanced = !selected && messages == null && readEpoch >= pending.epoch && revision > pending.revision
-            if (task.clearedAt != pending.cleared || advanced || pending.coveredBy(fresh, live, readEpoch))
+            val covered = pending.coveredBy(fresh, freshTool, live, readEpoch)
+            if (task.clearedAt != pending.cleared || advanced || covered) {
+                if (covered && task.clearedAt == pending.cleared) remembered = pending.toolInfo
                 active.remove(key)
+            }
         }
         val overlay = active[key]
         val host = task.preview
         val previousIsFresh = previous != null && revision <= maxOf(previous.tail?.at ?: 0, previous.revision)
+        val showLive = task.running && live.isNotBlank() && fresh?.work == null && fresh?.tool == null
+        val localTool = when {
+            overlay != null -> overlay.toolInfo
+            showLive -> null
+            fresh != null -> freshTool?.keeping(remembered)
+            previousIsFresh -> previous?.tool
+            else -> null
+        }
         val local = when {
             overlay != null -> overlay.text
-            task.running && live.isNotBlank() && fresh?.work == null && fresh?.tool == null -> previewLine(live)
-            fresh != null -> fresh.previewText()
+            showLive -> previewLine(live)
+            fresh != null -> localTool?.detail ?: freshText
             previousIsFresh && previous?.tail != null -> previous.text
             else -> ""
         }
         val text = local.ifBlank {
             host.ifBlank { if (previousIsFresh) previous?.text.orEmpty() else "" }
         }
+        val cachedTool = when {
+            local.isNotBlank() -> localTool
+            host.isNotBlank() -> null
+            previousIsFresh -> previous?.tool
+            else -> null
+        }
         if (text.isBlank()) cache.remove(key)
         else if (overlay == null) {
             val keep = previousIsFresh && previous?.tail != null && fresh == null
-            if (!keep) cache[key] = Preview(revision, task.clearedAt, text, fresh?.tail())
+            if (!keep) cache[key] = Preview(revision, task.clearedAt, text, fresh?.tail(), cachedTool)
             if (cache.size > capacity) cache.remove(cache.keys.first())
         }
         return if (text == host) task else task.copy(preview = text)

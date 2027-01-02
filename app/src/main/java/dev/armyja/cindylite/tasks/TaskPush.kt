@@ -513,9 +513,24 @@ object TaskPush {
             "tool_use", "tool_result", "tool_result_full" -> {
                 // Only the tool name and a bounded preview of *inputs* reach the labeler.
                 // A tool result body never belongs on the task board.
-                val input = if (event.string("type") == "tool_use") data?.opt("input")?.toString()?.take(4096) else null
-                val tool = ToolCall(wrapper.string("persistId").orEmpty(), data?.string("toolUseId"),
-                    (data?.string("toolName") ?: data?.string("name")).orEmpty().take(128), input,
+                val invocation = event.string("type") == "tool_use"
+                val rawInput = if (invocation) {
+                    data?.opt("input")?.takeUnless { it === JSONObject.NULL }?.toString()
+                } else null
+                val inputPartial = rawInput != null && (
+                    event.optJSONObject("agentMeta")?.optBoolean("remoteContentTruncated") == true ||
+                        event.optBoolean("__deviceLinkTruncated") ||
+                        data?.optBoolean("__deviceLinkTruncated") == true ||
+                        data?.optBoolean("mobilePayloadProjected") == true ||
+                        data?.optJSONObject("mobileToolInputProjection")?.optBoolean("projected") == true ||
+                        wrapper.optBoolean("__deviceLinkTruncated") ||
+                        wrapper.optJSONObject("mobileToolInputProjection")?.optBoolean("projected") == true ||
+                        rawInput.length > 4096
+                    )
+                // The result's persistId belongs to a different row, not to the invocation.
+                val tool = ToolCall(if (invocation) wrapper.string("persistId").orEmpty() else "", data?.string("toolUseId"),
+                    (data?.string("toolName") ?: data?.string("name")).orEmpty().take(128),
+                    rawInput?.take(4096), inputPartial,
                     mcpToolName = data?.string("mcpToolName")?.take(128))
                 TaskChange(id, previewTool = tool, hostTurn = mark)
             }
