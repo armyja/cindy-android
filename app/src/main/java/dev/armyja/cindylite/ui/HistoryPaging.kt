@@ -2,6 +2,14 @@ package dev.armyja.cindylite.ui
 
 import dev.armyja.cindylite.tasks.Message
 import dev.armyja.cindylite.tasks.WorkerMember
+import dev.armyja.cindylite.im.ChatLine
+
+/** Join once per immutable cloud snapshot, including continuation chunks. Never
+ * consult a separately arriving directory to decide whether a row has a header. */
+internal fun List<Part>.withGroupLines(lines: Map<String, ChatLine>): List<Part> = map { part ->
+    val line = lines[part.key.substringBeforeLast('/')]
+    if (line == null) part else part.copy(groupLine = line)
+}
 
 /** In a reversed list, increasing indices lead to older rows. Count only content,
  * never the retry and anchor slots. Use the new content count even before remeasure. */

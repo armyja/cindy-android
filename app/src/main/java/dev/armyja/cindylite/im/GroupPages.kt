@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 internal class GroupPages(
     private val scope: CoroutineScope,
     private val api: ChatApi,
+    private val onDirectoryRevoked: (String) -> Unit = {},
     private val currentRoom: () -> String?
 ) {
     var members by mutableStateOf(emptyList<ChatMember>())
@@ -72,6 +73,7 @@ internal class GroupPages(
                     directory = null
                     members = emptyList()
                     manager = false
+                    if (room == currentRoom()) onDirectoryRevoked(room)
                 }
                 membersError = e.displayMessage()
             } finally {

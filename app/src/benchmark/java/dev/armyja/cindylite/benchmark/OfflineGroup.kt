@@ -64,7 +64,7 @@ internal fun OfflineGroup(onClose: (() -> Unit)? = null) {
     }
 }
 
-private class GroupSample : Interceptor {
+internal class GroupSample(warm: Boolean = false) : Interceptor {
     private fun id(n: Int) = UUID(0L, n.toLong()).toString()
     val room = ConversationTarget(group = ChatGroup(id(500), "离线测试群", 0L, false, "", false))
     private val base = "/v1/conversations/${id(500)}"
@@ -103,6 +103,26 @@ private class GroupSample : Interceptor {
         message(9, me, "收到，@小林").put("mentions", JSONArray().put(peer))
     )
 
+    val mediaId = id(600)
+    val quotedId = id(83)
+    init {
+        if (warm) {
+            for (n in 10..81) rows += message(n, peer, "History $n")
+            rows += message(82, me, "Anchor 82")
+            rows += message(83, peer, "Quoted row 83").apply {
+                getJSONObject("author").remove("groupAvatar")
+                put("replyCount", 2)
+                put("revision", 2)
+                getJSONArray("content").put(JSONObject().put("type", "card")
+                    .put("namespace", "cindy.quote").put("schemaRevision", 1)
+                    .put("data", JSONObject().put("messageId", id(80)).put("authorName", "Mika")
+                        .put("authorKind", "user").put("excerpt", "Quote 80").put("attachmentCount", 0)))
+                    .put(JSONObject().put("type", "media").put("mediaId", mediaId).put("caption", "sample.png"))
+            }
+            rows += message(84, mika, "Tail 84")
+        }
+    }
+
     private fun blockText(row: JSONObject): String {
         val blocks = row.optJSONArray("content") ?: return ""
         return (0 until blocks.length()).mapNotNull { index ->
@@ -140,6 +160,10 @@ private class GroupSample : Interceptor {
                 .put("capabilities", JSONObject().put("groupThreadIndex", 1)
                     .put("groupMessageDelete", 1).put("independentReplies", 1))
             path == "$base/members" -> JSONArray().put(member(me)).put(member(peer)).put(member(mika))
+            path == "$base/snapshot" -> JSONObject()
+                .put("room", JSONObject().put("id", id(500)).put("kind", "group").put("state", "joined"))
+                .put("members", JSONArray().put(member(me)).put(member(peer)).put(member(mika)))
+                .put("messages", JSONArray(rows))
             path.startsWith("$base/messages/") && path.endsWith("/reactions") -> {
                 val id = path.removeSuffix("/reactions").substringAfterLast('/')
                 val row = rows.single { it.getString("id") == id }

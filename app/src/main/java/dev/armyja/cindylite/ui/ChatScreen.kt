@@ -515,9 +515,13 @@ internal fun Timeline(
         (replyWidth / 15.sp.toDp() * 2).toInt().coerceIn(20, 240)
     }
     val groupChat = room?.target?.group != null
-    val projected = remember(messages, expanded, projection, workers, columns, target?.id, groupChat, room) {
+    val slices = remember(messages, expanded, projection, workers, columns, target?.id, groupChat, room) {
         projection.project(messages, expanded, workers, if (groupChat) 0 else columns,
             target?.id, chatColumns = if (room != null) columns else 0)
+    }
+    val groupLines = if (groupChat) room?.groupLines else null
+    val projected = if (groupLines == null) slices else remember(slices, groupLines) {
+        slices.withGroupLines(groupLines)
     }
     val history = key(stateKey, controller?.visit, controller?.sessionRpc, controller?.selected?.clearedAt,
         workerToken, connected, locales) { expandedWorkRows(projected, expanded) }
@@ -914,7 +918,8 @@ internal data class Part(
     val ownTaskInput: Boolean = false,
     val sessionOrigin: dev.armyja.cindylite.tasks.SessionOrigin? = null,
     val work: HistoryWork? = null, val loadWork: WorkPages? = null, val workGroup: String? = null,
-    val attachments: List<dev.armyja.cindylite.tasks.MessageAttachment> = emptyList()
+    val attachments: List<dev.armyja.cindylite.tasks.MessageAttachment> = emptyList(),
+    val groupLine: dev.armyja.cindylite.im.ChatLine? = null
 )
 
 // The timeline is reversed. Prefer the earliest chunk containing the literal
@@ -1226,7 +1231,7 @@ private fun MessageMedia(part: Part, room: dev.armyja.cindylite.Conversations, u
     key(room.target?.key) {
         CloudMedia(part.cloudImages, part.mediaLabels, room.ready, user, sizeOf = {
             part.pictureSizes[it] ?: room.previewSize(it)
-        }, load = room::preview)
+        }, cached = room::cachedThumbnail, load = room::preview)
     }
 }
 
@@ -1277,7 +1282,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
         else -> "Cindy"
     }
     val context = LocalContext.current
-    val groupLine = if (room?.target?.group != null) room.line(part.key.substringBeforeLast('/')) else null
+    val groupLine = part.groupLine
     val actions = if (room != null && groupLine != null) groupActionsWithConfirmation(room, groupLine) else emptyMap()
     val menu = if (groupLine != null) remember(groupLine.roomId, groupLine.id) { GroupMenu() } else null
     fun snapshot() = MessageSelection(liveCopy?.value ?: part.fullText,
@@ -1347,7 +1352,9 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                     if (!user) FoldButton()
                     if (groupLine != null && menu != null) GroupActionMenu(groupLine, actions, menu::open)
                 }
-                groupLine?.quote?.let { GroupQuote(it.author, it.excerpt) }
+                groupLine?.quote?.let {
+                    GroupQuote(it.author, it.excerpt, deleted = room != null && it.messageId in room.removedQuotes)
+                }
             }
             if (part.first && (part.cloudImages.isNotEmpty() || part.attachments.isNotEmpty() || user && part.client.isNotBlank())) {
                 val local = if (user) controller?.sentPictures(part.client).orEmpty() else emptyList()

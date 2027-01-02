@@ -9,4 +9,5 @@
     <string name="group_title">Topic title (optional)</string>
     <string name="group_delete">Delete message</string>
     <string name="group_delete_confirm">This will permanently delete the message from the group.</string>
+    <string name="group_quote_deleted">Original message deleted</string>
 </resources>

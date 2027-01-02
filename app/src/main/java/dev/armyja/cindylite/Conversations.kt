@@ -47,7 +47,7 @@ private class RoomDraft(
 )
 
 private data class MainTimeline(
-    val messages: List<Message>, val lines: Map<String, ChatLine>, val cursor: String?, val input: RoomDraft
+    val rows: RoomRows, val cursor: String?, val input: RoomDraft
 )
 
 private data class ReceiptKey(val owner: String, val room: String, val root: String?, val seq: BigInteger)
@@ -82,9 +82,12 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         private set
     var sendError by mutableStateOf<String?>(null)
         private set
-    var messages by mutableStateOf(emptyList<Message>())
-        private set
-    private val recent = RecentHistory()
+    private var timeline by mutableStateOf(RoomRows())
+    val messages get() = timeline.messages
+    internal val groupLines get() = if (target?.group != null) timeline.lines else emptyMap()
+    internal val removedQuotes get() = timeline.removedQuotes
+    private val recent = RoomHistory()
+    private var restoredMembers by mutableStateOf(emptyMap<String, ChatMember>())
     private val pictures = PreviewImages()
     private val downloads = Semaphore(2)
     private var rosterOwner: String? = null
@@ -102,7 +105,15 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
     private var previewReads: Job? = null
     private fun key(item: ConversationTarget) = key(item.key)
     private fun key(id: String) = RecentHistory.Key(rosterOwner.orEmpty(), "cloud", id)
-    internal fun clearImages() = pictures.clear()
+    internal fun clearImages() {
+        pictures.clear()
+        recent.clearBounds()
+    }
+
+    private fun cacheMain(item: ConversationTarget) {
+        val historyKey = key(item)
+        recent.put(historyKey, timeline, cursor, newestSequence, sampleSize, boundary, directory, ::previewSize)
+    }
 
     private fun removeImages(item: ConversationTarget) {
         pictures.remove(key(item))
@@ -447,11 +458,16 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         private set
     internal var running by mutableStateOf(false)
         private set
-    private val panels = GroupPages(scope, api) {
+    private val panels = GroupPages(scope, api, onDirectoryRevoked = { room ->
+        restoredMembers = emptyMap()
+        recent.remove(key("group/$room"))
+    }) {
         target?.group?.id?.takeIf { roomVisible && api.belongsTo(visitOwner) }
     }
     internal val members get() = panels.members
-    internal val directory get() = panels.directory.orEmpty()
+    // A cached name may label an existing mention. A new recipient, management
+    // rights and new writes always require a live membership lookup.
+    internal val directory get() = panels.directory ?: restoredMembers
     internal fun ensureMembers() {
         if (panels.directory == null) loadMembers()
     }
@@ -483,7 +499,7 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         if (target?.group?.id == groupId) panels.dismissThreads()
     }
 
-    private var lines by mutableStateOf(emptyMap<String, ChatLine>())
+    private val lines get() = timeline.lines
     private var main: MainTimeline? = null
     private var beforeEdit: RoomDraft? = null
     internal var thread by mutableStateOf<ChatLine?>(null)
@@ -539,10 +555,10 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         fun ChatLine.updated() = copy(reactions = reactions.withReaction(emoji, present))
         if (id == thread?.id) {
             thread = thread?.updated()
-            main?.let { parent -> parent.lines[id]?.let { row ->
-                main = parent.copy(lines = parent.lines + (id to row.updated()))
+            main?.let { parent -> parent.rows.lines[id]?.let { row ->
+                main = parent.copy(rows = parent.rows.copy(lines = parent.rows.lines + (id to row.updated())))
             } }
-        } else lines[id]?.let { lines = lines + (id to it.updated()) }
+        } else lines[id]?.let { timeline = timeline.copy(lines = lines + (id to it.updated())) }
     }
 
     internal suspend fun reactors(row: ChatLine, emoji: String): List<Reactor> {
@@ -654,11 +670,10 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
             root.roomId != item.group?.id || !chatUuid.matches(root.id) ||
             lines[root.id] != root && threads.none { it.root == root }) return
         stopReading()
-        main = MainTimeline(messages, lines, cursor, snapshotDraft())
+        main = MainTimeline(timeline, cursor, snapshotDraft())
         thread = root
         restore(RoomDraft(text = drafts[draftKey(item, root)].orEmpty()))
-        messages = emptyList()
-        lines = emptyMap()
+        timeline = RoomRows()
         cursor = null
         ready = false
         refresh()
@@ -668,8 +683,7 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         main = null
         thread = null
         restore(parent.input)
-        messages = parent.messages
-        lines = parent.lines
+        timeline = parent.rows
         cursor = parent.cursor
     }
 
@@ -728,18 +742,20 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         }
         panels.remove(id, parent)
         if (replyingTo?.id == id) replyingTo = null
-        messages = messages.filterNot { it.id == id }
-        lines = lines - id
+        val remaining = lines - id
+        timeline = RoomRows(messages.filterNot { it.id == id }, remaining,
+            remaining.removedReferences(removedQuotes, setOf(id)))
         removeImages(current)
         if (parent != null) {
             val root = thread?.takeIf { it.id == parent } ?: return
             val updated = root.copy(replyCount = (root.replyCount - 1).coerceAtLeast(0))
             thread = updated
-            main?.let { if (parent in it.lines) main = it.copy(lines = it.lines + (parent to updated)) }
+            main?.let { if (parent in it.rows.lines)
+                main = it.copy(rows = it.rows.copy(lines = it.rows.lines + (parent to updated))) }
         } else {
             snippets[room] = ChatSnippet(null, messages.lastOrNull()?.let { lines[it.id] },
                 faces = snippets[room]?.faces.orEmpty(), memberPictures = snippets[room]?.memberPictures.orEmpty())
-            recent.put(key(current), messages, cursor)
+            cacheMain(current)
         }
     }
 
@@ -973,12 +989,20 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         if (rosterOwner != null && rosterOwner != owner) { clear(); return }
         rosterOwner = owner
         visitOwner = owner
-        target = item
-        recent.get(key(item))?.let {
-            messages = it.rows
-            cursor = it.cursor
+        val historyKey = key(item)
+        val saved = recent[historyKey]?.takeUnless { item.group?.archived == true }
+        if (saved != null) {
+            boundary = saved.clearedAt
+            newestSequence = saved.newestSequence
+            sampleSize = saved.sampleSize
+            if (item.group != null) roomId = item.group.id
+            saved.bounds.forEach { (id, size) -> pictures.rememberBounds(historyKey, id, size) }
+            restoredMembers = saved.members
+            cursor = saved.cursor
+            timeline = saved.rows
         }
         draft = drafts[item.key].orEmpty()
+        target = item
         foreground(true)
         if (item.group?.topicMode == true && !item.group.canPostTopic) loadMembers()
     }
@@ -997,7 +1021,7 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                 loading = false
             }
         } else {
-            if (!sending) refresh(quiet = ready)
+            if (!sending) refresh(quiet = ready || target?.group != null && messages.isNotEmpty())
             panels.resumeThreads()
         }
     }
@@ -1103,13 +1127,12 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                         newestSequence = null
                         sampleSize = 0
                         boundary = clear
-                        messages = messages.filter { it.createdAt > clear }
-                        lines = lines.filterValues { it.createdAt > clear }
+                        timeline = RoomRows(messages.filter { it.createdAt > clear }, lines.filterValues { it.createdAt > clear })
                         positions[room]?.let { positions[room] = it.timeline(null, lines.values) }
                         if ((snippets[room]?.createdAt ?: 0L) <= clear) {
                             snippets[room] = ChatSnippet(actor.id, null, clearedAt = clear)
                         }
-                        recent.put(key(current), messages, cursor)
+                        cacheMain(current)
                         removeImages(current)
                     }
                 }
@@ -1179,8 +1202,15 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                         (kept + rows).distinctBy { it.id }
                     }
                 }
-                val unchanged = messages == merged && oldCursor == cursor
                 val byId = visible.associateBy { it.id }
+                val nextLines = buildMap {
+                    for (message in merged) {
+                        val row = byId[message.id] ?: lines[message.id] ?: continue
+                        put(message.id, row)
+                    }
+                }
+                val removed = nextLines.removedReferences(removedQuotes, page.tombstones)
+                val unchanged = messages == merged && oldCursor == cursor && lines == nextLines && removed == removedQuotes
                 if (current.group != null && !older && !unchanged) {
                     val floor = page.before?.toBigInteger()
                     for ((id, old) in lines) {
@@ -1190,12 +1220,7 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                         if (old.imageIds.isNotEmpty()) removeImages(current)
                     }
                 }
-                lines = buildMap {
-                    for (message in merged) {
-                        val row = byId[message.id] ?: lines[message.id] ?: continue
-                        put(message.id, row)
-                    }
-                }
+                if (!unchanged) timeline = RoomRows(merged, nextLines, removed)
                 if (!older) {
                     positions[room]?.takeIf { it.actorId == current.actor?.id }?.let {
                         positions[room] = it.timeline(root, lines.values)
@@ -1207,10 +1232,8 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                         snippets[room] = ChatSnippet(current.actor?.id, visible.lastOrNull(), clearedAt = boundary,
                             faces = snippets[room]?.faces.orEmpty(), memberPictures = snippets[room]?.memberPictures.orEmpty())
                 }
-                if (!poll || !unchanged) {
-                    messages = merged
-                    if (root == null) recent.put(key(current), messages, cursor)
-                }
+                if (root == null && (!unchanged || previousNewest != newestSequence ||
+                        previousSample != sampleSize)) cacheMain(current)
                 ready = true
                 error = null
                 if (!older && current.actor != null) {
@@ -1237,9 +1260,9 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                     stopCompanion()
                     readFailures = 0
                     main?.let(::restoreMain)
-                    lines = emptyMap()
+                    timeline = RoomRows()
+                    restoredMembers = emptyMap()
                     panels.clear()
-                    messages = emptyList()
                     cursor = null
                     ready = false
                     dropRoom(current.key)
@@ -1284,6 +1307,16 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         val room = key(it)
         pictures.bounds(room, id) ?: pictures[room, id].firstOrNull()?.pictureSize
             ?: pictures[room, "thumb/$id"].firstOrNull()?.pictureSize
+    }
+
+    // Called only by composed media items. During revalidation serve a prior local
+    // thumbnail, never an original download, a network request or a stale link.
+    internal fun cachedThumbnail(id: String): TaskAttachment? {
+        val current = target ?: return null
+        if (current.group == null || current.group.id != roomId || !api.belongsTo(visitOwner) ||
+            !roomVisible || messages.none { id in it.imageIds }) return null
+        val room = key(current)
+        return pictures[room, "thumb/$id"].firstOrNull() ?: pictures[room, id].firstOrNull()
     }
 
     internal suspend fun preview(mediaId: String, thumbnail: Boolean, onSize: (PictureSize) -> Unit = {}): TaskAttachment? {
@@ -1332,6 +1365,7 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
             if (room != roomId || !visible()) return@withPermit null
             if (file.mime.startsWith("image/") && file.bytes.isNotEmpty()) {
                 file.previewTicket = ticket
+                file.pictureSize?.let { pictures.rememberBounds(scopeKey, mediaId, it) }
                 pictures.put(scopeKey, if (file.receivedOriginal) mediaId else cacheId, listOf(file))
             }
             file
@@ -1399,14 +1433,14 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                         pictures.put(key(current), id, listOf(picture))
                         picture.pictureSize?.let { pictures.rememberBounds(key(current), id, it) }
                     }
-                lines = lines + (receipt.id to receipt)
-                messages = if (edit != null) messages.map { if (it.id == edit.id) receipt.message() else it }
+                val updated = if (edit != null) messages.map { if (it.id == edit.id) receipt.message() else it }
                     else (messages + receipt.message()).distinctBy { it.id }
+                timeline = timeline.copy(messages = updated, lines = lines + (receipt.id to receipt))
                 if (root == null) {
                     if (messages.lastOrNull()?.id == receipt.id)
                         snippets[room] = ChatSnippet(current.actor?.id, receipt, clearedAt = boundary,
                             faces = snippets[room]?.faces.orEmpty(), memberPictures = snippets[room]?.memberPictures.orEmpty())
-                    recent.put(key(current), messages, cursor)
+                    cacheMain(current)
                 }
                 if (edit != null) restore(beforeEdit ?: RoomDraft())
                 else {
@@ -1449,12 +1483,17 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         readFailures = 0
         reactions.reset()
         target?.let { current ->
+            // Capture dimensions, reactions and display members learned after the
+            // last page, but never recreate an entry evicted on access loss.
+            if (current.group != null && ready && thread == null && api.belongsTo(visitOwner) &&
+                recent[key(current)] != null) cacheMain(current)
             saveText(draftKey(current, thread), beforeEdit?.text ?: draft)
             main?.let { saveText(current.key, it.input.text) }
         }
         restore(RoomDraft())
         panels.clear()
-        lines = emptyMap()
+        timeline = RoomRows()
+        restoredMembers = emptyMap()
         thread = null
         main = null
         visitOwner = null
@@ -1476,7 +1515,6 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         error = null
         sendError = null
         boundary = 0L
-        messages = emptyList()
     }
 
     fun clear() {

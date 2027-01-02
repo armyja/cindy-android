@@ -36,6 +36,7 @@ class GroupStateTest : LocalizedTest() {
     private val routes = ConcurrentLinkedQueue<String>()
     @Volatile private var owner = "account"
     @Volatile private var role = "member"
+    @Volatile private var directoryPicture: String? = null
     @Volatile private var deletable = false
     @Volatile private var loseReceipt = false
     @Volatile private var compactReceipt = false
@@ -68,7 +69,8 @@ class GroupStateTest : LocalizedTest() {
             path == "/v1/me" -> JSONObject().put("actor", JSONObject().put("id", self).put("kind", "human"))
                 .put("capabilities", JSONObject().put("groupThreadIndex", 1)
                     .put("groupMessageDelete", if (deletable) 1 else 0))
-            path == "$endpoint/members" -> JSONArray().put(member(self, "Me", role)).put(member(peer, "Peer", "member"))
+            path == "$endpoint/members" -> JSONArray().put(member(self, "Me", role))
+                .put(member(peer, "Peer", "member").put("groupAvatar", directoryPicture))
             path == "$endpoint/threads" -> {
                 val older = req.url.queryParameter("before") != null
                 val list = JSONArray().put(JSONObject().put("root", rows[1]).put("replyCount", 1)
@@ -129,6 +131,62 @@ class GroupStateTest : LocalizedTest() {
         settle(state)
         assertTrue(state.ready)
         return state
+    }
+
+    @Test fun reopenRestoresCompleteGroupBeforeTheRefreshButDoesNotRestorePermissions() = runTest {
+        directoryPicture = PRESET_LIZI
+        rows[1].put("revision", 2).put("replyCount", 3)
+        rows[1].getJSONArray("content").put(JSONObject().put("type", "card")
+            .put("namespace", "cindy.quote").put("schemaRevision", 1).put("data", JSONObject()
+                .put("messageId", id(7)).put("authorName", "Note").put("authorKind", "user")
+                .put("excerpt", "").put("attachmentName", "demo.png").put("attachmentCount", 1)))
+            .put(JSONObject().put("type", "media").put("mediaId", id(9)).put("width", 120).put("height", 80))
+        val state = open()
+        try {
+            state.ensureMembers()
+            settle(state)
+            val priorMessages = state.messages
+            val priorLines = state.groupLines
+            state.close()
+            gate = CompletableDeferred()
+            state.open(ConversationTarget(group = group))
+            val row = requireNotNull(state.line(id(2)))
+            assertSame(priorMessages, state.messages)
+            assertSame(priorLines, state.groupLines)
+            assertEquals(3, row.replyCount)
+            assertEquals("demo.png", row.quote?.excerpt)
+            assertEquals(2L, row.revision)
+            assertEquals(120, row.pictureSizes[id(9)]?.width)
+            assertEquals(PRESET_LIZI, state.senderAvatar(row))
+            assertFalse(state.canReply(row))
+            assertFalse(state.ready)
+            assertFalse(state.loading)
+            assertTrue(state.members.isEmpty())
+            assertTrue(state.historyBusy)
+            gate?.complete(Unit)
+            settle(state)
+            assertSame(priorMessages, state.messages)
+            assertSame(priorLines, state.groupLines)
+            assertTrue(state.canReply(row))
+            rows[1].put("replyCount", 4)
+            state.refresh(quiet = true)
+            settle(state)
+            assertEquals(4, state.line(id(2))?.replyCount)
+            rows.add(line(7, peer, "removed").put("deleted", true))
+            state.refresh(quiet = true)
+            settle(state)
+            assertEquals(setOf(id(7)), state.removedQuotes)
+            state.close()
+            state.open(ConversationTarget(group = group))
+            assertEquals(4, state.line(id(2))?.replyCount)
+            assertEquals(setOf(id(7)), state.removedQuotes)
+            state.close()
+            owner = "other"
+            state.open(ConversationTarget(group = group))
+            assertTrue(state.messages.isEmpty())
+            assertTrue(state.groupLines.isEmpty())
+            assertTrue(state.directory.isEmpty())
+        } finally { state.clear() }
     }
 
     @Test fun rosterSwitchKeepsPlainDraftsAndGuardsRichInputIncludingTheParentOfAThread() = runTest {

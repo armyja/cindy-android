@@ -61,7 +61,8 @@ data class ChatPage(
     val before: String?,
     // Include hidden rows in the sequence check, but only compare visible messages.
     internal val newestSequence: String? = null,
-    internal val sampleSize: Int = 0
+    internal val sampleSize: Int = 0,
+    internal val tombstones: Set<String> = emptySet()
 )
 
 internal const val CHAT_PROBE_SIZE = 8
@@ -95,6 +96,7 @@ internal fun JSONArray.chatPage(self: String, before: String?, roomId: String, t
                                supportsDelete: Boolean = false): ChatPage {
     if (length() > 100) invalidResponse()
     val messages = LinkedHashMap<String, ChatLine>()
+    val deleted = mutableSetOf<String>()
     var cursor: String? = null
     var previous = before?.toBigInteger()
     var newest: String? = null
@@ -106,11 +108,15 @@ internal fun JSONArray.chatPage(self: String, before: String?, roomId: String, t
         val number = cursor.toBigInteger()
         if (previous != null && number >= previous) invalidResponse()
         previous = number
+        if (row.opt("deleted") == true) {
+            row.checkRoom(roomId)
+            row.field("id")?.takeIf(chatUuid::matches)?.let(deleted::add)
+        }
         row.chatLine(self, roomId, threadRootId, supportsDelete)?.let { messages.putIfAbsent(it.id, it) }
         if (index < CHAT_PROBE_SIZE) sampled = messages.size
     }
     // Advance over tombstones and thread replies as well as visible messages.
-    return ChatPage(messages.values.toList().asReversed(), cursor.takeIf { length() == 100 }, newest, sampled)
+    return ChatPage(messages.values.toList().asReversed(), cursor.takeIf { length() == 100 }, newest, sampled, deleted)
 }
 
 internal fun JSONObject.checkRoom(roomId: String) {
