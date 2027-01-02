@@ -68,9 +68,15 @@ def _model(device, path):
     return model
 
 
+def minimum_frames(mode):
+    return 61 if mode in ("static", "stream") else 5
+
+
 def _metrics(row, mode, path):
     for key in ("frames", "peak_pss_kib"):
         _positive_int(row[key], f"{path}.{key}")
+    if row["frames"] < minimum_frames(mode):
+        raise ValueError(f"{path}.frames: insufficient sample")
     for key in ("p95_ms", "first_ms", "jank_pct"):
         value = row[key]
         if type(value) not in (int, float) or (type(value) is float and not math.isfinite(value)):

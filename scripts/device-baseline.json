@@ -1,0 +1,445 @@
+{
+  "apk_sha256": "b5f977cf85e95463fa5fa3630d36c607c080af9c9ee76985563fd7d0c15bcf48",
+  "devices": {
+    "IN2010": {
+      "device": {
+        "density": 450,
+        "height": 2400,
+        "model": "IN2010",
+        "refresh_hz": 60,
+        "sdk": 36,
+        "width": 1080
+      },
+      "medians": {
+        "boardSync": {
+          "first_ms": 228,
+          "frames": 80,
+          "jank_pct": 13.16,
+          "p95_ms": 44,
+          "peak_pss_kib": 98912,
+          "requests": 8
+        },
+        "growth": {
+          "first_ms": 194,
+          "frames": 96,
+          "jank_pct": 15.31,
+          "p95_ms": 36,
+          "peak_pss_kib": 83472,
+          "requests": 0
+        },
+        "historyView": {
+          "first_ms": 161,
+          "frames": 138,
+          "jank_pct": 14.49,
+          "p95_ms": 31,
+          "peak_pss_kib": 83684,
+          "requests": 8
+        },
+        "static": {
+          "first_ms": 266,
+          "frames": 521,
+          "jank_pct": 1.15,
+          "p95_ms": 9,
+          "peak_pss_kib": 104508,
+          "requests": 0
+        },
+        "stream": {
+          "first_ms": 257,
+          "frames": 574,
+          "jank_pct": 3.11,
+          "p95_ms": 13,
+          "peak_pss_kib": 126151,
+          "requests": 0
+        }
+      },
+      "samples": [
+        {
+          "first_ms": 819,
+          "frames": 520,
+          "jank_pct": 1.15,
+          "mode": "static",
+          "ok": true,
+          "p95_ms": 9,
+          "peak_pss_kib": 117471,
+          "requests": 0,
+          "round": 1
+        },
+        {
+          "first_ms": 333,
+          "frames": 574,
+          "jank_pct": 3.14,
+          "mode": "stream",
+          "ok": true,
+          "p95_ms": 13,
+          "peak_pss_kib": 126151,
+          "requests": 0,
+          "round": 1
+        },
+        {
+          "first_ms": 283,
+          "frames": 93,
+          "jank_pct": 15.05,
+          "mode": "growth",
+          "ok": true,
+          "p95_ms": 53,
+          "peak_pss_kib": 91872,
+          "requests": 0,
+          "round": 1
+        },
+        {
+          "first_ms": 199,
+          "frames": 138,
+          "jank_pct": 14.49,
+          "mode": "historyView",
+          "ok": true,
+          "p95_ms": 32,
+          "peak_pss_kib": 91743,
+          "requests": 8,
+          "round": 1
+        },
+        {
+          "first_ms": 416,
+          "frames": 104,
+          "jank_pct": 11.54,
+          "mode": "boardSync",
+          "ok": true,
+          "p95_ms": 48,
+          "peak_pss_kib": 98451,
+          "requests": 8,
+          "round": 1
+        },
+        {
+          "first_ms": 266,
+          "frames": 521,
+          "jank_pct": 1.15,
+          "mode": "static",
+          "ok": true,
+          "p95_ms": 9,
+          "peak_pss_kib": 104490,
+          "requests": 0,
+          "round": 2
+        },
+        {
+          "first_ms": 257,
+          "frames": 569,
+          "jank_pct": 2.99,
+          "mode": "stream",
+          "ok": true,
+          "p95_ms": 12,
+          "peak_pss_kib": 128865,
+          "requests": 0,
+          "round": 2
+        },
+        {
+          "first_ms": 190,
+          "frames": 98,
+          "jank_pct": 15.31,
+          "mode": "growth",
+          "ok": true,
+          "p95_ms": 30,
+          "peak_pss_kib": 83321,
+          "requests": 0,
+          "round": 2
+        },
+        {
+          "first_ms": 152,
+          "frames": 136,
+          "jank_pct": 14.71,
+          "mode": "historyView",
+          "ok": true,
+          "p95_ms": 31,
+          "peak_pss_kib": 83684,
+          "requests": 8,
+          "round": 2
+        },
+        {
+          "first_ms": 216,
+          "frames": 76,
+          "jank_pct": 13.16,
+          "mode": "boardSync",
+          "ok": true,
+          "p95_ms": 31,
+          "peak_pss_kib": 99096,
+          "requests": 8,
+          "round": 2
+        },
+        {
+          "first_ms": 217,
+          "frames": 523,
+          "jank_pct": 0.96,
+          "mode": "static",
+          "ok": true,
+          "p95_ms": 9,
+          "peak_pss_kib": 104508,
+          "requests": 0,
+          "round": 3
+        },
+        {
+          "first_ms": 247,
+          "frames": 579,
+          "jank_pct": 3.11,
+          "mode": "stream",
+          "ok": true,
+          "p95_ms": 13,
+          "peak_pss_kib": 117812,
+          "requests": 0,
+          "round": 3
+        },
+        {
+          "first_ms": 194,
+          "frames": 96,
+          "jank_pct": 16.67,
+          "mode": "growth",
+          "ok": true,
+          "p95_ms": 36,
+          "peak_pss_kib": 83472,
+          "requests": 0,
+          "round": 3
+        },
+        {
+          "first_ms": 161,
+          "frames": 140,
+          "jank_pct": 13.57,
+          "mode": "historyView",
+          "ok": true,
+          "p95_ms": 30,
+          "peak_pss_kib": 83672,
+          "requests": 8,
+          "round": 3
+        },
+        {
+          "first_ms": 228,
+          "frames": 80,
+          "jank_pct": 13.75,
+          "mode": "boardSync",
+          "ok": true,
+          "p95_ms": 44,
+          "peak_pss_kib": 98912,
+          "requests": 8,
+          "round": 3
+        }
+      ]
+    },
+    "TB320FC": {
+      "device": {
+        "density": 400,
+        "height": 2560,
+        "model": "TB320FC",
+        "refresh_hz": 144,
+        "sdk": 35,
+        "width": 1600
+      },
+      "medians": {
+        "boardSync": {
+          "first_ms": 203,
+          "frames": 83,
+          "jank_pct": 7.41,
+          "p95_ms": 15,
+          "peak_pss_kib": 43613,
+          "requests": 8
+        },
+        "growth": {
+          "first_ms": 196,
+          "frames": 99,
+          "jank_pct": 12.24,
+          "p95_ms": 23,
+          "peak_pss_kib": 31466,
+          "requests": 0
+        },
+        "historyView": {
+          "first_ms": 147,
+          "frames": 144,
+          "jank_pct": 13.29,
+          "p95_ms": 25,
+          "peak_pss_kib": 31438,
+          "requests": 8
+        },
+        "static": {
+          "first_ms": 239,
+          "frames": 670,
+          "jank_pct": 0.15,
+          "p95_ms": 9,
+          "peak_pss_kib": 63571,
+          "requests": 0
+        },
+        "stream": {
+          "first_ms": 225,
+          "frames": 368,
+          "jank_pct": 5.43,
+          "p95_ms": 17,
+          "peak_pss_kib": 50130,
+          "requests": 0
+        }
+      },
+      "samples": [
+        {
+          "first_ms": 313,
+          "frames": 669,
+          "jank_pct": 0.15,
+          "mode": "static",
+          "ok": true,
+          "p95_ms": 9,
+          "peak_pss_kib": 64842,
+          "requests": 0,
+          "round": 1
+        },
+        {
+          "first_ms": 231,
+          "frames": 368,
+          "jank_pct": 5.43,
+          "mode": "stream",
+          "ok": true,
+          "p95_ms": 17,
+          "peak_pss_kib": 55754,
+          "requests": 0,
+          "round": 1
+        },
+        {
+          "first_ms": 196,
+          "frames": 100,
+          "jank_pct": 11.0,
+          "mode": "growth",
+          "ok": true,
+          "p95_ms": 26,
+          "peak_pss_kib": 31466,
+          "requests": 0,
+          "round": 1
+        },
+        {
+          "first_ms": 164,
+          "frames": 144,
+          "jank_pct": 13.89,
+          "mode": "historyView",
+          "ok": true,
+          "p95_ms": 24,
+          "peak_pss_kib": 37083,
+          "requests": 8,
+          "round": 1
+        },
+        {
+          "first_ms": 200,
+          "frames": 83,
+          "jank_pct": 7.23,
+          "mode": "boardSync",
+          "ok": true,
+          "p95_ms": 14,
+          "peak_pss_kib": 43613,
+          "requests": 8,
+          "round": 1
+        },
+        {
+          "first_ms": 218,
+          "frames": 670,
+          "jank_pct": 0.15,
+          "mode": "static",
+          "ok": true,
+          "p95_ms": 9,
+          "peak_pss_kib": 63224,
+          "requests": 0,
+          "round": 2
+        },
+        {
+          "first_ms": 218,
+          "frames": 374,
+          "jank_pct": 4.55,
+          "mode": "stream",
+          "ok": true,
+          "p95_ms": 17,
+          "peak_pss_kib": 50130,
+          "requests": 0,
+          "round": 2
+        },
+        {
+          "first_ms": 196,
+          "frames": 98,
+          "jank_pct": 12.24,
+          "mode": "growth",
+          "ok": true,
+          "p95_ms": 23,
+          "peak_pss_kib": 31210,
+          "requests": 0,
+          "round": 2
+        },
+        {
+          "first_ms": 147,
+          "frames": 143,
+          "jank_pct": 13.29,
+          "mode": "historyView",
+          "ok": true,
+          "p95_ms": 26,
+          "peak_pss_kib": 31410,
+          "requests": 8,
+          "round": 2
+        },
+        {
+          "first_ms": 219,
+          "frames": 81,
+          "jank_pct": 7.41,
+          "mode": "boardSync",
+          "ok": true,
+          "p95_ms": 16,
+          "peak_pss_kib": 43755,
+          "requests": 8,
+          "round": 2
+        },
+        {
+          "first_ms": 239,
+          "frames": 670,
+          "jank_pct": 0.3,
+          "mode": "static",
+          "ok": true,
+          "p95_ms": 9,
+          "peak_pss_kib": 63571,
+          "requests": 0,
+          "round": 3
+        },
+        {
+          "first_ms": 225,
+          "frames": 364,
+          "jank_pct": 6.59,
+          "mode": "stream",
+          "ok": true,
+          "p95_ms": 15,
+          "peak_pss_kib": 50085,
+          "requests": 0,
+          "round": 3
+        },
+        {
+          "first_ms": 187,
+          "frames": 99,
+          "jank_pct": 13.13,
+          "mode": "growth",
+          "ok": true,
+          "p95_ms": 22,
+          "peak_pss_kib": 31846,
+          "requests": 0,
+          "round": 3
+        },
+        {
+          "first_ms": 134,
+          "frames": 145,
+          "jank_pct": 11.72,
+          "mode": "historyView",
+          "ok": true,
+          "p95_ms": 25,
+          "peak_pss_kib": 31438,
+          "requests": 8,
+          "round": 3
+        },
+        {
+          "first_ms": 203,
+          "frames": 90,
+          "jank_pct": 7.78,
+          "mode": "boardSync",
+          "ok": true,
+          "p95_ms": 15,
+          "peak_pss_kib": 43536,
+          "requests": 8,
+          "round": 3
+        }
+      ]
+    }
+  },
+  "schema": 1,
+  "tree": "b6f9140743f2edf5702d1e121c47fed655531aa9"
+}

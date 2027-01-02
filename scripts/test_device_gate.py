@@ -40,6 +40,15 @@ class DeviceGateTest(unittest.TestCase):
             create_baseline(candidate)
         self.assertRegex("\n".join(verify(candidate, self.base, TREE, APK)), pattern)
 
+    def test_rejects_insufficient_frames_in_one_round(self):
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                candidate = reports()
+                candidate[0]["samples"][MODES.index(mode) * 3]["frames"] = (
+                    60 if mode in ("static", "stream") else 4
+                )
+                self.reject(candidate, "frames: insufficient sample")
+
     def test_independent_snapshot_and_read_only_verification_across_builds(self):
         source = reports("c" * 40, "d" * 64)
         baseline = create_baseline(source)

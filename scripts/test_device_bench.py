@@ -69,6 +69,7 @@ class FakeAdb:
             "growth": "I/CindyLiteQA( 4242): growth=true motion=true\n",
             "historyView": "I/CindyLiteQA( 4242): historyView=true legacy=false pages=2 deferred=true total=6\n",
             "boardSync": "I/CindyLiteQA( 4242): boardSync=true requests=4\n",
+            "headers": "I/CindyLiteQA( 4242): headers=true rows=12\n",
         }
         self.gfx_out = gfx_out
         self.pss_kib = pss_kib
@@ -126,7 +127,9 @@ class FakeAdb:
             return f"package:{db.BENCH_PKG}\n" if self.installed else self.packages_out
         if cmd[:4] == ["am", "start", "-S", "-W"]:
             self.pid_calls = 0
-            if "growth" in cmd:
+            if "headers" in cmd:
+                self.current_mode = "headers"
+            elif "growth" in cmd:
                 self.current_mode = "growth"
             elif "historyView" in cmd:
                 self.current_mode = "historyView"
@@ -149,7 +152,7 @@ class FakeAdb:
                 self.gfx_resets.append(self.current_mode)
                 return ""
             return self.gfx_out
-        if cmd == ["dumpsys", "meminfo", db.BENCH_PKG]:
+        if cmd == ["dumpsys", "meminfo", "--local", db.BENCH_PKG]:
             return f"        TOTAL PSS:   {self.pss_kib}   TOTAL RSS: 120000\n"
         if cmd[:2] == ["input", "swipe"]:
             self.swipes.append(cmd)
@@ -223,6 +226,10 @@ class DeviceBenchTest(unittest.TestCase):
         # Only static and stream reset gfxinfo after warmup; QA modes keep all frames from launch.
         self.assertEqual(set(adb.gfx_resets), {"static", "stream"})
         self.assertEqual(len(adb.gfx_resets), 6)
+        pss = [cmd for cmd in adb.calls if "meminfo" in cmd]
+        self.assertGreaterEqual(len(pss), 30)
+        self.assertTrue(all("--local" in cmd for cmd in pss))
+        self.assertEqual(4, sum("headers" in args for args in adb.calls))
         by_mode = {row["mode"]: row for row in parsed["samples"] if row["round"] == 1}
         self.assertEqual(by_mode["static"]["requests"], 0)
         self.assertEqual(by_mode["stream"]["requests"], 0)
@@ -231,6 +238,17 @@ class DeviceBenchTest(unittest.TestCase):
         self.assertEqual(by_mode["boardSync"]["requests"], 4)
         self.assertEqual(adb.swipes[0][2:6], ["540", "720", "540", "1728"])
         self.assertFalse(adb.installed)
+
+    def test_layout_failure_prevents_report_and_removes_package(self):
+        adb = FakeAdb()
+        adb.qa_lines["headers"] = "I/CindyLiteQA( 4242): headers=false rows=12"
+        with self.assertRaisesRegex(db.BenchError, "Message layout failed"):
+            db.run_benchmark(
+                adb.serial, adb.model, self.apk, self.tree, self.out, adb=adb,
+                sleep=lambda _: None, apk_inspector=self.inspector, lock_dir=self.root,
+            )
+        self.assertFalse(adb.installed)
+        self.assertFalse(self.out.exists())
 
     def test_refuses_to_overwrite_existing_report(self) -> None:
         self.out.write_text("{}", encoding="utf-8")

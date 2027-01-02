@@ -20,6 +20,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && '0' || '1' }}
+      - name: Check acceptance changes using main's policy before running candidate code
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          APPROVED: ${{ vars.ANDROID_POLICY_APPROVAL }}
+        run: |
+          set -eu
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if ! git cat-file -e "$BASE:scripts/policy_guard.py"; then
+            echo "First policy installation requires explicit approval of $HEAD_SHA."
+            [[ "$APPROVED" == "$HEAD_SHA" ]]
+            exit
+          fi
+          trusted=$(mktemp -d)
+          for file in policy_guard.py junit_gate.py; do
+            git show "$BASE:scripts/$file" > "$trusted/$file"
+          done
+          python3 -E -s -B "$trusted/policy_guard.py" --base "$BASE" --head "$HEAD_SHA" \
+            ${APPROVED:+--approved "$APPROVED"}
       - name: Check the Git index and exercise the gates before starting Gradle
         run: |
           python3 -B scripts/check-public.py --all

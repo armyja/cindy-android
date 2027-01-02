@@ -24,12 +24,11 @@ import tempfile
 import time
 from typing import Callable, Iterator
 
+from device_gate import MODELS, MODES, ROUNDS, minimum_frames
+
 BENCH_PKG = "dev.armyja.cindylite.benchmark"
 PERSONAL_PKG = "dev.armyja.cindylite"
 BENCH_COMPONENT = f"{BENCH_PKG}/{BENCH_PKG}.ChatBenchmarkActivity"
-ALLOWED_MODELS = ("IN2010", "TB320FC")
-MODES = ("static", "stream", "growth", "historyView", "boardSync")
-ROUNDS = 3
 SCHEMA_VERSION = 1
 
 TREE_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -257,11 +256,11 @@ def verify_benchmark_absent(packages_out: str) -> None:
 
 
 def collect_device_info(adb: Runner, serial: str, expected_model: str) -> DeviceInfo:
-    if expected_model not in ALLOWED_MODELS:
+    if expected_model not in MODELS:
         raise BenchError("Unsupported device model")
     verify_usb_connected(adb, serial)
     model = _adb_shell(adb, serial, "getprop", "ro.product.model").strip()
-    if model != expected_model or model not in ALLOWED_MODELS:
+    if model != expected_model:
         raise BenchError("Connected device model does not match expected model")
     width, height = parse_physical_size(_adb_shell(adb, serial, "wm", "size"))
     density = parse_physical_density(_adb_shell(adb, serial, "wm", "density"))
@@ -343,6 +342,11 @@ def parse_pss_kib(output: str) -> int:
     raise BenchError("Missing PSS memory reading")
 
 
+def sample_pss(adb: Runner, serial: str) -> int:
+    # --local reads from the system side without invoking the measured app's dump callback.
+    return parse_pss_kib(_adb_shell(adb, serial, "dumpsys", "meminfo", "--local", BENCH_PKG))
+
+
 def parse_first_ms(launch_output: str) -> int:
     if "Status: ok" not in launch_output:
         raise BenchError("Benchmark activity launch failed")
@@ -362,7 +366,11 @@ def parse_qa_marker(mode: str, log_output: str) -> tuple[bool, bool, int]:
     for line in reversed(log_output.splitlines()):
         if "CindyLiteQA" not in line:
             continue
-        if mode == "growth":
+        if mode == "headers":
+            m = re.search(r"\bheaders=(true|false) rows=([0-9]+)\b", line)
+            if m:
+                return True, m.group(1) == "true" and int(m.group(2)) > 0, 0
+        elif mode == "growth":
             m = GROWTH_QA_RE.search(line)
             if m:
                 return True, m.group(1) == "true", 0
@@ -424,9 +432,28 @@ def _wait_for_qa(
         found, ok, requests = parse_qa_marker(mode, log_out)
         if found:
             return ok, requests
-        pss_samples.append(parse_pss_kib(_adb_shell(adb, serial, "dumpsys", "meminfo", BENCH_PKG)))
+        pss_samples.append(sample_pss(adb, serial))
         sleep(0.5)
     return False, 0
+
+
+def verify_headers(adb, serial, device, sleep, clock):
+    """Run real Compose geometry assertions separately, outside timed samples."""
+    wide = min(640, device.width * 160 // device.density)
+    for light, width, step in (("true", 320, 2), ("false", 320, 4),
+                               ("true", wide, 4), ("false", wide, 2)):
+        launch = _adb_shell(
+            adb, serial, "am", "start", "-S", "-W", "-n", BENCH_COMPONENT,
+            "--ez", "headers", "true", "--ez", "noMotion", "true", "--ez", "light", light,
+            "--ei", "headerWidth", str(width), "--ei", "fontStep", str(step), timeout=30.0,
+        )
+        parse_first_ms(launch)
+        pid = parse_pid(_adb_shell(adb, serial, "pidof", BENCH_PKG))
+        uid = parse_app_uid(_adb_shell(adb, serial, "ps", "-o", "UID=", "-p", str(pid)))
+        ok, _ = _wait_for_qa(adb, serial, pid, "headers", sleep, clock, [], timeout_s=10.0)
+        _verify_process_identity(adb, serial, pid, uid)
+        if not ok:
+            raise BenchError(f"Message layout failed: light={light}, width={width}, fontStep={step}")
 
 
 def run_single_sample(
@@ -449,7 +476,7 @@ def run_single_sample(
         raise BenchError(f"Benchmark not in foreground for {mode}")
 
     pss_samples: list[int] = [
-        parse_pss_kib(_adb_shell(adb, serial, "dumpsys", "meminfo", BENCH_PKG))
+        sample_pss(adb, serial)
     ]
     qa_ok = True
     requests = 0
@@ -470,14 +497,14 @@ def run_single_sample(
                 _adb_shell(adb, serial, "input", "swipe", str(x), str(y1), str(x), str(y2), "375", timeout=15.0)
                 sleep(0.21)
                 if step in (2, 5):
-                    pss_samples.append(parse_pss_kib(_adb_shell(adb, serial, "dumpsys", "meminfo", BENCH_PKG)))
+                    pss_samples.append(sample_pss(adb, serial))
             sleep(0.6)
         else:
             for _ in range(4):
                 sleep(1.25)
                 if not ensure_foreground(adb, serial):
                     raise BenchError("Benchmark lost foreground focus during stream")
-                pss_samples.append(parse_pss_kib(_adb_shell(adb, serial, "dumpsys", "meminfo", BENCH_PKG)))
+                pss_samples.append(sample_pss(adb, serial))
     else:
         qa_ok, requests = _wait_for_qa(adb, serial, pid, mode, sleep, clock, pss_samples)
 
@@ -485,8 +512,8 @@ def run_single_sample(
         raise BenchError(f"Benchmark lost foreground focus before sampling {mode}")
     _verify_process_identity(adb, serial, pid, uid)
 
-    pss_samples.append(parse_pss_kib(_adb_shell(adb, serial, "dumpsys", "meminfo", BENCH_PKG)))
-    min_frames = 61 if mode in ("static", "stream") else 5
+    pss_samples.append(sample_pss(adb, serial))
+    min_frames = minimum_frames(mode)
     frames, p95_ms, jank_pct = parse_gfxinfo(
         _adb_shell(adb, serial, "dumpsys", "gfxinfo", BENCH_PKG, timeout=15.0),
         min_frames=min_frames,
@@ -551,7 +578,7 @@ def run_benchmark(
     apk_inspector: Callable[[Path], str] = inspect_apk,
     lock_dir: Path | None = None,
 ) -> dict[str, object]:
-    if model not in ALLOWED_MODELS:
+    if model not in MODELS:
         raise BenchError("Model must be IN2010 or TB320FC")
     if not SERIAL_RE.match(serial):
         raise BenchError("Invalid device serial format")
@@ -570,13 +597,15 @@ def run_benchmark(
         try:
             adb(["-s", serial, "install", str(apk_path)], 60.0)
             installed_by_us = True
-            for round_index in range(1, ROUNDS + 1):
+            for round_index in ROUNDS:
                 for mode in MODES:
                     samples.append(
                         run_single_sample(
                             adb, serial, device, mode, round_index, sleep=sleep, clock=clock
                         )
                     )
+            if all(row["ok"] for row in samples):
+                verify_headers(adb, serial, device, sleep, clock)
         except BaseException as exc:
             primary_error = exc
         finally:
@@ -621,7 +650,7 @@ def main(argv: list[str] | None = None) -> int:
         print(redact_serial(str(exc), args.serial), file=sys.stderr)
         return 2
     samples = report.get("samples", [])
-    if not isinstance(samples, list) or len(samples) != len(MODES) * ROUNDS:
+    if not isinstance(samples, list) or len(samples) != len(MODES) * len(ROUNDS):
         return 1
     if any(not isinstance(row, dict) or row.get("ok") is not True for row in samples):
         return 1
