@@ -37,6 +37,7 @@ class GroupStateTest : LocalizedTest() {
     @Volatile private var owner = "account"
     @Volatile private var role = "member"
     @Volatile private var directoryPicture: String? = null
+    @Volatile private var directoryDenied = false
     @Volatile private var deletable = false
     @Volatile private var loseReceipt = false
     @Volatile private var compactReceipt = false
@@ -115,7 +116,8 @@ class GroupStateTest : LocalizedTest() {
             }
             else -> JSONObject()
         }
-        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("mock")
+        val code = if (directoryDenied && path == "$endpoint/members") 403 else 200
+        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(code).message("mock")
             .body(response.toString().toResponseBody()).build()
     }.build()
     private val api = ChatApi(http, { owner }) { gate?.await(); "fake" }
@@ -186,6 +188,35 @@ class GroupStateTest : LocalizedTest() {
             assertTrue(state.messages.isEmpty())
             assertTrue(state.groupLines.isEmpty())
             assertTrue(state.directory.isEmpty())
+        } finally { state.clear() }
+    }
+
+    @Test fun deniedMembersEvictsTheRestoredDirectoryEvenWhenHistoryStillRefreshes() = runTest {
+        directoryPicture = PRESET_LIZI
+        val state = open()
+        try {
+            state.ensureMembers()
+            settle(state)
+            assertTrue(state.directoryVerified)
+            state.close()
+            directoryDenied = true
+            state.open(ConversationTarget(group = group))
+            assertEquals(PRESET_LIZI, state.groupAvatar(peer))
+            assertFalse(state.directoryVerified)
+            state.ensureMembers()
+            settle(state)
+            assertFalse(state.directoryVerified)
+            assertTrue(state.directory.isEmpty())
+            assertNull(state.groupAvatar(peer))
+            rows[1].put("revision", 2)
+            state.refresh(quiet = true)
+            settle(state)
+            state.close()
+            gate = CompletableDeferred()
+            state.open(ConversationTarget(group = group))
+            assertTrue(state.messages.isEmpty())
+            assertTrue(state.directory.isEmpty())
+            assertNull(state.groupAvatar(peer))
         } finally { state.clear() }
     }
 
