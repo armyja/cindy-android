@@ -12,14 +12,16 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 
 private val cardInset = 6.dp
-internal val sourceHeaderHeight = 32.dp
+private val titleGap = 4.dp
 
 /** One logical source message owns its header, selection, preview and full text.
  * Its neighbours and the list edge are spaced by the timeline, not by the card. */
@@ -64,12 +66,14 @@ internal fun SourceMessageCard(
                 })
             }
         ) {
-            // Overflow is known after text measurement. Toggle in place without inserting a footer.
+            // Size to one title line or the icon. Put the separation *between* title and
+            // body, so centring a short label can't add half a button above the title.
+            val titleLine = with(LocalDensity.current) { 16.sp.toDp() }.coerceAtLeast(16.dp)
             MessageHeader(part.createdAt, expanded.takeIf { showToggle }, ::toggle,
-                Modifier.heightIn(min = sourceHeaderHeight), action = trailing) {
+                Modifier.heightIn(min = titleLine), action = trailing) {
                 title(id)
             }
-            Box(Modifier.fillMaxWidth().padding(end = 8.dp)
+            Box(Modifier.fillMaxWidth().padding(end = 8.dp, top = titleGap)
                 .workerCardTapToggle(showToggle, id to expanded, ::toggle)
                 .semantics { if (showToggle) onClick(foldLabel(expanded)) { toggle(); true } }
             ) {

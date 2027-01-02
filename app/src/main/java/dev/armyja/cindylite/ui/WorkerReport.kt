@@ -5,7 +5,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -162,9 +161,9 @@ internal fun WorkerReportPart(
                 Box(Modifier.fillMaxWidth()
                     .clickable(role = Role.Button, onClickLabel = tr(R.string.automation_open)) {
                         openAutomation(part)
-                    }.heightIn(min = sourceHeaderHeight), contentAlignment = Alignment.Center) {
+                    }, contentAlignment = Alignment.Center) {
                     Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, tr(R.string.automation_details),
-                        Modifier.size(18.dp), tint = bar)
+                        Modifier.size(16.dp), tint = bar)
                 }
             }
         }

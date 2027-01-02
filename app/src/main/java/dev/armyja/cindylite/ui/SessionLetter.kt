@@ -62,7 +62,7 @@ internal fun SessionLetterHeading(
         onLongClick = openInfo,
         onClick = click
     )
-    Row(interactive.heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(interactive, verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.AutoMirrored.Rounded.Send, null, Modifier.size(14.dp), tint = color)
         Spacer(Modifier.width(5.dp))
         Text(title, Modifier.weight(1f, fill = false), fontSize = 12.sp, lineHeight = 16.sp,

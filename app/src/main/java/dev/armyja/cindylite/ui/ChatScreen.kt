@@ -1314,8 +1314,11 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                     }
                     else -> null
                 }
+                // Keep the same line for a live CJK label and the final Latin author.
+                val authorLine = with(LocalDensity.current) { 18.sp.toDp() }
                 MessageHeader(part.createdAt, part.fold?.open,
                     onToggle = if (part.fold == null) null else ({ onReplyToggle?.invoke(part) }),
+                    modifier = Modifier.heightIn(min = authorLine),
                     outgoing = user, action = headerAction) {
                     if (groupLine != null && room != null) {
                         MemberAvatar(groupLine.author.ifBlank { label }, room.senderAvatar(groupLine), 21.dp)

@@ -8,7 +8,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -55,9 +54,7 @@ internal fun MessageHeader(
     action: (@Composable () -> Unit)? = null,
     title: @Composable RowScope.() -> Unit
 ) {
-    // Allow for CJK fallback glyphs when a live reply replaces the Latin author.
-    val line = with(LocalDensity.current) { 18.sp.toDp() }
-    val header = modifier.fillMaxWidth().heightIn(min = line)
+    val header = modifier.fillMaxWidth()
     if (!outgoing && createdAt <= 0 && expanded == null && action == null) {
         Row(header, verticalAlignment = Alignment.CenterVertically, content = title)
         return
