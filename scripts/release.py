@@ -130,15 +130,23 @@ def same_tree(left, right):
     return run("git", "rev-parse", left + "^{tree}") == run("git", "rev-parse", right + "^{tree}")
 
 
+def verify_signing_identity(output):
+    # Build Tools 37 labels v3 signers by scheme. Require one signer and one pinned digest.
+    counts = [line for line in output.splitlines() if line.startswith("Number of signers:")]
+    digests = [line for line in output.splitlines() if "certificate SHA-256 digest:" in line]
+    require(counts == ["Number of signers: 1"] and len(digests) == 1 and digests[0] in {
+        f"Signer #1 certificate SHA-256 digest: {CERT}",
+        f"V3.0 Signer: certificate SHA-256 digest: {CERT}",
+    }, "Unexpected APK signing identity")
+
+
 def check_apk(path, tag, code, sha):
     require(0 < path.stat().st_size <= MAX_APK, "Invalid APK size")
     tools = Path(os.environ["ANDROID_HOME"]) / "build-tools"
     choices = [p for p in tools.glob("*") if re.fullmatch(r"\d+\.\d+\.\d+", p.name)]
     require(choices, "Install Android SDK build tools")
     sdk = max(choices, key=lambda p: tuple(map(int, p.name.split("."))))
-    certs = run(sdk / "apksigner", "verify", "--print-certs", path)
-    fingerprints = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]+)$", certs, re.M)
-    require(fingerprints == [CERT], "Unexpected APK signing identity")
+    verify_signing_identity(run(sdk / "apksigner", "verify", "--verbose", "--print-certs", path))
     info = run(sdk / "aapt", "dump", "badging", path)
     expected = f"package: name='dev.armyja.cindylite' versionCode='{code}' versionName='{tag[1:]}'"
     require(info.startswith(expected + " ") and "application-debuggable" not in info and
