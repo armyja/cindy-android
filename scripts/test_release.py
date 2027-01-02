@@ -190,3 +190,26 @@ class PublishTest(TestCase):
         with self.assertRaises(ValueError):
             r.publish(False)
         self.assertFalse(self.writes)
+
+
+class SigningIdentityTest(TestCase):
+    def test_sdk_35_and_37_accept_the_same_single_pinned_signer(self):
+        for label in ("Signer #1", "V3.0 Signer:"):
+            with self.subTest(label=label):
+                r.verify_signing_identity(
+                    f"Verifies\nNumber of signers: 1\n{label} certificate SHA-256 digest: {r.CERT}\n"
+                    f"{label} public key SHA-256 digest: {DIGEST}\n"
+                )
+
+    def test_wrong_missing_ambiguous_or_unknown_signer_is_rejected(self):
+        count = "Number of signers: 1\n"
+        old = f"Signer #1 certificate SHA-256 digest: {r.CERT}\n"
+        new = f"V3.0 Signer: certificate SHA-256 digest: {r.CERT}\n"
+        for output in (
+            "", count, new, count + count + new, "Number of signers: 2\n" + new,
+            count + old.replace(r.CERT, DIGEST), count + new.replace(r.CERT, DIGEST),
+            count + new + old, count + new + new, count + new + old.replace("#1", "#2"),
+            count + new.replace("V3.0", "Unknown"), count + new.replace("certificate", "public key"),
+        ):
+            with self.subTest(output=output), self.assertRaisesRegex(ValueError, "signing identity"):
+                r.verify_signing_identity(output)
