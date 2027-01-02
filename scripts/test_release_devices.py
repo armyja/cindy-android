@@ -57,7 +57,8 @@ def make_report(model, tree=TREE, apk_sha=BENCH_SHA, p95=10, requests_board=8):
                 "p95_ms": p95, "jank_pct": 0.5, "first_ms": 300,
                 "peak_pss_kib": 80000, "requests": req,
             })
-    return {"schema": 1, "tree": tree, "apk_sha256": apk_sha, "device": device, "samples": samples}
+    return {"schema": 1, "profile": device_gate.PROFILE, "tree": tree,
+            "apk_sha256": apk_sha, "device": device, "samples": samples}
 
 
 def make_run(sha=SHA, repo=r.REPO, run_id=RUN_ID, attempt=RUN_ATTEMPT):

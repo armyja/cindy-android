@@ -152,7 +152,7 @@ class FakeAdb:
                 self.gfx_resets.append(self.current_mode)
                 return ""
             return self.gfx_out
-        if cmd == ["dumpsys", "meminfo", "--local", db.BENCH_PKG]:
+        if cmd == ["dumpsys", "meminfo", db.BENCH_PKG]:
             return f"        TOTAL PSS:   {self.pss_kib}   TOTAL RSS: 120000\n"
         if cmd[:2] == ["input", "swipe"]:
             self.swipes.append(cmd)
@@ -228,7 +228,8 @@ class DeviceBenchTest(unittest.TestCase):
         self.assertEqual(len(adb.gfx_resets), 6)
         pss = [cmd for cmd in adb.calls if "meminfo" in cmd]
         self.assertGreaterEqual(len(pss), 30)
-        self.assertTrue(all("--local" in cmd for cmd in pss))
+        self.assertTrue(all(cmd == ["-s", adb.serial, "shell", "dumpsys", "meminfo", db.BENCH_PKG] for cmd in pss))
+        self.assertFalse(any("--local" in cmd for cmd in pss))
         self.assertEqual(4, sum("headers" in args for args in adb.calls))
         by_mode = {row["mode"]: row for row in parsed["samples"] if row["round"] == 1}
         self.assertEqual(by_mode["static"]["requests"], 0)
@@ -348,6 +349,113 @@ class DeviceBenchTest(unittest.TestCase):
                         adb=adb, sleep=lambda _: None, apk_inspector=self.inspector, lock_dir=self.root,
                     )
                 self.assertFalse(adb.installed)
+
+    def test_standard_meminfo_guard_rejects_local_and_extra_flags(self) -> None:
+        db.verify_pss_command(("dumpsys", "meminfo", db.BENCH_PKG))
+        for bad_cmd in (
+            ("dumpsys", "meminfo", "--local", db.BENCH_PKG),
+            ("dumpsys", "meminfo", "-a", db.BENCH_PKG),
+            ("dumpsys", "meminfo", "-S", db.BENCH_PKG),
+            ("dumpsys", "meminfo", db.PERSONAL_PKG),
+            ("dumpsys", "meminfo"),
+        ):
+            with self.subTest(bad_cmd=bad_cmd):
+                with self.assertRaises(db.BenchError):
+                    db.verify_pss_command(bad_cmd)
+
+        orig_cmd = db.PSS_CMD
+        try:
+            db.PSS_CMD = ("dumpsys", "meminfo", "--local", db.BENCH_PKG)
+            with self.assertRaises(db.BenchError):
+                db.sample_pss(FakeAdb(), "FAKEUSB123")
+        finally:
+            db.PSS_CMD = orig_cmd
+
+    def test_pss_polling_uses_fixed_ticks_without_catch_up_bursts(self):
+        adb = FakeAdb()
+        adb.current_mode = "growth"
+        at = [0.0]
+        probes = []
+
+        def advance(seconds):
+            at[0] += seconds
+
+        def slow_tools(args, timeout):
+            if "logcat" in args and len(probes) < 3:
+                advance(0.1)
+                return ""
+            if "meminfo" in args:
+                probes.append(at[0])
+                advance(0.7 if len(probes) == 2 else 0.1)
+            return adb(args, timeout)
+
+        samples = []
+        self.assertEqual((True, 0), db._wait_for_qa(
+            slow_tools, adb.serial, 4242, "growth", advance, lambda: at[0], samples
+        ))
+        self.assertEqual([0.5, 1.0, 2.0], probes)
+        self.assertEqual([adb.pss_kib] * 3, samples)
+
+    def test_strict_growth_motion_and_history_view_counts(self) -> None:
+        # Valid growth requires both growth=true and motion=true.
+        self.assertEqual(
+            db.parse_qa_marker("growth", "I/CindyLiteQA( 1): growth=true motion=true\n"),
+            (True, True, 0),
+        )
+        for line in (
+            "I/CindyLiteQA( 1): growth=true\n",
+            "I/CindyLiteQA( 1): growth=true motion=false\n",
+            "I/CindyLiteQA( 1): growth=true motion=yes\n",
+            "I/CindyLiteQA( 1): growth=false motion=true\n",
+            "I/CindyLiteQA( 1): growth=true motion=true motion=false\n",
+            "I/CindyLiteQA( 1): growth=maybe motion=true\n",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(db.parse_qa_marker("growth", line), (True, False, 0))
+
+        # Invalid newer marker must not fall through to an older passing line.
+        self.assertEqual(
+            db.parse_qa_marker(
+                "growth",
+                "I/CindyLiteQA( 1): growth=true motion=true\n"
+                "I/CindyLiteQA( 1): growth=true motion=false\n",
+            ),
+            (True, False, 0),
+        )
+
+        # historyView requires pages=2 AND total=6 separately, not just sum == 8.
+        self.assertEqual(
+            db.parse_qa_marker(
+                "historyView",
+                "I/CindyLiteQA( 1): historyView=true legacy=false pages=2 deferred=true total=6\n",
+            ),
+            (True, True, 8),
+        )
+        for line, expected_reqs in (
+            ("I/CindyLiteQA( 1): historyView=true legacy=false pages=3 total=5\n", 8),
+            ("I/CindyLiteQA( 1): historyView=true legacy=false pages=1 total=7\n", 8),
+            ("I/CindyLiteQA( 1): historyView=true legacy=false pages=0 total=8\n", 8),
+            ("I/CindyLiteQA( 1): historyView=true legacy=false pages=2 total=5\n", 7),
+            ("I/CindyLiteQA( 1): historyView=true legacy=true pages=2 total=6\n", 8),
+            ("I/CindyLiteQA( 1): historyView=true legacy=false pages=2\n", 0),
+            ("I/CindyLiteQA( 1): historyView=true legacy=false pages=two total=6\n", 0),
+            ("I/CindyLiteQA( 1): historyView=true legacy=false pages=-2 total=10\n", 0),
+            ("I/CindyLiteQA( 1): historyView=true legacy=false pages=2 pages=2 total=6\n", 0),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(db.parse_qa_marker("historyView", line), (True, False, expected_reqs))
+
+        # Malformed headers/boardSync markers must fail loudly rather than skip.
+        for mode, line in (
+            ("headers", "I/CindyLiteQA( 1): headers=true\n"),
+            ("headers", "I/CindyLiteQA( 1): headers=true rows=0\n"),
+            ("headers", "I/CindyLiteQA( 1): headers=true rows=abc\n"),
+            ("boardSync", "I/CindyLiteQA( 1): boardSync=true\n"),
+            ("boardSync", "I/CindyLiteQA( 1): boardSync=true requests=-1\n"),
+            ("boardSync", "I/CindyLiteQA( 1): boardSync=true requests=NaN\n"),
+        ):
+            with self.subTest(mode=mode, line=line):
+                self.assertEqual(db.parse_qa_marker(mode, line), (True, False, 0))
 
     def test_exclusive_device_lock_and_serial_redaction(self) -> None:
         with db.device_lock("TB320FC", self.root):

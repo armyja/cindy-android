@@ -46,7 +46,7 @@ def canonical_json(value):
 def sanitize_report(report):
     """Return a strict schema-v1 report copy containing only approved metrics."""
     _require(type(report) is dict, "Device report must be a JSON object")
-    expected_top = ("schema", "tree", "apk_sha256", "device", "samples")
+    expected_top = ("schema", "tree", "apk_sha256", "device", "samples", "profile")
     _require(set(report.keys()) == set(expected_top), "Unexpected device report fields")
     device = report["device"]
     _require(type(device) is dict, "Device metadata must be a JSON object")
@@ -63,6 +63,7 @@ def sanitize_report(report):
         clean_samples.append({k: row[k] for k in sample_keys})
     return {
         "schema": report["schema"],
+        "profile": report["profile"],
         "tree": report["tree"],
         "apk_sha256": report["apk_sha256"],
         "device": {k: device[k] for k in device_keys},

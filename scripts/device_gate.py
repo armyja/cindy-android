@@ -17,6 +17,7 @@ import sys
 
 
 MODELS = ("IN2010", "TB320FC")
+PROFILE = "standard-meminfo-cold-qa-headers-v1"
 MODES = ("static", "stream", "growth", "historyView", "boardSync")
 ROUNDS = (1, 2, 3)
 CONFIG = ("width", "height", "density", "sdk", "refresh_hz")
@@ -130,7 +131,9 @@ def _snapshot(reports):
     devices = {}
     for index, report in enumerate(reports):
         path = f"reports[{index}]"
-        _header(report, path, "device", "samples")
+        _header(report, path, "device", "samples", "profile")
+        if report["profile"] != PROFILE:
+            raise ValueError(f"{path}.profile: incompatible collection method")
         model = _model(report["device"], f"{path}.device")
         if model in devices:
             raise ValueError(f"{path}.device.model: duplicate {model}")

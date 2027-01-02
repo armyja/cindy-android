@@ -6,7 +6,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import mock_open, patch
 
-from device_gate import create_baseline, load_json, main, verify
+from device_gate import PROFILE, create_baseline, load_json, main, verify
 
 
 TREE, APK = "a" * 40, "b" * 64
@@ -18,7 +18,7 @@ def reports(tree=TREE, apk=APK):
         dict(model="IN2010", width=1080, height=2400, density=450, sdk=31, refresh_hz=60),
         dict(model="TB320FC", width=1600, height=2560, density=360, sdk=34, refresh_hz=120),
     ]
-    return [dict(schema=1, tree=tree, apk_sha256=apk, device=device, samples=[
+    return [dict(schema=1, profile=PROFILE, tree=tree, apk_sha256=apk, device=device, samples=[
         dict(mode=mode, round=number, ok=True, frames=600, p95_ms=8, jank_pct=0.16,
              first_ms=340, peak_pss_kib=85000, requests={"historyView": 8, "boardSync": 4}.get(mode, 0))
         for mode in MODES for number in (1, 2, 3)
@@ -115,6 +115,9 @@ class DeviceGateTest(unittest.TestCase):
         self.assertEqual(["reports.tree", "reports.apk_sha256"], [s.split(":")[0] for s in errors])
 
     def test_exact_schema_and_device_configuration(self):
+        candidate = reports()
+        candidate[0]["profile"] = "local-meminfo"
+        self.reject(candidate, "profile")
         for invalid in (None, True, False, 1.0, 2, "1"):
             candidate = reports()
             candidate[0]["schema"] = invalid

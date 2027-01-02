@@ -24,7 +24,7 @@ import tempfile
 import time
 from typing import Callable, Iterator
 
-from device_gate import MODELS, MODES, ROUNDS, minimum_frames
+from device_gate import MODELS, MODES, PROFILE, ROUNDS, minimum_frames
 
 BENCH_PKG = "dev.armyja.cindylite.benchmark"
 PERSONAL_PKG = "dev.armyja.cindylite"
@@ -60,11 +60,10 @@ PSS_PATTERNS = (
     re.compile(r"TOTAL PSS:\s*(\d+)"),
     re.compile(r"^\s*TOTAL\s+(\d+)\s+\d+", re.MULTILINE),
 )
-GROWTH_QA_RE = re.compile(r"\bgrowth=(true|false)\b")
-HISTORY_VIEW_QA_RE = re.compile(
-    r"\bhistoryView=(true|false)\b.*?\blegacy=(true|false)\b.*?\bpages=(\d+)\b.*?\btotal=(\d+)\b"
-)
-BOARD_SYNC_QA_RE = re.compile(r"\bboardSync=(true|false)\b.*?\brequests=(\d+)\b")
+PSS_CMD = ("dumpsys", "meminfo", BENCH_PKG)
+HISTORY_VIEW_PAGES = 2
+HISTORY_VIEW_TOTAL = 6
+QA_TOKEN_RE = re.compile(r"(?<!\S)([a-zA-Z]+)=([^\s]*)")
 
 Runner = Callable[[list[str], float], str]
 
@@ -342,9 +341,16 @@ def parse_pss_kib(output: str) -> int:
     raise BenchError("Missing PSS memory reading")
 
 
+def verify_pss_command(cmd: tuple[str, ...] | list[str]) -> None:
+    """Prevent mixing incompatible dumpsys meminfo flags such as --local."""
+    if tuple(cmd) != ("dumpsys", "meminfo", BENCH_PKG):
+        raise BenchError("Incompatible meminfo command; must use standard dumpsys meminfo")
+
+
 def sample_pss(adb: Runner, serial: str) -> int:
-    # --local reads from the system side without invoking the measured app's dump callback.
-    return parse_pss_kib(_adb_shell(adb, serial, "dumpsys", "meminfo", "--local", BENCH_PKG))
+    # Keep the same measurement as the baseline. --local changes reported PSS.
+    verify_pss_command(PSS_CMD)
+    return parse_pss_kib(_adb_shell(adb, serial, *PSS_CMD))
 
 
 def parse_first_ms(launch_output: str) -> int:
@@ -360,32 +366,38 @@ def parse_first_ms(launch_output: str) -> int:
 
 
 def parse_qa_marker(mode: str, log_output: str) -> tuple[bool, bool, int]:
-    """Return (found, ok, requests) strictly from the current PID's CindyLiteQA marker."""
+    """Use only the latest marker. Missing or duplicate fields must never pass."""
     if mode in ("static", "stream"):
         return True, True, 0
+    if mode not in ("headers", "growth", "historyView", "boardSync"):
+        raise BenchError("Unknown benchmark mode")
     for line in reversed(log_output.splitlines()):
         if "CindyLiteQA" not in line:
             continue
+        fields = {}
+        for key, value in QA_TOKEN_RE.findall(line):
+            fields[key] = None if key in fields else value
+        if mode not in fields:
+            continue
+
+        def count(key):
+            value = fields.get(key)
+            return int(value) if value and re.fullmatch(r"[0-9]{1,9}", value) else None
+
+        passed = fields[mode] == "true"
         if mode == "headers":
-            m = re.search(r"\bheaders=(true|false) rows=([0-9]+)\b", line)
-            if m:
-                return True, m.group(1) == "true" and int(m.group(2)) > 0, 0
-        elif mode == "growth":
-            m = GROWTH_QA_RE.search(line)
-            if m:
-                return True, m.group(1) == "true", 0
-        elif mode == "historyView":
-            m = HISTORY_VIEW_QA_RE.search(line)
-            if m:
-                ok = m.group(1) == "true" and m.group(2) == "false"
-                return True, ok, int(m.group(3)) + int(m.group(4))
-        elif mode == "boardSync":
-            m = BOARD_SYNC_QA_RE.search(line)
-            if m:
-                reqs = int(m.group(2))
-                return True, m.group(1) == "true" and reqs > 0, reqs
-        else:
-            raise BenchError("Unknown benchmark mode")
+            return True, passed and (count("rows") or 0) > 0, 0
+        if mode == "growth":
+            return True, passed and fields.get("motion") == "true", 0
+        if mode == "historyView":
+            pages, total = count("pages"), count("total")
+            if pages is None or total is None:
+                return True, False, 0
+            ok = (passed and fields.get("legacy") == "false" and
+                  pages == HISTORY_VIEW_PAGES and total == HISTORY_VIEW_TOTAL)
+            return True, ok, pages + total
+        requests = count("requests") or 0
+        return True, passed and requests > 0, requests
     return False, False, 0
 
 
@@ -421,7 +433,9 @@ def _wait_for_qa(
     pss_samples: list[int],
     timeout_s: float = 25.0,
 ) -> tuple[bool, int]:
-    deadline = clock() + timeout_s
+    start = clock()
+    deadline = start + timeout_s
+    tick = start
     while clock() <= deadline:
         if not ensure_foreground(adb, serial):
             raise BenchError(f"Benchmark lost foreground focus during {mode}")
@@ -432,8 +446,14 @@ def _wait_for_qa(
         found, ok, requests = parse_qa_marker(mode, log_out)
         if found:
             return ok, requests
-        pss_samples.append(sample_pss(adb, serial))
-        sleep(0.5)
+        # Anchor probes to a monotonic clock. Skip missed ticks instead of bursts.
+        now = clock()
+        tick = max(tick + 0.5, start + (int((now - start) / 0.5) + 1) * 0.5)
+        if tick > deadline:
+            break
+        sleep(max(0.0, tick - now))
+        if mode != "headers":
+            pss_samples.append(sample_pss(adb, serial))
     return False, 0
 
 
@@ -465,6 +485,9 @@ def run_single_sample(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, object]:
+    if mode == "growth":
+        # Separate the previous streaming process teardown from cold-start frames.
+        sleep(1.0)
     launch_out = _adb_shell(
         adb, serial, "am", "start", "-S", "-W", "-n", BENCH_COMPONENT, *_mode_extras(mode),
         timeout=30.0,
@@ -475,9 +498,7 @@ def run_single_sample(
     if not ensure_foreground(adb, serial):
         raise BenchError(f"Benchmark not in foreground for {mode}")
 
-    pss_samples: list[int] = [
-        sample_pss(adb, serial)
-    ]
+    pss_samples = [sample_pss(adb, serial)]
     qa_ok = True
     requests = 0
     if mode in ("static", "stream"):
@@ -621,6 +642,7 @@ def run_benchmark(
             raise BenchError(f"Cleanup verification failed: {'; '.join(cleanup_errors)}")
         report: dict[str, object] = {
             "schema": SCHEMA_VERSION,
+            "profile": PROFILE,
             "tree": tree,
             "apk_sha256": apk_sha256,
             "device": device.to_json(),
