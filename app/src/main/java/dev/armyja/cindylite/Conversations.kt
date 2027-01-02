@@ -283,14 +283,19 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
             try {
                 var state = positions[room]
                 if (state == null) {
-                    val fetched = api.visitReads(owner, room, actorId, clearBoundary)
+                    val fetched = api.visitReads(owner, room, actorId, clearBoundary, actorsById)
                     currentCoroutineContext().ensureActive()
                     if (!sameAccount(owner)) {
                         if (partner != null && root == null)
                             rollbackOptimistic(owner, partner, room, line.seq.toBigInteger())
                         return@launch
                     }
-                    val merged = fetched?.preserving(positions[room]) ?: positions[room]
+                    if (actorId == null && fetched != null && target === current &&
+                        roomId == room && root == null && thread == null && ready) {
+                        snippets[room] = ChatSnippet(null, messages.lastOrNull()?.let { lines[it.id] },
+                            faces = fetched.faces, memberPictures = fetched.pictures)
+                    }
+                    val merged = fetched?.reads?.preserving(positions[room]) ?: positions[room]
                     if (merged != null) {
                         val next = merged.timeline(root, visibleLines).preserving(merged)
                         positions[room] = next
@@ -450,9 +455,12 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
     internal fun ensureMembers() {
         if (panels.directory == null) loadMembers()
     }
-    internal fun groupAvatar(id: String): String? = directory[id]?.avatar ?: actorsById[id]?.avatar
+    private fun memberPicture(id: String): String? = directory[id]?.avatar ?:
+        target?.group?.let { snippets[it.id]?.memberPictures?.get(id) }
+    internal fun groupAvatar(id: String): String? = memberPicture(id) ?: actorsById[id]?.avatar
     internal fun senderAvatar(line: ChatLine): String? =
-        if (target?.group?.id == line.roomId && line.roomId != null) groupAvatar(line.authorId) ?: line.authorAvatar
+        if (target?.group?.id == line.roomId && line.roomId != null)
+            memberPicture(line.authorId) ?: line.authorAvatar ?: actorsById[line.authorId]?.avatar
         else null
     internal val membersLoading get() = panels.membersLoading
     internal val membersError get() = panels.membersError
@@ -730,7 +738,7 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
             main?.let { if (parent in it.lines) main = it.copy(lines = it.lines + (parent to updated)) }
         } else {
             snippets[room] = ChatSnippet(null, messages.lastOrNull()?.let { lines[it.id] },
-                faces = snippets[room]?.faces.orEmpty())
+                faces = snippets[room]?.faces.orEmpty(), memberPictures = snippets[room]?.memberPictures.orEmpty())
             recent.put(key(current), messages, cursor)
         }
     }
@@ -885,7 +893,7 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                     val old = snippets[room.id]
                     if (roomId == room.id) continue
                     try {
-                        val fresh = api.readSnippet(directory, room, actorIds)
+                        val fresh = api.readSnippet(directory, room, actorIds, actorsById)
                         api.checkOwner(directory.owner)
                         // A successful send or a room refresh wins over an older list request.
                         if (roomId == room.id || snippets[room.id] !== old) continue
@@ -1197,7 +1205,7 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                     sampleSize = page.sampleSize
                     if (root == null && (!poll || !unchanged))
                         snippets[room] = ChatSnippet(current.actor?.id, visible.lastOrNull(), clearedAt = boundary,
-                            faces = snippets[room]?.faces.orEmpty())
+                            faces = snippets[room]?.faces.orEmpty(), memberPictures = snippets[room]?.memberPictures.orEmpty())
                 }
                 if (!poll || !unchanged) {
                     messages = merged
@@ -1397,7 +1405,7 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                 if (root == null) {
                     if (messages.lastOrNull()?.id == receipt.id)
                         snippets[room] = ChatSnippet(current.actor?.id, receipt, clearedAt = boundary,
-                            faces = snippets[room]?.faces.orEmpty())
+                            faces = snippets[room]?.faces.orEmpty(), memberPictures = snippets[room]?.memberPictures.orEmpty())
                     recent.put(key(current), messages, cursor)
                 }
                 if (edit != null) restore(beforeEdit ?: RoomDraft())

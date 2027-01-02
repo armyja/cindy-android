@@ -76,7 +76,13 @@ private class GroupSample : Interceptor {
             me -> "我"
             mika -> "Mika"
             else -> "小林"
-        }).put("state", "joined").put("role", "member")
+        }).put("state", "joined").put("role", "member").apply {
+            when (who) {
+                me -> put("defaultAvatarUrl", "cindy://avatar/preset/cindy")
+                mika -> put("avatarUrl", "👩🏽‍💻")
+                peer -> put("groupAvatar", "cindy://avatar/preset/dash")
+            }
+        }
     private fun message(n: Int, who: String, text: String) = JSONObject().put("id", id(n))
         .put("seq", n.toString()).put("authorId", who).put("author", member(who)).put("revision", 1)
         .put("createdAt", Instant.now().toString()).put("conversationId", id(500))

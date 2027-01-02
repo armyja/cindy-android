@@ -134,6 +134,7 @@
     <string name="chat_expand_tools">Expand tool history</string>
     <string name="chat_card_fallback">[Open the official Cindy app to view interactive content]</string>
     <string name="chat_me">Me</string>
+    <string name="chat_member_picture">Avatar for %1$s</string>
     <string name="chat_replying">Cindy · Replying</string>
     <string name="chat_copy_error">Could not copy message</string>
     <string name="chat_copy">Copy message</string>

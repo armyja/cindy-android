@@ -44,7 +44,9 @@ internal fun GroupMemberSuggestions(
 ) {
     val group = state.target?.group ?: return
     val members = state.members
-    val avatars = remember(members, state.actors) { members.associate { it.id to state.groupAvatar(it.id) } }
+    val avatars by remember(state) {
+        derivedStateOf { state.members.associate { it.id to state.groupAvatar(it.id) } }
+    }
     LifecycleStartEffect(state, group.id) {
         state.ensureMembers()
         onStopOrDispose { }
@@ -80,7 +82,7 @@ internal fun MemberSuggestions(
                         onChoose(member)
                     }.heightIn(min = 48.dp).padding(start = 14.dp, end = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        BuddyAvatar(member.name, avatars[member.id], 30.dp)
+                        MemberAvatar(member.name, avatars[member.id], 30.dp)
                         Text(member.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyLarge)
                         val badge = when {
@@ -261,7 +263,7 @@ private fun ThreadRow(thread: ChatThread, avatar: String?, clock: DateTimeFormat
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = open)
         .heightIn(min = 54.dp).padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        BuddyAvatar(root.author.ifBlank { root.sender() }, avatar, 30.dp)
+        MemberAvatar(root.author.ifBlank { root.sender() }, avatar, 30.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(summary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -299,7 +301,7 @@ internal fun GroupThreadHeader(root: ChatLine, onBack: (() -> Unit)? = null, sta
             expanded = true
         }.heightIn(min = 48.dp).padding(start = if (onBack == null) 16.dp else 0.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BuddyAvatar(root.author.ifBlank { sender }, state?.senderAvatar(root), 28.dp)
+            MemberAvatar(root.author.ifBlank { sender }, state?.senderAvatar(root), 28.dp)
             Column(Modifier.weight(1f)) {
                 Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)

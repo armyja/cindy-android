@@ -60,7 +60,7 @@ internal class GroupPages(
         membersError = null
         memberRequest = scope.launch {
             try {
-                val rows = api.members(room)
+                val rows = membersWithRetry(room)
                 ensureActive()
                 if (room != currentRoom()) return@launch
                 manager = rows.any { it.mine && it.role in setOf("owner", "admin") }
@@ -76,6 +76,22 @@ internal class GroupPages(
                 membersError = e.displayMessage()
             } finally {
                 if (isActive) membersLoading = false
+            }
+        }
+    }
+
+    private suspend fun membersWithRetry(room: String): List<ChatMember> {
+        var attempt = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            if (room != currentRoom()) return emptyList()
+            try {
+                return api.members(room)
+            } catch (error: ChatError) {
+                val transient = (error.status == 0 && error.code == "NETWORK") ||
+                    error.status == 408 || error.status in 500..599
+                if (!transient || attempt >= 2) throw error
+                delay(if (attempt++ == 0) 800L else 2_400L)
             }
         }
     }

@@ -91,16 +91,6 @@ internal fun JSONObject.group(id: String) = ChatGroup(
     if (opt("kind") == "group") groupPicture() else null
 )
 
-internal fun JSONObject.groupPicture(): String? =
-    dev.armyja.cindylite.auth.publicAvatarUrl(field("avatar"))?.toString()
-
-/** Same public image hosts as the roster. A single emoji can also be an avatar. */
-internal fun JSONObject.memberPicture(): String? {
-    val avatar = field("avatar")?.trim()
-    return groupPicture() ?: dev.armyja.cindylite.auth.publicAvatarUrl(field("avatarUrl"))?.toString()
-        ?: avatar?.takeIf { it.length <= 8 && it.isNotEmpty() && it.codePointCount(0, it.length) == 1 }
-}
-
 internal fun JSONArray.chatPage(self: String, before: String?, roomId: String, threadRootId: String? = null,
                                supportsDelete: Boolean = false): ChatPage {
     if (length() > 100) invalidResponse()

@@ -108,7 +108,7 @@ class ChatPreviewsTest : LocalizedTest() {
         assertNull(room.group(direct).avatar)
         assertTrue(snapshot.groupFaces(self).isEmpty())
         room.put("kind", "group").put("avatar", "$picture?signature=unknown")
-        assertNull(room.group(group).avatar)
+        assertEquals("$picture?signature=unknown", room.group(group).avatar)
     }
 
     @Test fun rosterReadsOnlyJoinedRoomsAndReusesMatchingHeads() = runBlocking {

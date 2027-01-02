@@ -1,7 +1,6 @@
 package dev.armyja.cindylite.im
 
 import dev.armyja.cindylite.R
-import dev.armyja.cindylite.auth.publicAvatarUrl
 import dev.armyja.cindylite.tasks.previewLine
 import dev.armyja.cindylite.tr
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +19,7 @@ internal data class RoomHead(
 internal data class GroupFace(val name: String, val avatar: String?)
 
 /** Use only members of the verified snapshot. A missing picture needs no extra roster request. */
-internal fun JSONObject.groupFaces(self: String): List<GroupFace> {
+internal fun JSONObject.groupFaces(self: String, actors: Map<String, CompanionActor> = emptyMap()): List<GroupFace> {
     val room = optJSONObject("room") ?: return emptyList()
     if (room.opt("kind") != "group") return emptyList()
     room.groupPicture()?.let { return listOf(GroupFace(room.optString("name"), it)) }
@@ -31,11 +30,10 @@ internal fun JSONObject.groupFaces(self: String): List<GroupFace> {
         for (i in 0 until members.length()) {
             val member = members.optJSONObject(i) ?: continue
             if (member.opt("kind") != kind || member.opt("state") != "joined" || member.optBoolean("assistant")) continue
+            if (!member.isNull("conversationId") && member.opt("conversationId") != room.opt("id")) continue
             val id = member.opt("id") as? String ?: continue
             if (!chatUuid.matches(id) || !seen.add(id)) continue
-            val avatar = sequenceOf("groupAvatar", "avatar", "defaultAvatarUrl").mapNotNull {
-                publicAvatarUrl(member.opt(it) as? String)?.toString()
-            }.firstOrNull()
+            val avatar = member.memberPicture() ?: chatPicture(actors[id]?.avatar)
             val name = sequenceOf("nickname", "displayName", "name").mapNotNull { member.opt(it) as? String }
                 .firstOrNull { it.isNotBlank() }.orEmpty().take(96)
             if (name.isNotBlank() || avatar != null) faces.add(GroupFace(name, avatar))
@@ -53,7 +51,8 @@ internal class ChatSnippet(
     val clearedAt: Long = 0L,
     val reads: ChatReads? = null,
     val partnerReadAt: Long? = null,
-    val faces: List<GroupFace> = emptyList()
+    val faces: List<GroupFace> = emptyList(),
+    val memberPictures: Map<String, String> = emptyMap()
 ) {
     val messageId = line?.id
     val createdAt = line?.createdAt ?: 0L
@@ -72,7 +71,7 @@ internal class ChatSnippet(
 
 /** Discover existing direct rooms by verified membership. Roster reads must never create a room. */
 internal suspend fun ChatApi.readSnippet(
-    directory: ChatDirectory, room: RoomHead, actorIds: Set<String>
+    directory: ChatDirectory, room: RoomHead, actorIds: Set<String>, actors: Map<String, CompanionActor> = emptyMap()
 ): ChatSnippet = withContext(Dispatchers.Default) {
     val owner = directory.owner
     val self = directory.self
@@ -92,7 +91,7 @@ internal suspend fun ChatApi.readSnippet(
             latestMainMessage(owner, room.id, self) else null
         val visible = if (preview != null && last == null) lines + preview else lines
         return@withContext ChatSnippet(null, preview, room, reads = ChatReads.from(data, room.id, null, visible),
-            faces = data.groupFaces(self))
+            faces = data.groupFaces(self, actors), memberPictures = data.snapshotPictures(room.id))
     }
     if (last == null) return@withContext ChatSnippet(actorId, null, room,
         reads = ChatReads.from(data, room.id, actorId, emptyList()))
@@ -110,11 +109,15 @@ internal suspend fun ChatApi.readSnippet(
     ChatSnippet(actorId, last.takeIf { it.createdAt > boundary }, room, boundary, reads, seen)
 }
 
-// A room can be opened before either preview reader reaches it. Only fetch its read
-// capability on first visibility, never during periodic message probes.
+internal class VisitSnapshot(
+    val reads: ChatReads?, val pictures: Map<String, String>, val faces: List<GroupFace>
+)
+
+// A room can be opened before either preview reader reaches it. Reuse the same
+// verified snapshot for display-only faces without another directory request.
 internal suspend fun ChatApi.visitReads(
-    owner: String, room: String, actorId: String?, boundary: Long
-): ChatReads? = withContext(Dispatchers.Default) {
+    owner: String, room: String, actorId: String?, boundary: Long, actors: Map<String, CompanionActor>
+): VisitSnapshot? = withContext(Dispatchers.Default) {
     checkOwner(owner)
     if (!chatUuid.matches(room) || actorId != null && !chatUuid.matches(actorId)) invalidRequest()
     val self = me()
@@ -123,7 +126,9 @@ internal suspend fun ChatApi.visitReads(
         if (data.directPeer(room, self, setOf(actorId)) != actorId) return@withContext null
     } else data.checkGroup(room, self)
     val lines = data.snapshotLines(room, self, actorId).filter { it.createdAt > boundary }
-    ChatReads.from(data, room, actorId, lines)
+    VisitSnapshot(ChatReads.from(data, room, actorId, lines),
+        if (actorId == null) data.snapshotPictures(room) else emptyMap(),
+        if (actorId == null) data.groupFaces(self, actors) else emptyList())
 }
 
 private fun JSONObject.snapshotLines(room: String, self: String, actorId: String?): List<ChatLine> {

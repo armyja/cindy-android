@@ -1,6 +1,7 @@
 package dev.armyja.cindylite.ui
 
 import dev.armyja.cindylite.auth.accountAvatarUrl
+import dev.armyja.cindylite.im.chatAvatarUrl
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -14,6 +15,11 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -26,6 +32,51 @@ class BuddyAvatarTest {
     private val url = "https://hotfix.cindy.app$path".toHttpUrl()
     private var now = 1_750_000_000_000L
     @get:Rule val temp = TemporaryFolder()
+
+    @Test fun visibleChatPhotosShareRetriesAndNeverPublishAsAccount() = runTest {
+        val photo = "https://photo.example.org/u?v=1".toHttpUrl()
+        for (succeed in listOf(true, false)) {
+            var calls = 0
+            val cache = ThumbnailCache<String>(files = { AvatarFiles(temp.newFolder()) },
+                fetch = {
+                    calls++
+                    if (calls < 3 || !succeed) throw java.io.IOException()
+                    "ok"
+                },
+                encode = { null }, decode = { null }, dispatcher = StandardTestDispatcher(testScheduler),
+                clock = { testScheduler.currentTime }, validate = ::chatAvatarUrl)
+            val results = List(30) { async { cache.visiblePicture(photo) } }.map { it.await() }
+            assertEquals(setOf(if (succeed) "ok" else null), results.toSet())
+            assertEquals(results.first(), cache.visiblePicture(photo))
+            assertEquals(3, calls)
+            assertNull(cache.profile.value)
+            cache.cancel()
+        }
+    }
+
+    @Test fun redirectValidatesEachHopAndDropsAllHeaders() {
+        fun read(vararg locations: String): Int {
+            var calls = 0
+            val client = OkHttpClient.Builder().addInterceptor(AvatarRedirects).addInterceptor { chain ->
+                val request = chain.request()
+                assertEquals("GET", request.method)
+                assertEquals(0, request.headers.size)
+                val next = locations.getOrNull(calls++)
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .apply { if (next != null) header("Location", next) }
+                    .code(if (next != null) 302 else 200).message("mock").body("".toResponseBody()).build()
+            }.build()
+            client.newCall(Request.Builder().url(url).header("X-Private", "fixture").build())
+                .execute().use { assertEquals(200, it.code) }
+            return calls
+        }
+        assertEquals(3, read("/resized", "https://img.example.org/view?w=128"))
+        for (location in listOf("//name@cdn.example.org/a", "http://cdn.example.org/",
+            "https://[::1]/a", "https://localhost/a", "https://127.0.0.1/a", "//@example.org/a")) {
+            assertThrows(java.io.IOException::class.java) { read("/ok", location) }
+        }
+        assertThrows(java.io.IOException::class.java) { read("/a", "/b", "/c", "/d") }
+    }
 
     // Replace Android bitmap I/O with a deterministic codec. No host or credentials are used.
     private fun TestScope.cache(dir: File, prior: Job? = null, fetch: suspend (HttpUrl) -> String?) =

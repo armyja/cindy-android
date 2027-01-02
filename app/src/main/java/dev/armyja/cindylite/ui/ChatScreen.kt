@@ -1320,7 +1320,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                 Row(authorLine, verticalAlignment = Alignment.CenterVertically) {
                     if (user) FoldButton()
                     if (groupLine != null && room != null) {
-                        BuddyAvatar(groupLine.author.ifBlank { label }, room.senderAvatar(groupLine), 21.dp)
+                        MemberAvatar(groupLine.author.ifBlank { label }, room.senderAvatar(groupLine), 21.dp)
                         Spacer(Modifier.width(5.dp))
                     }
                     Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp,

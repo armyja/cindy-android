@@ -50,6 +50,8 @@ required = {
     "dev.armyja.cindylite.im.ChatPollingTest",
     "dev.armyja.cindylite.im.CompanionStreamTest",
     "dev.armyja.cindylite.im.GroupStateTest",
+    "dev.armyja.cindylite.im.ChatAvatarsTest",
+    "dev.armyja.cindylite.ui.BuddyAvatarTest",
     "dev.armyja.cindylite.im.GroupTopicsTest",
     "dev.armyja.cindylite.tasks.AutomationTriggerTest",
     "dev.armyja.cindylite.tasks.BoardRefreshTest",

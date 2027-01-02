@@ -179,7 +179,7 @@ class GroupStateTest : LocalizedTest() {
             val line = requireNotNull(state.line(id(2)))
             assertEquals(avatar, state.senderAvatar(line))
             assertNull(state.senderAvatar(line.copy(roomId = "unrelated")))
-            assertNull(JSONObject().put("avatar", "https://example.org/x.png").memberPicture())
+            assertEquals("https://example.org/x.png", JSONObject().put("avatar", "https://example.org/x.png").memberPicture())
             assertEquals("🌸", JSONObject().put("avatar", "🌸").memberPicture())
             state.close()
             assertTrue(state.directory.isEmpty())

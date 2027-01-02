@@ -134,6 +134,7 @@
     <string name="chat_expand_tools">展开工具记录</string>
     <string name="chat_card_fallback">［请在官方客户端查看互动内容］</string>
     <string name="chat_me">我</string>
+    <string name="chat_member_picture">%1$s 的头像</string>
     <string name="chat_replying">Cindy · 正在回复</string>
     <string name="chat_copy_error">无法复制消息</string>
     <string name="chat_copy">复制消息</string>

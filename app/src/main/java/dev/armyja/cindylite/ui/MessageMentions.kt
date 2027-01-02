@@ -116,7 +116,7 @@ internal fun GroupMessageBody(state: Conversations, row: ChatLine, text: String,
             LiteDropdownMenu(true, { selected = null }, shape = RoundedCornerShape(18.dp)) {
                 Row(Modifier.widthIn(max = 280.dp).padding(horizontal = 14.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    BuddyAvatar(member.name, state.groupAvatar(member.id), 36.dp)
+                    MemberAvatar(member.name, state.groupAvatar(member.id), 36.dp)
                     Column(Modifier.weight(1f, fill = false)) {
                         Text(member.name, style = MaterialTheme.typography.titleSmall,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)

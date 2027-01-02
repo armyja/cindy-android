@@ -30,7 +30,7 @@ internal fun parseCompanions(value: Any): List<CompanionActor> {
         val bot = (row.opt("externalId") as? String)?.takeIf { it.isNotBlank() } ?: continue
         val home = (row.opt("homeDeviceId") as? String)?.takeIf { it.isNotBlank() } ?: continue
         val name = (row.opt("name") as? String).orEmpty().trim().ifEmpty { tr(R.string.lite_buddy) }
-        val avatar = (row.opt("avatar") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val avatar = row.memberPicture() ?: (row.opt("avatar") as? String)?.trim()?.takeIf { it.isNotEmpty() }
         // A migrated bot can have more than one row. Match the directory's last active home.
         homes[bot] = CompanionActor(id, bot, name, home, avatar)
     }
