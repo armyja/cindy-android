@@ -58,7 +58,11 @@ private val playable = setOf("mp4", "m4v", "mov", "3gp", "webm", "mkv")
 private val downloadable = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp",
     "rtf", "epub", "pages", "numbers", "key", "zip", "7z", "tar", "gz")
 private val documents = setOf("txt", "log", "json", "csv", "xml", "yaml", "yml", "toml", "diff", "patch",
-    "js", "jsx", "ts", "tsx", "html", "css", "java", "kt", "kts", "swift", "py", "go", "rs", "c", "cpp", "h", "sh")
+    "js", "jsx", "ts", "tsx", "html", "css", "java", "kt", "kts", "swift", "py", "go", "rs", "c", "cpp", "h", "sh",
+    "ps1", "psm1", "psd1", "bat", "cmd", "bash", "zsh", "fish", "jsonl", "jsonc", "json5", "ndjson",
+    "ini", "conf", "cfg", "properties", "gradle", "cmake", "sql", "sln", "csproj", "fsproj", "vbproj",
+    "cs", "fs", "vb", "props", "targets", "xaml", "config", "hpp", "cc", "mjs", "cjs", "tsv")
+private val textNames = setOf("dockerfile", "makefile", "gnumakefile", "cmakelists.txt", "gemfile", "rakefile")
 
 private fun fileType(name: String): String? = when (name.substringAfterLast('.', "").lowercase()) {
     in markdown -> "text/markdown"
@@ -66,7 +70,11 @@ private fun fileType(name: String): String? = when (name.substringAfterLast('.',
     in documents -> "text/plain"
     in playable -> "video"
     in downloadable -> "download"
-    else -> if (isVideoFile(name)) "download" else null
+    else -> when {
+        name.lowercase() in textNames -> "text/plain"
+        isVideoFile(name) -> "download"
+        else -> null
+    }
 }
 
 internal fun ComputerFile.canPreview() = kind == ComputerFileKind.FILE && fileType(name) != null
@@ -95,17 +103,31 @@ internal fun decodePath(raw: String): String? {
 }
 
 /** Decode Markdown destinations once. Names returned by the computer are always literal. */
-internal fun computerLinkPath(raw: String): String? {
-    if (raw.startsWith("file:///", ignoreCase = true)) return computerPath(raw)
+internal fun computerLinkPath(raw: String, workdir: String? = null): String? {
+    if (raw.startsWith("file://", ignoreCase = true)) return computerPath(raw)
     if (!raw.startsWith('/') && !raw.startsWith('~') && !drive.containsMatchIn(raw)) return null
-    return decodePath(raw)?.let(::literalPath)
+    val path = decodePath(raw) ?: return null
+    // Interpret /D:/ only in links. A POSIX host may have a literal directory named D:.
+    val windows = workdir == null || drive.containsMatchIn(workdir)
+    return literalPath(if (windows && path.startsWith('/') && drive.containsMatchIn(path.drop(1))) path.drop(1) else path)
 }
 
 internal fun computerPath(raw: String): String? {
-    if (!raw.startsWith("file:///", ignoreCase = true)) return literalPath(raw)
-    val path = decodePath(raw.drop("file://".length)) ?: return null
-    if ('\\' in path) return null
-    val local = if (drive.containsMatchIn(path.drop(1))) path.drop(1) else path
+    if (!raw.startsWith("file://", ignoreCase = true)) return literalPath(raw)
+    val suffix = raw.drop("file://".length)
+    // Only a literal localhost or a drive letter may occupy the authority position.
+    val target = when {
+        suffix.startsWith("localhost/", ignoreCase = true) ->
+            suffix.drop("localhost".length).takeUnless { it.startsWith("//") } ?: return null
+        suffix.startsWith('/') || drive.containsMatchIn(suffix) -> suffix
+        else -> return null
+    }
+    val path = decodePath(target) ?: return null
+    val local = when {
+        path.startsWith("//") && drive.containsMatchIn(path.drop(2)) -> path.drop(2)
+        path.startsWith('/') && drive.containsMatchIn(path.drop(1)) -> path.drop(1)
+        else -> path
+    }
     return literalPath(local)
 }
 
@@ -244,6 +266,7 @@ internal class ComputerFiles(
     }
 
     private suspend fun preview(path: String): ComputerLocation {
+        if (!path.allowedPath()) throw ComputerFilesIssue(R.string.computer_files_denied, false)
         val separator = if (drive.containsMatchIn(path)) '\\' else '/'
         val name = path.substringAfterLast(separator)
         val type = fileType(name) ?: throw ComputerFilesIssue(R.string.computer_files_not_folder, false)
@@ -261,7 +284,6 @@ internal class ComputerFiles(
         val size = (stat.opt("size") as? Number)?.toDouble() ?: invalidResult()
         if (size !in 0.0..9007199254740991.0 || size.toLong().toDouble() != size) invalidResult()
         if (type == "video" || type == "download") {
-            if (!path.allowedPath()) throw ComputerFilesIssue(R.string.computer_files_denied, false)
             if (size.toLong() !in 1..MAX_DELIVERED_FILE_BYTES) throw ComputerFilesIssue(R.string.computer_files_large, false)
             return ComputerBinary(path, name, size.toLong(), stat.opt("mtimeMs") as? Number,
                 type == "video" && size <= MAX_VIDEO_BYTES)

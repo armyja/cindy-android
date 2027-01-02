@@ -281,16 +281,18 @@ internal class WorkerInterventionEngine(
         if (issue != null) issue = null
     }
 
-    fun addFile(preview: WorkerPreview, file: TaskAttachment) {
-        if (busy || selection?.matches(preview) != true || !fileTransferAllowed()) return
-        val next = files + file
-        try {
-            validateAttachments(next)
-            files = next
-            issue = null
-        } catch (invalid: IllegalArgumentException) {
-            issue = invalid.message
+    fun addFiles(preview: WorkerPreview, incoming: List<TaskAttachment>): AttachmentBatch<TaskAttachment> {
+        if (busy || selection?.matches(preview) != true || !fileTransferAllowed() || incoming.isEmpty()) {
+            return AttachmentBatch(emptyList())
         }
+        val batch = fitAttachmentBatch(files, incoming)
+        if (batch.accepted.isNotEmpty()) files = files + batch.accepted
+        issue = batch.error
+        return batch
+    }
+
+    fun addFile(preview: WorkerPreview, file: TaskAttachment) {
+        addFiles(preview, listOf(file))
     }
 
     fun removeFile(preview: WorkerPreview, file: TaskAttachment) {

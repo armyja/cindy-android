@@ -194,10 +194,13 @@ internal fun TaskComposer(
     val colors = MaterialTheme.colorScheme
     val files = vm?.attachments.orEmpty()
     val remaining = TaskAttachment.MAX_BYTES - files.sumOf { it.bytes.size }
-    val picked: (TaskAttachment) -> Unit = { if (vm?.selected?.id == task.id) vm.addAttachment(it) }
+    val remainingCount = (TaskAttachment.MAX_COUNT - files.size).coerceAtLeast(0)
+    val scopeKey = vm?.let { listOf(it.account, it.computer?.id, it.page, it.readingBuddy, task.id) }
+    val pickedSingle: (TaskAttachment) -> Unit = { if (vm?.selected?.id == task.id && !sending) vm.addAttachment(it) }
+    val pickedBatch: (List<TaskAttachment>) -> Unit = { if (vm?.selected?.id == task.id && !sending) vm.addAttachments(it) }
     val report: (String) -> Unit = { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
-    val attach = rememberAttachmentPicker(remaining, picked, report, allowVideo = true)
-    val camera = rememberTaskCamera(remaining, picked, report)
+    val attach = rememberAttachmentsPicker(remaining, remainingCount, pickedBatch, report, allowVideo = true, scopeKey = scopeKey)
+    val camera = rememberTaskCamera(remaining, pickedSingle, report)
     val rpc = vm?.sessionRpc
     val modes = remember(rpc) { rpc?.let(::TaskModes) }
     val label = composerModelLabel(task.model.ifBlank { task.agent }, task.effort)

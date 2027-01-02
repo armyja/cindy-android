@@ -21,9 +21,8 @@ internal fun chatPath(raw: String, workdir: String?): String? {
         value.startsWith("xdt-file://open?path=") && '&' !in value && '#' !in value ->
             deliveredFilePath(value)?.let(::computerPath)
         value.startsWith("xdt-file:///") -> computerPath(value.removePrefix("xdt-"))
-        value.startsWith("file:///", true) -> computerPath(value)
-        value.startsWith('/') || value.startsWith('~') || drivePrefix.containsMatchIn(value) ->
-            computerLinkPath(value)
+        value.startsWith("file://", true) || value.startsWith('/') || value.startsWith('~') ||
+            drivePrefix.containsMatchIn(value) -> computerLinkPath(value, workdir)
         else -> relativePath(value, workdir)
     } ?: return null
     if (encoded.containsMatchIn(path) || path.any { it in "<>|*?\"" } ||
@@ -125,14 +124,15 @@ internal class PathSpans(private val workdir: String?) {
             if (token == "/" || token == "./" || token == "../") continue
             // An unquoted absolute filename can contain spaces. Keep this lookahead short,
             // and never join two independent paths or a path with an unrelated sentence.
-            if ((token.startsWith('/') || token.startsWith("~/") || drivePrefix.containsMatchIn(token)) &&
+            if ((token.startsWith('/') || token.startsWith("~/") || token.startsWith("file://", true) ||
+                    drivePrefix.containsMatchIn(token)) &&
                 !token.endsWith('/') && '.' !in token.substringAfterLast('/').substringAfterLast('\\') &&
                 i < until && text[i] == ' ') {
                 var next = i
                 while (next < minOf(until, i + 160) && text[next] == ' ') {
                     next++
                     if (next == until || text[next] in "/~. " || text.getOrNull(next + 1) == ':') break
-                    while (next < until && !text[next].separator() && text[next] != ':') next++
+                    while (next < until && next <= i + 160 && !text[next].separator()) next++
                     if (next > i + 160) break
                     val longer = text.substring(start, next).trimEnd('.')
                     if (longer.substringAfterLast('/').substringAfterLast('\\').contains('.')) {

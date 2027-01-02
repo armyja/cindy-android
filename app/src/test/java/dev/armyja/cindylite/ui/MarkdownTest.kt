@@ -16,17 +16,21 @@ class MarkdownTest {
     @Test fun unavailableOrRejectedPathTargetsRemainReadable() {
         fun render(paths: PathSpans?, value: String) = buildAnnotatedString {
             append("see ")
-            appendPathLink(paths, "link", value, "[link]($value)")
+            appendPathLink(paths, "link", value)
         }.text
-        assertEquals("see [link](</demo/>)", render(null, "</demo/>"))
-        assertEquals("see [link](manual.pdf)", render(null, "manual.pdf"))
-        assertEquals("see [link](v1.2)", render(PathSpans("/demo"), "v1.2"))
+        assertEquals("see link", render(null, "</demo/>"))
+        assertEquals("see link", render(null, "manual.pdf"))
+        val rejected = PathSpans("/demo")
+        assertEquals("see link", render(rejected, "v1.2"))
+        assertTrue(rejected.spans.isEmpty())
         val paths = PathSpans("/demo")
         assertEquals("see link", render(paths, "manual.pdf"))
         assertEquals("/demo/manual.pdf", paths.spans.single().path)
         assertEquals(4, paths.spans.single().start)
         repeat(15) { render(paths, "manual.pdf") }
-        assertEquals("see [link](extra.pdf)", render(paths, "extra.pdf"))
+        assertEquals("see link", render(paths, "extra.pdf"))
+        assertEquals(16, paths.spans.size)
+        assertFalse(paths.spans.any { it.path.endsWith("extra.pdf") })
     }
 
     @Test fun touchSelectionRemovesOnlyThePathClickInterceptorAndKeepsOffsets() {

@@ -21,7 +21,7 @@ internal fun ConversationLinks(vm: LiteModel, content: @Composable () -> Unit) {
             TaskPaths(task?.workingDir, if (enabled) vm.taskFiles() else null)
         }
     } else null
-    val supported = room || paths?.files != null
+    val supported = paths?.files != null || room && source != null && !vm.signingOut && !vm.verifyingLink
     var path by remember(visit, source?.id, vm.page, paths, vm.account, vm.encrypted) { mutableStateOf<String?>(null) }
     val open: ((String) -> Unit)? = if (!supported) null else { requested ->
         if (source == null || vm.verifyingLink || vm.visit !== visit || paths?.files?.active() == false) {

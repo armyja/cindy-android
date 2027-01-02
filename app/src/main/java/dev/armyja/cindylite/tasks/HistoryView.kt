@@ -15,7 +15,8 @@ data class HistoryWork(
     val images: List<String> = emptyList(), val messageCount: Int? = null,
     val contentRevision: String? = null, val lastToolName: String? = null,
     val lastToolKey: String? = null, val lastToolLabel: String? = null,
-    val hasRunningTools: Boolean = false
+    val hasRunningTools: Boolean = false,
+    internal val hasThinkingTail: Boolean = false
 ) {
     // A completed batch may still own background processes. Only isStreaming
     // drives the heading clock. Unsettled tools can still be active in details.
@@ -53,23 +54,35 @@ private fun JSONObject.summary(session: String): HistoryWork {
         ?.filter { it.opt("kind") == "image" && it.isNull("source") }
         ?.mapNotNull { it.string("url")?.takeIf(::isManagedImageUrl) }
         ?.distinct()?.take(4)?.toList().orEmpty()
-    // Only inspect the tail. A trailing thought cannot be replaced with an earlier
-    // command. Discard the descriptor, including any diff or arguments, here.
-    val last = optJSONArray("lines")?.let { it.optJSONObject(it.length() - 1) }
-        ?.takeIf { it.string("kind") == "tool" }
-    val toolName = last?.string("toolName")
-        ?.takeIf { it.length <= 128 && it.none(Char::isISOControl) }
-    val toolKey = if (toolName == null) null else last.string("key")
-        ?.takeIf { it.length <= 256 && it.none(Char::isISOControl) }
-    val label = toolName?.let { name ->
-        val descriptor = last.optJSONObject("descriptor")
-        workToolLabel(name, descriptor) ?: if (last.isNull("descriptor") &&
-            (isSummaryEnvelope(name) || genericToolLabel(name).kind in setOf(ToolKind.PLUGIN, ToolKind.OTHER))
-        ) {
-            cleanToolSummary(last.opt("toolSummary"))
-                ?.takeUnless { it == genericToolLabel(name).action }
-        } else null
+    // Walk backwards past trailing thinking rows only; stop at the first non-thinking
+    // row so an invalid tool or unknown row never falls back to an older summary.
+    // hasThinkingTail is true ONLY when the summary lines are pure thinking rows.
+    val lines = optJSONArray("lines")
+    var sawThinking = false
+    var pureThinking = false
+    var last: JSONObject? = null
+    if (lines != null && lines.length() > 0) {
+        var index = lines.length() - 1
+        while (index >= 0) {
+            val item = lines.optJSONObject(index) ?: break
+            val kind = item.string("kind")
+            if (kind == "thinking") {
+                sawThinking = true
+                index--
+                continue
+            }
+            if (kind == "tool") last = item
+            break
+        }
+        pureThinking = sawThinking && index < 0
     }
+    val tailTool = last
+    val toolName = tailTool?.string("toolName")
+        ?.takeIf { it.length <= MAX_SUMMARY_NAME_CHARS && it.none(Char::isISOControl) }
+    val toolKey = if (tailTool == null || toolName == null) null else tailTool.string("key")
+        ?.takeIf { it.length <= 256 && it.none(Char::isISOControl) }
+    val label = if (tailTool == null || toolName == null) null
+        else workLineLabel(toolName, tailTool.opt("descriptor"), tailTool.opt("toolSummary"))
     return HistoryWork(session, identifier("key"), identifier("firstMessageId"), identifier("lastMessageId"),
         contextNumber("startedAtMs") ?: 0L, contextNumber("endedAtMs") ?: 0L,
         opt("isStreaming") == true,
@@ -77,7 +90,9 @@ private fun JSONObject.summary(session: String): HistoryWork {
         string("revision").orEmpty(),
         optionalId("firstStoredMessageId"), optionalId("lastStoredMessageId"), liveIds, optionalId("parentToolUseId"), images,
         contextNumber("messageCount")?.takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt(),
-        optionalId("contentRevision"), toolName, toolKey, label, hasRunningTools = opt("hasRunningTools") == true)
+        optionalId("contentRevision"), toolName, toolKey, label,
+        hasRunningTools = opt("hasRunningTools") == true,
+        hasThinkingTail = pureThinking)
 }
 
 class WorkPatch internal constructor(val base: String, val work: HistoryWork)

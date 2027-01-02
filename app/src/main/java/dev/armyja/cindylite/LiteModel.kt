@@ -3409,15 +3409,14 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         job.start()
     }
 
-    fun addAttachment(file: TaskAttachment) {
-        if (!encrypted || sending || page != Page.CHAT || readingBuddy) return
-        when {
-            attachments.size >= TaskAttachment.MAX_COUNT -> notices.trySend(tr(R.string.lite_too_many_files))
-            attachments.sumOf { it.bytes.size } + file.bytes.size > TaskAttachment.MAX_BYTES ->
-                notices.trySend(tr(R.string.lite_file_size_limit))
-            else -> attachments = attachments + file
-        }
+    fun addAttachments(incoming: List<TaskAttachment>) {
+        if (!encrypted || sending || page != Page.CHAT || readingBuddy || incoming.isEmpty()) return
+        val batch = fitAttachmentBatch(attachments, incoming)
+        if (batch.accepted.isNotEmpty()) attachments = attachments + batch.accepted
+        batch.error?.let(notices::trySend)
     }
+
+    fun addAttachment(file: TaskAttachment) = addAttachments(listOf(file))
 
     fun removeAttachment(file: TaskAttachment) {
         if (!sending) attachments = attachments - file
@@ -4334,10 +4333,14 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
     internal fun setWorkerInputDraft(preview: WorkerPreview, value: String, tags: List<BuddyReference> = emptyList()) =
         workerInput.updateDraft(preview, value, tags)
 
-    internal fun addWorkerFile(preview: WorkerPreview, file: TaskAttachment) {
-        if (encrypted && !signingOut && workerPreview?.target == preview.target) {
-            workerInput.addFile(preview, file)
-        }
+    internal fun addWorkerFiles(preview: WorkerPreview, incoming: List<TaskAttachment>) {
+        if (!encrypted || signingOut || incoming.isEmpty()) return
+        val current = workerPreview ?: return
+        if (current.token != preview.token || current.leadSessionId != preview.leadSessionId ||
+            current.worker.id != preview.worker.id || current.worker.sessionId != preview.worker.sessionId ||
+            current.target != preview.target
+        ) return
+        workerInput.addFiles(preview, incoming)
     }
 
     internal fun removeWorkerFile(preview: WorkerPreview, file: TaskAttachment) = workerInput.removeFile(preview, file)

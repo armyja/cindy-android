@@ -117,7 +117,10 @@ class TaskPreviewsTest : LocalizedTest() {
         assertEquals("编辑文件", cache.resolve(key, task, listOf(row)).preview)
         val lines = payload.getJSONObject("item").getJSONObject("summary").getJSONArray("lines")
         lines.put(JSONObject("""{"kind":"thinking","text":"private"}"""))
-        assertNull(payload.workPatch("s")!!.work.lastToolName)
+        val afterThinking = requireNotNull(payload.workPatch("s")).work
+        assertEquals("Edit", afterThinking.lastToolName)
+        assertFalse(afterThinking.hasThinkingTail)
+        assertEquals("编辑文件", row.copy(work = afterThinking).previewText())
         assertEquals("工作记录", row.copy(work = patch.work.copy(lastToolName = "private")).previewText())
     }
 
@@ -134,7 +137,8 @@ class TaskPreviewsTest : LocalizedTest() {
         val row = Message("a", "work", "", 55, work = patch.work)
         assertEquals("git status", cache.resolve(key, task, listOf(row)).preview)
         summary.getJSONArray("lines").put(JSONObject("""{"kind":"thinking","text":"hidden"}"""))
-        assertEquals("工作记录", row.copy(work = requireNotNull(payload.workPatch("s")).work).previewText())
+        val withThinking = requireNotNull(payload.workPatch("s")).work
+        assertEquals("git status", row.copy(work = withThinking).previewText())
     }
 
     @Test fun boundCreatedMessageAndAttachmentOnlyReceiptUpdateTheRow() {
@@ -245,13 +249,14 @@ class TaskPreviewsTest : LocalizedTest() {
         cache.push(key, task, listOf(TaskChange("s", previewTool = ToolCall("p2", "u2", "Edit", null))))
         assertEquals("编辑文件", cache.displayed(key, task))
 
-        // Trailing thinking clears tool label back to working/work log.
+        // Trailing thinking keeps the previous safe tool label for the same work.
         cache.push(key, task, listOf(TaskChange("s", previewTool = ToolCall("p3", "u3", "Bash",
             """{"command":"git status"}"""))))
         assertEquals("git status", cache.displayed(key, task))
-        val thinkingTail = first.copy(revision = "r4", lastToolName = null, lastToolKey = null, lastToolLabel = null)
+        val thinkingTail = first.copy(revision = "r4", firstId = "p3", lastId = "p3",
+            lastToolName = null, lastToolKey = null, lastToolLabel = null, hasThinkingTail = true)
         cache.push(key, task, listOf(TaskChange("s", workPatch = WorkPatch("r3", thinkingTail), historyOnly = true)))
-        assertEquals("正在工作", cache.displayed(key, task))
+        assertEquals("git status", cache.displayed(key, task))
 
         // Assistant text clears tool state completely.
         cache.push(key, task, listOf(TaskChange("s", text = "完成", messageId = "a1")))

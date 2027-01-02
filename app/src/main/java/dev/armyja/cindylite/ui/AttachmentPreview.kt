@@ -115,14 +115,24 @@ internal fun AttachmentPreview(file: TaskAttachment, onRemove: (() -> Unit)? = n
                                description: String? = null,
                                thumbnailOverlay: (@Composable BoxScope.() -> Unit)? = null,
                                photoOverlay: (@Composable BoxScope.() -> Unit)? = null,
-                               onRetry: (() -> Unit)? = null) {
+                               onRetry: (() -> Unit)? = null,
+                               onSize: ((PictureSize) -> Unit)? = null) {
     var expanded by remember(file.bytes) { mutableStateOf(false) }
     val thumbnail = preview(file.bytes, if (original == null) 320 else 512)
     val photo = thumbnail?.image
     val shape = RoundedCornerShape(13.dp)
     val colors = MaterialTheme.colorScheme
     val actual = remember(photo) { photo?.let { PictureSize.of(it.width, it.height) } }
-    if (actual != null && file.pictureSize == null) SideEffect { file.pictureSize = actual }
+    if (actual != null && file.pictureSize == null) {
+        val reported = remember(file.bytes) { arrayOfNulls<PictureSize>(1) }
+        SideEffect {
+            if (file.pictureSize == null) file.pictureSize = actual
+            if (onSize != null && reported[0] != actual) {
+                reported[0] = actual
+                onSize(actual)
+            }
+        }
+    }
     if (photo != null && original != null) LaunchedEffect(file.bytes, photo) {
         // Reuse the bounded, orientation-correct decode. No second decode or full-size write.
         if (file.previewTicket?.save(photo.asAndroidBitmap()) != null) file.previewTicket = null

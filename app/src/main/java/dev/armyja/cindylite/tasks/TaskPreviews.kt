@@ -12,6 +12,7 @@ private fun HistoryWork.preview(): String {
     if (lastToolName != null) {
         val label = genericToolLabel(lastToolName)
         if (label.kind != ToolKind.OTHER) return label.action
+        namedGenericToolLabel(lastToolName)?.let { return it }
     }
     return tr(if (streaming) R.string.chat_working else R.string.chat_work_log)
 }
@@ -25,10 +26,12 @@ private data class ToolRef(
     val key: String?,
     val rowId: String?,
     val useId: String?,
-    val detail: String?
+    val detail: String?,
+    val workKey: String? = null
 ) {
     fun matches(next: ToolRef): Boolean {
         if (name.isBlank()) return false
+        if (workKey != null && next.workKey != null && workKey != next.workKey) return false
         if (key != null && next.key != null && key != next.key) return false
         if (useId != null && next.useId != null && useId != next.useId) return false
         if (next.name.isBlank()) return useId != null && useId == next.useId
@@ -41,15 +44,21 @@ private data class ToolRef(
     fun keeping(previous: ToolRef?): ToolRef {
         if (previous == null || !previous.matches(this)) return this
         return ToolRef(previous.name, key ?: previous.key, previous.rowId ?: rowId,
-            useId ?: previous.useId, detail ?: previous.detail)
+            useId ?: previous.useId, detail ?: previous.detail, workKey ?: previous.workKey)
     }
+}
+
+private fun isSpecificToolLabel(name: String, candidate: String?): Boolean {
+    if (candidate.isNullOrBlank() || name.isBlank()) return false
+    if (candidate == genericToolLabel(name).action) return false
+    return candidate != namedGenericToolLabel(name)
 }
 
 private fun ToolCall.toolRef(clientId: String?, action: String): ToolRef {
     val hasSource = input != null || cleanToolSummary(toolSummary) != null
     return ToolRef(
         name.takeIf { it.length <= 128 }.orEmpty(), clientId.previewId(), rowId.previewId(), useId.previewId(),
-        action.takeIf { hasSource && name.isNotBlank() && it != genericToolLabel(name).action }
+        action.takeIf { hasSource && isSpecificToolLabel(name, it) }
     )
 }
 
@@ -57,8 +66,27 @@ private fun HistoryWork.toolRef(): ToolRef? {
     val name = lastToolName ?: return null
     val key = lastToolKey.previewId()
     return ToolRef(name, key, if (key == null) lastId.previewId() else null, null,
-        lastToolLabel?.takeIf { it.isNotBlank() && it != genericToolLabel(name).action })
+        lastToolLabel?.takeIf { isSpecificToolLabel(name, it) },
+        workKey = this.key.previewId())
 }
+
+private fun HistoryWork.covers(ref: ToolRef): Boolean {
+    if (ref.workKey != null) return ref.workKey == key
+    val ids = listOfNotNull(ref.rowId, ref.useId)
+    if (ids.isEmpty()) return false
+    return ids.any { it == firstId || it == lastId || it == firstStored || it == lastStored || it in liveIds }
+}
+
+private fun HistoryWork.keepOnThinkingTail(previous: ToolRef?, allowUnbound: Boolean): ToolRef? {
+    if (!hasThinkingTail || lastToolName != null || previous == null) return null
+    val currentKey = key.previewId() ?: return null
+    if (previous.workKey != null) return if (previous.workKey == currentKey) previous else null
+    if (!allowUnbound || !covers(previous)) return null
+    return previous.copy(workKey = currentKey)
+}
+
+private fun ToolRef.displayAction(): String =
+    detail ?: namedGenericToolLabel(name) ?: genericToolLabel(name).action
 
 internal fun Message.previewText(): String = when {
     tool != null -> tool.label().action
@@ -132,6 +160,7 @@ internal class TaskPreviews(private val capacity: Int = 512) {
         var stream = old?.stream
         var id = old?.id
         var toolInfo = if (old == null) cache[key]?.takeIf { it.cleared == task.clearedAt }?.tool else old.toolInfo
+        var toolFromActive = old?.toolInfo != null
         var changed = false
         for (change in changes) {
             if (change.sessionId != key.id) continue
@@ -146,12 +175,20 @@ internal class TaskPreviews(private val capacity: Int = 512) {
                     val next = call.toolRef(row?.clientId, action).keeping(toolInfo)
                     text = next.detail ?: if (call.name.isBlank()) genericToolLabel(next.name).action else action
                     toolInfo = next
+                    toolFromActive = true
                     id = next.useId ?: next.rowId ?: next.key
                     stream = null
                 }
                 work != null && work.session == key.id -> {
-                    toolInfo = work.toolRef()?.keeping(toolInfo)
-                    text = toolInfo?.detail ?: work.preview()
+                    val kept = work.keepOnThinkingTail(toolInfo, allowUnbound = toolFromActive)
+                    if (kept != null) {
+                        toolInfo = kept
+                        text = kept.displayAction()
+                    } else {
+                        toolInfo = work.toolRef()?.keeping(toolInfo)
+                        text = toolInfo?.detail ?: work.preview()
+                    }
+                    toolFromActive = toolInfo != null
                     id = work.firstId
                     stream = null
                 }
@@ -162,6 +199,7 @@ internal class TaskPreviews(private val capacity: Int = 512) {
                     id = row.id
                     stream = null
                     toolInfo = null
+                    toolFromActive = false
                 }
                 change.text != null -> {
                     val prefix = if (change.append && (change.messageId == null || id == change.messageId))
@@ -169,6 +207,7 @@ internal class TaskPreviews(private val capacity: Int = 512) {
                     stream = (prefix + change.text.take(1200)).take(1200)
                     id = change.messageId ?: id
                     toolInfo = null
+                    toolFromActive = false
                 }
                 else -> continue
             }
@@ -221,14 +260,16 @@ internal class TaskPreviews(private val capacity: Int = 512) {
         val localTool = when {
             overlay != null -> overlay.toolInfo
             showLive -> null
-            fresh != null -> freshTool?.keeping(remembered)
+            fresh != null -> fresh.work?.keepOnThinkingTail(remembered, allowUnbound = false) ?: freshTool?.keeping(remembered)
             previousIsFresh -> previous?.tool
             else -> null
         }
         val local = when {
             overlay != null -> overlay.text
             showLive -> previewLine(live)
-            fresh != null -> localTool?.detail ?: freshText
+            fresh != null -> localTool?.detail
+                ?: localTool?.takeIf { fresh.work?.hasThinkingTail == true && fresh.work.lastToolName == null }?.displayAction()
+                ?: freshText
             previousIsFresh && previous?.tail != null -> previous.text
             else -> ""
         }

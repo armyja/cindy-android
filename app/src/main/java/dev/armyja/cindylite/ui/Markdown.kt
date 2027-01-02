@@ -26,8 +26,7 @@ import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.TaskReference
 import dev.armyja.cindylite.tasks.PathSpans
-import dev.armyja.cindylite.tasks.computerPath
-import dev.armyja.cindylite.tasks.computerLinkPath
+import dev.armyja.cindylite.tasks.chatPath
 import dev.armyja.cindylite.tasks.parseTaskReference
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -45,12 +44,18 @@ internal sealed interface Block {
 private val rule = Regex(":?-+:?")
 private val bullet = Regex("""^(\s*)[-*+]\s+(.*)$""")
 private const val taskPrefix = """(?:cindy|xdt-maker)://session/"""
-private const val computerPrefix = """(?:/|~[\\/]|[A-Za-z]:[\\/]|(?i:file:///)|xdt-file://)"""
-private const val relativeTarget = """(?![a-zA-Z][\w+.-]*:)(?=[^()<>\r\n]*[.\\/])[^()<>\r\n]++"""
-private const val bracketedTarget = """<(?![a-zA-Z][\w+.-]*:)(?=[^<>\r\n]*[.\\/])[^<>\r\n]++>"""
 private const val webPrefix = """(?i:https?://|www\.)"""
-// Possessive runs keep an unfinished streaming link linear in the length of its target.
-private const val webTarget = """$webPrefix[^\s()<>]++(?:\([^\s()<>]*+\)[^\s()<>]*+)*+"""
+// Consume the entire link before validating its destination. Keep rejected labels and
+// targets out of the bare-path scanner. The buddy token has its own label escaping.
+private const val linkTitle = """(?:"(?:[^"\\\r\n]++|\\.)*+"|'(?:[^'\\\r\n]++|\\.)*+'|\([^()\r\n]*+\))"""
+private const val plainTarget = """(?:[^()<> \t\r\n]++|\([^()\r\n]*+\)|[ \t]++(?!["']))++"""
+private const val markdownLink =
+    """\[([^\[\]\r\n]++)]\([ \t]*+((?!cindy://bot/)(?:<[^<>\r\n]++>|$plainTarget)(?:[ \t]++$linkTitle)?+)[ \t]*+\)"""
+private val trailingTitle = Regex("""(?<=\S)[ \t]++$linkTitle$""")
+// An unfinished destination at the stream tail may display its label, never a clickable prefix.
+private val pendingPath = Regex(
+    """\[([^\[\]\r\n]++)]\([ \t]*+<?(?:(?i:file://)|xdt-file://|(?:~|\.{0,2}|[A-Za-z]:)[\\/])[^\[\])\r\n]*+$"""
+)
 // Consume code as a unit before looking for a closing emphasis marker. Operators
 // and underscores inside a literal are data. Possessive runs avoid backtracking
 // through a partially streamed line when the closing delimiter is still missing.
@@ -59,7 +64,7 @@ private const val starBody = """(?:$codeToken|[^*`\n]++|`)++"""
 private const val strikeBody = """(?:$codeToken|[^~`\n]++|`)++"""
 private const val underscoreBody = """(?:$codeToken|[^_`\n]++|`)++"""
 private const val basicPattern =
-    """\*\*($starBody)\*\*|($codeToken)|\[([^\]\n]+)]\(($webTarget|<$webPrefix[^\s<>]++>|$taskPrefix[^\s)]+|$computerPrefix[^()<>\r\n]*+|<$computerPrefix[^<>\r\n]*+>|$relativeTarget|$bracketedTarget)\)""" +
+    """\*\*($starBody)\*\*|($codeToken)|$markdownLink""" +
         """|~~($strikeBody)~~|(?<!\*)\*($starBody)\*(?!\*)|__($underscoreBody)__""" +
         """|(?<![A-Za-z0-9._~:/?=&@#%+\\-])($taskPrefix[A-Za-z0-9._~:/?=&@#%+!;,-]+)"""
 private val basicTokens = Regex(basicPattern)
@@ -117,9 +122,21 @@ internal fun MatchResult.webLink(): WebLink? {
     return WebLink(label, parsed.toString(), if (bare == null) "" else raw.substring(label.length))
 }
 
-internal fun folderDestination(value: String): String? =
-    if (value.startsWith('<') && value.endsWith('>')) computerPath(value.substring(1, value.lastIndex))
-    else computerLinkPath(value)
+private fun String.pathDestination(): String {
+    val value = trim(' ', '\t')
+    val title = when (value.lastOrNull()) {
+        '"', '\'', ')' -> trailingTitle.find(value)
+        else -> null
+    }
+    val target = if (title == null) value else value.take(title.range.first)
+    return target.removeSurrounding("<", ">").trim(' ', '\t')
+}
+
+internal fun folderDestination(value: String): String? {
+    val target = value.pathDestination()
+    // A private room can open an explicit local path, never a task's delivery reference.
+    return if (target.startsWith("xdt-file:")) null else chatPath(target, null)
+}
 
 private fun String.hasMessageLink() = "](" in this || mayHaveWebLink()
 
@@ -129,10 +146,10 @@ internal fun userBody(value: String, startsInCode: Boolean = false): AnnotatedSt
     val row = LocalPathRow.current
     if (links || '`' in value) {
         val body = styledText(value, insideCell = !links, startsInCode = startsInCode)
-        if (row != null || body.hasLinkAnnotations(0, body.length) || "](cindy://bot/" in value ||
+        if (row != null || "](" in value || body.hasLinkAnnotations(0, body.length) ||
             body.spanStyles.any { it.item.fontFamily == FontFamily.Monospace }) return body
     }
-    if (row != null && !startsInCode) {
+    if (row?.scope?.checks != null && !startsInCode) {
         return remember(value, row.scope.workdir) {
             val paths = PathSpans(row.scope.workdir)
             paths.prose(value, 0, value.length, 0)
@@ -142,9 +159,9 @@ internal fun userBody(value: String, startsInCode: Boolean = false): AnnotatedSt
     return groupMentionText(remember(value) { AnnotatedString(value) })
 }
 
-/** Keep a short unfinished span in the mutable tail of a streamed message.
- * A frozen fragment cannot acquire its closing marker from the next fragment.
- * Scan at most one chunk and never reduce its size by more than half. */
+/** A frozen fragment cannot acquire its closing marker from the next fragment.
+ * Keep short spans in the mutable tail. For a long link look ahead by at most one
+ * destination and a short label, including one excess character for rejection. */
 internal fun inlineBoundary(text: String, start: Int, end: Int): Int {
     if (end >= text.length || text[end] == '\n' || end <= start + 1) return end
     var i = end
@@ -152,6 +169,7 @@ internal fun inlineBoundary(text: String, start: Int, end: Int): Int {
     var strong = -1
     var code = -1
     var ticks = 0
+    var bracket = -1
     while (i < end) {
         val c = text[i]
         if (c == '`') {
@@ -165,9 +183,23 @@ internal fun inlineBoundary(text: String, start: Int, end: Int): Int {
             if (strong == -1) strong = i
             else if (text[strong] == c && i + 1 < end) strong = -1
             i += 2
-        } else i++
+        } else {
+            if (code == -1 && c == '[') bracket = i
+            i++
+        }
     }
     val floor = start + (end - start) / 2
+    if (bracket >= 0 && strong !in floor until bracket) {
+        val limit = bracket + minOf(text.length - bracket, MAX_WEB_URL + 513)
+        val candidate = text.substring(bracket, limit)
+        val token = inlineTokens.matchAt(candidate, 0)
+        if (token != null && token.range.last >= end - bracket) return bracket + token.range.last + 1
+        if (token == null && limit == text.length && '\n' !in candidate) {
+            val close = candidate.indexOf(']')
+            if ((close == -1 || close == candidate.lastIndex) && candidate.length <= 512 ||
+                close > 0 && candidate.getOrNull(close + 1) == '(' && candidate.indexOf(')', close + 2) < 0) return limit
+        }
+    }
     return when {
         strong >= floor -> strong
         code >= floor -> code
@@ -325,19 +357,24 @@ internal fun AnnotatedString.Builder.appendMarkdownLine(
             }
             cursor = match.range.last + 1
         }
-        paths?.prose(text, cursor, text.length, length)
-        append(text, cursor, text.length)
+        val pending = if (text.indexOf("](", cursor) >= 0) pendingPath.find(text, cursor) else null
+        val end = pending?.range?.first ?: text.length
+        paths?.prose(text, cursor, end, length)
+        append(text, cursor, end)
+        if (pending != null) append(pending.groupValues[1])
     }
     spans(line, 0)
 }
 
-/** A streamed or unsupported row has no verifier. Keep its original destination
- * readable and selectable until the stable row can actually own a path span. */
+/** Verification only adds an interaction to this range. Its text never changes. */
 internal fun AnnotatedString.Builder.appendPathLink(
-    paths: PathSpans?, label: String, destination: String, original: String
+    paths: PathSpans?, label: String, destination: String,
+    roomLink: ((String) -> LinkAnnotation.Clickable)? = null
 ) {
-    val accepted = paths?.add(length, length + label.length, destination.removeSurrounding("<", ">"))
-    append(if (accepted == true) label else original)
+    val start = length
+    append(label)
+    if (paths != null) paths.add(start, length, destination.pathDestination())
+    else if (roomLink != null) folderDestination(destination)?.let { addLink(roomLink(it), start, length) }
 }
 
 @Composable
@@ -356,6 +393,10 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
         val result = buildAnnotatedString {
             val link = TextLinkStyles(SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline))
             val code = inlineCodeStyle(colors.onSurfaceVariant)
+            // Even when there is no row verifier, a task must never use the private-room shortcut.
+            val roomLink: ((String) -> LinkAnnotation.Clickable)? = if (task || !folders) null else { path ->
+                LinkAnnotation.Clickable("folder", link) { openFolder.value?.invoke(path) }
+            }
             fun messageLink(match: MatchResult) {
                 val groups = match.groups
                 val bare = groups[8]?.value
@@ -373,13 +414,7 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
                     }
                     groups.size > 9 && groups[9] != null -> append(match.value)
                     destination != null && !destination.startsWith("cindy:") && !destination.startsWith("xdt-maker:") -> {
-                        val path = if (!task && folders) folderDestination(destination) else null
-                        if (task) {
-                            appendPathLink(paths, groups[3]!!.value, destination, match.value)
-                        } else if (path == null) append(match.value)
-                        else withLink(LinkAnnotation.Clickable("folder", link) { openFolder.value?.invoke(path) }) {
-                            append(groups[3]!!.value)
-                        }
+                        appendPathLink(paths, groups[3]!!.value, destination, roomLink)
                     }
                     bare != null || destination != null -> {
                         val url = bare?.trimEnd('.', ',', ';', ':', '!', '?') ?: destination.orEmpty()

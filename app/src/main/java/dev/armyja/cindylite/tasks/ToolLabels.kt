@@ -177,7 +177,12 @@ internal fun ToolCall.label(): ToolLabel {
     // Summary envelopes stay under their namespace/plugin kind and never fall into
     // local file/command inference or re-parse input JSON during rendering.
     if (envelope || inputPartial) {
-        return if (summary != null) ToolLabel(fallback.kind, summary) else fallback
+        return when {
+            summary != null -> ToolLabel(fallback.kind, summary)
+            !envelope && fallback.kind == ToolKind.OTHER ->
+                namedGenericToolLabel(name)?.let { ToolLabel(ToolKind.OTHER, it) } ?: fallback
+            else -> fallback
+        }
     }
     fun fields(): JSONObject? {
         val raw = input?.takeIf { it.length <= 4096 && it.trimStart().startsWith('{') } ?: return null
@@ -224,5 +229,11 @@ internal fun ToolCall.label(): ToolLabel {
         }
         else -> fallback
     }
-    return if (inferred == fallback && summary != null) ToolLabel(fallback.kind, summary) else inferred
+    return when {
+        inferred != fallback -> inferred
+        summary != null -> ToolLabel(fallback.kind, summary)
+        fallback.kind == ToolKind.OTHER ->
+            namedGenericToolLabel(name)?.let { ToolLabel(ToolKind.OTHER, it) } ?: fallback
+        else -> fallback
+    }
 }

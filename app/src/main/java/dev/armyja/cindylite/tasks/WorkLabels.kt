@@ -108,15 +108,54 @@ private fun JSONObject.validOptionalString(key: String, maxLen: Int): Boolean {
     return raw == null || raw === JSONObject.NULL || (raw is String && raw.length <= maxLen)
 }
 
+private val genericToolNamePattern = Regex("""[\p{L}\p{N}_][\p{L}\p{N}_.-]{0,63}""")
+private val sensitiveGenericSegment = Regex(
+    """(?:^|[._-])(?:private|hidden|confidential|internal|secret|token|password|credential)(?:$|[._-])""",
+    RegexOption.IGNORE_CASE
+)
+
+internal fun safeGenericToolName(name: String): String? {
+    val trimmed = name.trim()
+    if (trimmed.isEmpty() || trimmed.length > 64 || trimmed != name) return null
+    if (!genericToolNamePattern.matches(trimmed) || ".." in trimmed || isTruncatedSummaryText(trimmed)) return null
+    if (sensitiveGenericSegment.containsMatchIn(trimmed) || isSensitiveSummaryText(trimmed)) return null
+    return trimmed
+}
+
+internal fun namedGenericToolLabel(name: String): String? {
+    if (name.length > MAX_WORK_TOOL_NAME_CHARS || isSummaryEnvelope(name)) return null
+    val fallback = genericToolLabel(name)
+    if (fallback.kind != ToolKind.OTHER) return null
+    return safeGenericToolName(name)?.let { capSummary(tr(R.string.tool_use_named, it)) }
+}
+
 /**
  * Resolves a vetted, specific, single-line label for an official HistoryWorkLine descriptor.
- * Returns null whenever the descriptor is generic, untrusted, malformed, truncated, or sensitive.
+ * Returns null whenever the descriptor is untrusted, malformed, truncated, mismatched, or sensitive.
  */
-internal fun workToolLabel(toolName: String, descriptor: JSONObject?): String? {
+internal fun workToolLabel(toolName: String, descriptor: JSONObject?): String? =
+    if (descriptor == null) null else workLineLabel(toolName, descriptor, rowToolSummary = null)
+
+/** Single-pass resolver shared by HistoryView summaries and WorkLabels callers. */
+internal fun workLineLabel(
+    toolName: String,
+    rawDescriptor: Any?,
+    rowToolSummary: Any? = null
+): String? {
     if (toolName.isBlank() || toolName.length > MAX_WORK_TOOL_NAME_CHARS ||
         toolName.any(Char::isISOControl) || isTruncatedSummaryText(toolName)
     ) return null
-    if (descriptor == null) return null
+    val fallback = genericToolLabel(toolName)
+    val descriptorMissing = rawDescriptor == null || rawDescriptor === JSONObject.NULL
+    fun rowSummary(): String? = cleanToolSummary(rowToolSummary)?.takeUnless { it == fallback.action }
+    if (descriptorMissing) {
+        return when {
+            isSummaryEnvelope(toolName) || fallback.kind == ToolKind.PLUGIN -> rowSummary()
+            fallback.kind == ToolKind.OTHER -> rowSummary() ?: namedGenericToolLabel(toolName)
+            else -> null
+        }
+    }
+    val descriptor = rawDescriptor as? JSONObject ?: return null
     if (!descriptor.validOptionalString("toolName", MAX_WORK_TOOL_NAME_CHARS)) return null
     val descriptorTool = descriptor.string("toolName")
     val key = toolKeyOf(toolName)
@@ -124,7 +163,6 @@ internal fun workToolLabel(toolName: String, descriptor: JSONObject?): String? {
         if (descriptorTool.any(Char::isISOControl) || isTruncatedSummaryText(descriptorTool)) return null
         if (!isSameToolIdentity(toolName, descriptorTool)) return null
     }
-    val fallback = genericToolLabel(toolName)
     val kind = descriptor.opt("kind") as? String ?: return null
     val identity = parseWorkToolIdentity(toolName)
     val pluginTool = identity.family != "local" || fallback.kind == ToolKind.PLUGIN
@@ -133,7 +171,8 @@ internal fun workToolLabel(toolName: String, descriptor: JSONObject?): String? {
         "fileChange" -> if (pluginTool) null else workFileChangeLabel(fallback, descriptor)
         "search" -> if (pluginTool) null else workSearchLabel(fallback, descriptor)
         "command" -> if (pluginTool) null else workCommandLabel(fallback, descriptor)
-        "mcp", "dynamic", "collab", "generic" ->
+        "generic" -> workGenericLabel(toolName, identity, fallback, descriptor, ::rowSummary)
+        "mcp", "dynamic", "collab" ->
             workPluginLabel(toolName, identity, fallback, descriptor, kind)
         else -> null
     } ?: return null
@@ -158,13 +197,12 @@ private fun vettedPluginDescriptorText(raw: Any?, toolName: String, maxLen: Int)
     return cleanToolSummary(raw)
 }
 
-private fun workPluginLabel(
-    toolName: String,
+private fun validatePluginDescriptor(
     identity: WorkToolIdentity,
     fallback: ToolLabel,
     descriptor: JSONObject,
     expectedKind: String
-): String? {
+): Boolean {
     val allowed = when (expectedKind) {
         "mcp" -> identity.family == "mcp" || identity.family == "wrapper"
         "dynamic" -> identity.family == "dynamic" || identity.family == "wrapper"
@@ -174,27 +212,57 @@ private fun workPluginLabel(
             fallback.kind == ToolKind.PLUGIN || fallback.kind == ToolKind.OTHER
         else -> false
     }
-    if (!allowed) return null
+    if (!allowed) return false
     if (!descriptor.validOptionalString("server", MAX_WORK_TOOL_NAME_CHARS) ||
         !descriptor.validOptionalString("tool", MAX_WORK_TOOL_NAME_CHARS)
-    ) return null
+    ) return false
     val server = descriptor.string("server")
     if (server != null) {
-        if (server.any(Char::isISOControl) || isTruncatedSummaryText(server)) return null
+        if (server.any(Char::isISOControl) || isTruncatedSummaryText(server)) return false
         if (identity.family == "mcp" && identity.server != null &&
             server.trim().lowercase() != identity.server
-        ) return null
+        ) return false
     }
     val innerTool = descriptor.string("tool")
     if (innerTool != null) {
-        if (innerTool.any(Char::isISOControl) || isTruncatedSummaryText(innerTool)) return null
+        if (innerTool.any(Char::isISOControl) || isTruncatedSummaryText(innerTool)) return false
         if (identity.family in setOf("mcp", "dynamic", "collab") &&
             normalizeScopedSegment(innerTool) != normalizeScopedSegment(identity.tool)
-        ) return null
+        ) return false
     }
+    return true
+}
+
+private fun workPluginExplicitLabel(toolName: String, descriptor: JSONObject): String? {
     extractToolSummary(toolName, descriptor)?.let { return it }
     vettedPluginDescriptorText(descriptor.opt("detail"), toolName, MAX_WORK_DETAIL_CHARS)?.let { return it }
     return vettedPluginDescriptorText(descriptor.opt("toolLabel"), toolName, MAX_WORK_TOOL_NAME_CHARS)
+}
+
+private fun workGenericLabel(
+    toolName: String,
+    identity: WorkToolIdentity,
+    fallback: ToolLabel,
+    descriptor: JSONObject,
+    rowSummary: () -> String?
+): String? {
+    if (!validatePluginDescriptor(identity, fallback, descriptor, "generic")) return null
+    workPluginExplicitLabel(toolName, descriptor)?.takeUnless { it == fallback.action }?.let { return it }
+    rowSummary()?.let { return it }
+    return if (identity.family == "local" && fallback.kind == ToolKind.OTHER) {
+        namedGenericToolLabel(toolName)
+    } else null
+}
+
+private fun workPluginLabel(
+    toolName: String,
+    identity: WorkToolIdentity,
+    fallback: ToolLabel,
+    descriptor: JSONObject,
+    expectedKind: String
+): String? {
+    if (!validatePluginDescriptor(identity, fallback, descriptor, expectedKind)) return null
+    return workPluginExplicitLabel(toolName, descriptor)
 }
 
 private fun vettedPair(

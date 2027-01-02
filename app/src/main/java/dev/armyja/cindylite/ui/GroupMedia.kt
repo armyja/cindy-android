@@ -39,6 +39,8 @@ import dev.armyja.cindylite.tr
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -56,11 +58,22 @@ internal fun GroupMediaPicker(group: Conversations) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ComposerMediaPicker(remaining: Int, enabled: Boolean, picked: (TaskAttachment) -> Unit) {
+internal fun ComposerMediaPicker(remaining: Int, enabled: Boolean, picked: (TaskAttachment) -> Unit) =
+    ComposerAttachmentsPicker(remaining, 1, enabled) { it.firstOrNull()?.let(picked) }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ComposerAttachmentsPicker(
+    remainingBytes: Int,
+    remainingCount: Int,
+    enabled: Boolean,
+    scopeKey: Any? = null,
+    picked: (List<TaskAttachment>) -> Unit
+) {
     val context = LocalContext.current
     val report: (String) -> Unit = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
-    val picker = rememberAttachmentPicker(remaining, picked, report, allowVideo = true)
-    val camera = rememberTaskCamera(remaining, picked, report)
+    val picker = rememberAttachmentsPicker(remainingBytes, remainingCount, picked, report, allowVideo = true, scopeKey = scopeKey)
+    val camera = rememberTaskCamera(remainingBytes, { picked(listOf(it)) }, report)
     var menu by remember { mutableStateOf(false) }
     LaunchedEffect(enabled) { if (!enabled) menu = false }
     IconButton(onClick = { menu = true }, enabled = enabled) {
@@ -90,13 +103,26 @@ internal fun GroupPreview(group: Conversations) {
     }
 }
 
-/** Keep image/file messages visible while the authenticated media metadata is being read. */
-internal fun mediaFrame(hint: PictureSize?, limit: Dp, maxHeight: Dp, multiple: Boolean, taskGallery: Boolean) =
-    if (hint != null) pictureFrame(hint, limit, maxHeight) else PictureFrame(limit, when {
+/** Prefer trusted cached/metadata size, then loader callback/file bounds, then decoded size. */
+internal fun resolveMediaSize(
+    trusted: PictureSize?,
+    reported: PictureSize?,
+    decoded: PictureSize?
+): PictureSize? = trusted ?: reported ?: decoded
+
+internal fun acceptMediaSize(active: Boolean, current: PictureSize?): Boolean =
+    active && current == null
+
+/** Keep image/file messages visible with a compact 4:3 placeholder while metadata is being read. */
+internal fun mediaFrame(hint: PictureSize?, limit: Dp, maxHeight: Dp, multiple: Boolean, taskGallery: Boolean): PictureFrame {
+    if (hint != null) return pictureFrame(hint, limit, maxHeight)
+    val height = when {
         multiple -> maxHeight
         taskGallery -> minOf(188.dp, limit * .625f)
         else -> minOf(152.dp, limit * .6f)
-    })
+    }
+    return PictureFrame(minOf(limit, height * (4f / 3f)).coerceAtLeast(1.dp), height.coerceAtLeast(1.dp))
+}
 
 @Composable
 internal fun CloudMedia(
@@ -106,7 +132,8 @@ internal fun CloudMedia(
     load: suspend (String, Boolean, (PictureSize) -> Unit) -> TaskAttachment?
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val multiple = ids.size > 1
+    val uniqueIds = remember(ids) { ids.distinct() }
+    val multiple = uniqueIds.size > 1
     val maxHeight = when {
         taskGallery -> if (multiple) 156.dp else 250.dp
         else -> if (multiple) 118.dp else 202.dp
@@ -114,32 +141,42 @@ internal fun CloudMedia(
     val latest by rememberUpdatedState(load)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val limit = minOf(maxWidth, if (taskGallery) 338.dp else 278.dp)
-        // Size the whole row before the first measure. Learned dimensions apply on
-        // the next visit, never to a placeholder already under the reader's finger.
-        val frames = remember(ids, limit, maxHeight, taskGallery) {
-            ids.associateWith { mediaFrame(sizeOf(it), limit, maxHeight, multiple, taskGallery) }
-        }
         // A task gallery owns a whole list item. Embedded media separates the
         // author and the caption inside a bubble or a topic preview.
         LazyRow(Modifier.fillMaxWidth().then(if (taskGallery) Modifier else messageEdges),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp, if (mine) Alignment.End else Alignment.Start)) {
-            items(frames.keys.toList(), key = { it }) { id ->
+            items(uniqueIds, key = { it }) { id ->
                 var retry by remember { mutableIntStateOf(0) }
+                val initialHint = sizeOf(id)
                 var file by remember(id, retry) { mutableStateOf(cached(id)) }
-                val frame = frames.getValue(id)
+                // Preserve learned bounds for the same id across retries so it never snaps back to a placeholder.
+                var reportedSize by remember(id) { mutableStateOf<PictureSize?>(null) }
+                var decodedSize by remember(id) { mutableStateOf<PictureSize?>(null) }
                 var done by remember(id, ready, retry) { mutableStateOf(false) }
                 var failure by remember(id, ready, retry) { mutableStateOf<String?>(null) }
+                val resolvedSize = resolveMediaSize(initialHint, reportedSize ?: file?.pictureSize, decodedSize)
+                val frame = mediaFrame(resolvedSize, limit, maxHeight, multiple, taskGallery)
                 LaunchedEffect(id, ready, retry, lifecycle) {
                     if (ready) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                         if (done || file != null) return@repeatOnLifecycle
+                        val blockJob = coroutineContext.job
                         try {
-                            file = latest(id, true) {}?.takeIf {
+                            val loaded = latest(id, true) { size ->
+                                if (acceptMediaSize(blockJob.isActive, reportedSize)) reportedSize = size
+                            }?.takeIf {
                                 it.isImagePreview() || it.mime == CHAT_MARKDOWN || it.mime == CHAT_FILE_STUB
                             }
-                        } catch (error: java.io.IOException) {
+                            blockJob.ensureActive()
+                            file = loaded
+                            loaded?.pictureSize?.let {
+                                if (acceptMediaSize(blockJob.isActive, reportedSize)) reportedSize = it
+                            }
+                        } catch (error: IOException) {
+                            blockJob.ensureActive()
                             failure = error.message
                         }
+                        blockJob.ensureActive()
                         done = true
                     }
                 }
@@ -149,9 +186,12 @@ internal fun CloudMedia(
                     item?.mime == CHAT_MARKDOWN -> CloudMarkdown(item) { latest(id, false) {} }
                     item?.mime == CHAT_FILE_STUB -> CloudFileCard(item.name, ready,
                         load = { latest(id, false) {} })
-                    item != null -> Box(Modifier.size(frame.width, frame.height), contentAlignment = Alignment.Center) {
-                        AttachmentPreview(item, frame = frame, original = { latest(id, false) {} })
-                    }
+                    item != null -> AttachmentPreview(
+                        item,
+                        frame = frame,
+                        original = { latest(id, false) {} },
+                        onSize = { size -> if (decodedSize == null) decodedSize = size }
+                    )
                     !done && isChatMarkdown(labels[id].orEmpty(), null) ->
                         MarkdownFileRow(labels[id].orEmpty(), null)
                     else -> {
