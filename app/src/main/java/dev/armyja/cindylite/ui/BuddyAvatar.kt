@@ -505,7 +505,7 @@ private val photoClient by lazy {
     OkHttpClient.Builder()
         .eventListenerFactory { it.request().tag(PhotoTiming::class.java) ?: EventListener.NONE }
         .dns(imageUploads.dns) // Reuse only the public-address filter, never credentials or cookies.
-        .dispatcher(Dispatcher().apply { maxRequests = 3; maxRequestsPerHost = 2 })
+        .dispatcher(Dispatcher().apply { maxRequests = 1; maxRequestsPerHost = 1 })
         .followRedirects(false)
         .followSslRedirects(false)
         // An idempotent public image GET may need the second address on a dual-stack network.
@@ -517,7 +517,10 @@ private val photoClient by lazy {
 /** The account client keeps its own strict allowlist and no redirects. Chat GETs have no cookies,
  * auth headers or proxy routing. Rebuild each hop after validation under the same call deadline. */
 private val memberPhotoClient by lazy {
-    photoClient.newBuilder().proxy(Proxy.NO_PROXY).addInterceptor(AvatarRedirects).build()
+    // Keep the three-call budget but reserve one slot for the signed-in account.
+    photoClient.newBuilder()
+        .dispatcher(Dispatcher().apply { maxRequests = 2; maxRequestsPerHost = 2 })
+        .proxy(Proxy.NO_PROXY).addInterceptor(AvatarRedirects).build()
 }
 
 internal object AvatarRedirects : okhttp3.Interceptor {

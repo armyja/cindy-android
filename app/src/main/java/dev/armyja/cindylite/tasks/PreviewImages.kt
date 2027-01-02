@@ -23,14 +23,24 @@ internal class PreviewImages(private val maxBytes: Int = 8 * 1024 * 1024) {
     fun put(room: RecentHistory.Key, id: String, files: List<TaskAttachment>) {
         if (id.isBlank()) return
         val key = Key(room, id)
-        size -= images.remove(key).orEmpty().sumOf { it.bytes.size }
+        evictBytes(key)
         val pictures = files.filter { it.mime.startsWith("image/") }
         val bytes = pictures.sumOf { it.bytes.size }
         if (bytes !in 1..maxBytes) return
         size += bytes
         images[key] = pictures
-        while (size > maxBytes || images.size > 48)
-            size -= images.remove(images.keys.first()).orEmpty().sumOf { it.bytes.size }
+        while (size > maxBytes || images.size > 48) evictBytes(images.keys.first())
+    }
+
+    // A decoder can discover the dimensions after insertion. Keep only the geometry
+    // on ordinary LRU eviction, never during room/account removal or explicit clear.
+    private fun evictBytes(key: Key) {
+        val files = images.remove(key) ?: return
+        size -= files.sumOf { it.bytes.size }
+        if (key.id.startsWith("sent/")) return
+        val measured = files.singleOrNull()?.pictureSize ?: return
+        val id = key.id.removePrefix("thumb/")
+        if (bounds(key.room, id) == null) rememberBounds(key.room, id, measured)
     }
 
     fun remove(room: RecentHistory.Key) {
@@ -41,8 +51,7 @@ internal class PreviewImages(private val maxBytes: Int = 8 * 1024 * 1024) {
     // Outgoing computer attachments have no retrievable preview ID. Keep those within
     // the normal byte cap when the app goes into the background.
     fun trimDownloads() {
-        for (key in images.keys.filterNot { it.id.startsWith("sent/") })
-            size -= images.remove(key).orEmpty().sumOf { it.bytes.size }
+        images.keys.filterNot { it.id.startsWith("sent/") }.forEach(::evictBytes)
     }
 
     fun clear() {

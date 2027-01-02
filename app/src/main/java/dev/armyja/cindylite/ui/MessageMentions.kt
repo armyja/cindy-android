@@ -120,7 +120,7 @@ internal fun GroupMessageBody(state: Conversations, row: ChatLine, text: String,
                     Column(Modifier.weight(1f, fill = false)) {
                         Text(member.name, style = MaterialTheme.typography.titleSmall,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(tr(when {
+                        if (state.directoryVerified) Text(tr(when {
                             member.mine -> R.string.chat_me
                             member.kind == "bot" -> R.string.lite_buddy
                             member.role == "owner" -> R.string.group_panel_owner

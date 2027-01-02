@@ -111,6 +111,7 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
     }
 
     private fun cacheMain(item: ConversationTarget) {
+        if (item.group != null && panels.directoryRevoked) return
         val historyKey = key(item)
         recent.put(historyKey, timeline, cursor, newestSequence, sampleSize, boundary, directory, ::previewSize)
     }
@@ -460,7 +461,7 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         private set
     private val panels = GroupPages(scope, api, onDirectoryRevoked = { room ->
         restoredMembers = emptyMap()
-        recent.remove(key("group/$room"))
+        dropRoom("group/$room")
     }) {
         target?.group?.id?.takeIf { roomVisible && api.belongsTo(visitOwner) }
     }
@@ -468,11 +469,16 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
     // A cached name may label an existing mention. A new recipient, management
     // rights and new writes always require a live membership lookup.
     internal val directory get() = panels.directory ?: restoredMembers
+    internal val directoryVerified get() = panels.directory != null
     internal fun ensureMembers() {
         if (panels.directory == null) loadMembers()
     }
-    private fun memberPicture(id: String): String? = directory[id]?.avatar ?:
-        target?.group?.let { snippets[it.id]?.memberPictures?.get(id) }
+    private fun memberPicture(id: String): String? {
+        if (panels.directoryRevoked) return null
+        return panels.directory?.get(id)?.avatar
+            ?: target?.group?.let { snippets[it.id]?.memberPictures?.get(id) }
+            ?: if (panels.directory == null) restoredMembers[id]?.avatar else null
+    }
     internal fun groupAvatar(id: String): String? = memberPicture(id) ?: actorsById[id]?.avatar
     internal fun senderAvatar(line: ChatLine): String? =
         if (target?.group?.id == line.roomId && line.roomId != null)
@@ -1213,12 +1219,14 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
                 val unchanged = messages == merged && oldCursor == cursor && lines == nextLines && removed == removedQuotes
                 if (current.group != null && !older && !unchanged) {
                     val floor = page.before?.toBigInteger()
+                    var invalidateImages = false
                     for ((id, old) in lines) {
                         if (id in byId || floor != null && old.seq.toBigInteger() < floor) continue
                         panels.remove(id, root)
                         if (replyingTo?.id == id) replyingTo = null
-                        if (old.imageIds.isNotEmpty()) removeImages(current)
+                        if (old.imageIds.isNotEmpty()) invalidateImages = true
                     }
+                    if (invalidateImages) removeImages(current)
                 }
                 if (!unchanged) timeline = RoomRows(merged, nextLines, removed)
                 if (!older) {
@@ -1316,7 +1324,7 @@ class Conversations internal constructor(private val scope: CoroutineScope, priv
         if (current.group == null || current.group.id != roomId || !api.belongsTo(visitOwner) ||
             !roomVisible || messages.none { id in it.imageIds }) return null
         val room = key(current)
-        return pictures[room, "thumb/$id"].firstOrNull() ?: pictures[room, id].firstOrNull()
+        return pictures[room, "thumb/$id"].firstOrNull()
     }
 
     internal suspend fun preview(mediaId: String, thumbnail: Boolean, onSize: (PictureSize) -> Unit = {}): TaskAttachment? {

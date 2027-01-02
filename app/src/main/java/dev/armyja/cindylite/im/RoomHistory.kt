@@ -38,6 +38,7 @@ internal class RoomHistory(private val budget: Int = 1_200_000) {
     private class Entry(val window: RoomWindow, val cost: Int)
     private val windows = LinkedHashMap<RecentHistory.Key, Entry>(16, .75f, true)
     private var used = 0
+    private fun boundsCost(id: String) = 48 + id.length
 
     operator fun get(key: RecentHistory.Key): RoomWindow? = windows[key]?.window
 
@@ -87,7 +88,7 @@ internal class RoomHistory(private val budget: Int = 1_200_000) {
                     if (id in message.pictureSizes || id in sizes) continue
                     val size = sizeOf(id) ?: continue
                     sizes[id] = size
-                    cost += 48 + id.length
+                    cost += boundsCost(id)
                 }
             }
             if (cost > budget / 2) return
@@ -107,7 +108,11 @@ internal class RoomHistory(private val budget: Int = 1_200_000) {
     fun clearBounds() {
         windows.replaceAll { _, entry ->
             if (entry.window.bounds.isEmpty()) entry
-            else Entry(entry.window.copy(bounds = emptyMap()), entry.cost)
+            else {
+                val freed = entry.window.bounds.keys.sumOf(::boundsCost)
+                used -= freed
+                Entry(entry.window.copy(bounds = emptyMap()), entry.cost - freed)
+            }
         }
     }
 

@@ -27,19 +27,21 @@ internal fun chatAvatarUrl(raw: String?): HttpUrl? {
 
 internal fun chatSymbol(raw: String?): String? {
     if (raw.isNullOrBlank() || raw.length > 16) return null
+    if (raw.endsWith('\u20e3')) return raw.takeIf {
+        it.first() in "#*0123456789" && (it.length == 2 || it.length == 3 && it[1] == '\ufe0f')
+    }
     var index = 0
     var symbol = false
     while (index < raw.length) {
         val cp = raw.codePointAt(index)
         when {
-            cp == 0x200d || cp in 0xfe00..0xfe0f || cp == 0x20e3 -> Unit
-            (cp in '0'.code..'9'.code || cp == '#'.code || cp == '*'.code) && raw.endsWith('\u20e3') -> Unit
+            cp == 0x200d || cp in 0xfe00..0xfe0f -> Unit
             Character.getType(cp) in symbolTypes -> symbol = true
             else -> return null
         }
         index += Character.charCount(cp)
     }
-    return raw.takeIf { symbol || it.endsWith('\u20e3') && it.length > 1 }
+    return raw.takeIf { symbol }
 }
 
 private val symbolTypes = setOf(Character.OTHER_SYMBOL.toInt(), Character.MATH_SYMBOL.toInt(),

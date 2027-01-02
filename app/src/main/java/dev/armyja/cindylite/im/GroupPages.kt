@@ -25,6 +25,8 @@ internal class GroupPages(
         private set
     var directory by mutableStateOf<Map<String, ChatMember>?>(null)
         private set
+    var directoryRevoked by mutableStateOf(false)
+        private set
     var manager by mutableStateOf(false)
         private set
     var membersLoading by mutableStateOf(false)
@@ -65,15 +67,18 @@ internal class GroupPages(
                 ensureActive()
                 if (room != currentRoom()) return@launch
                 manager = rows.any { it.mine && it.role in setOf("owner", "admin") }
+                directoryRevoked = false
                 directory = rows.associateBy { it.id }
                 members = rows.filterNot { it.mine }
             } catch (e: Exception) {
                 ensureActive()
+                if (room != currentRoom()) return@launch
                 if (e.accessLost()) {
+                    directoryRevoked = true
                     directory = null
                     members = emptyList()
                     manager = false
-                    if (room == currentRoom()) onDirectoryRevoked(room)
+                    onDirectoryRevoked(room)
                 }
                 membersError = e.displayMessage()
             } finally {
@@ -298,6 +303,7 @@ internal class GroupPages(
         threadScope = ChatThreadScope.MINE
         before = null
         directory = null
+        directoryRevoked = false
         members = emptyList()
         manager = false
         membersError = null

@@ -44,7 +44,8 @@ class ChatAvatarsTest : LocalizedTest() {
     @Test fun presetsSequencesAndGraphemes() {
         listOf(PRESET_CINDY, PRESET_LIZI, PRESET_DASH, "👩🏽‍💻", "👨‍👩‍👧‍👦", "🇨🇳", "1️⃣", "☀️")
             .forEach { assertEquals(it, chatPicture(it)) }
-        listOf("👩".repeat(9), "alice🥰", "cindy://avatar/preset/other", "\u202e🧊", "\u200d")
+        listOf("👩".repeat(9), "alice🥰", "cindy://avatar/preset/other", "\u202e🧊", "\u200d",
+            "1234\u20e3", "#*\u20e3", "\ufe0f\u20e3", "\u20e3")
             .forEach { assertNull(chatPicture(it)) }
     }
 
@@ -86,13 +87,18 @@ class ChatAvatarsTest : LocalizedTest() {
                 Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(code).message("mock")
                     .body(body.toString().toResponseBody()).build()
             }.build()
-            val pages = GroupPages(this, ChatApi(http, { "account" }) { "fake" }) { room }
+            val revoked = mutableListOf<String>()
+            val pages = GroupPages(this, ChatApi(http, { "account" }) { "fake" }, { revoked += it }) { room }
             pages.loadMembers()
             pages.loadMembers()
             coroutineContext.job.children.toList().joinAll()
             assertEquals("HTTP $error", attempts, calls.get())
+            assertEquals(error == 403, pages.directoryRevoked)
+            assertEquals(if (error == 403) listOf(room) else emptyList(), revoked)
             if (error == 503) assertEquals(PRESET_DASH, pages.directory?.get(id(2))?.avatar)
             else assertNull(pages.directory)
+            pages.clear()
+            assertFalse(pages.directoryRevoked)
         }
     }
 }
