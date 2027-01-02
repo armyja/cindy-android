@@ -296,12 +296,15 @@ done
 
 已订阅的任务优先响应电脑推送。前台兜底核对在活跃会话中每 15 秒一次，空闲时每 120 秒一次。无订阅的旧电脑沿用较短的刷新周期。群聊使用小页增量检查，静默后降低频率。应用离开前台时暂停定时刷新和会话计时器，短暂保留连接以适应文件选择和切换应用。
 
-构建环境设置好主机版 JNI 库后，运行以下命令复现 CI 检查。最后一步只校验已有报告和安装包，前面的构建失败时必须停止，避免误用旧结果。
+[任务筛选核心](core/README.md) 可以单独用 JDK 17 测试，无需 Android SDK。构建环境设置好主机版 JNI 库后，运行以下命令复现 CI 检查。最后一步只校验已有报告和安装包，前面的构建失败时必须停止，避免误用旧结果。
 
 ```sh
 python3 -B scripts/check-public.py --all &&
 python3 -B scripts/check-android.py --self-test &&
+python3 -B scripts/core_gate.py &&
 python3 -B -m unittest discover -s scripts -p 'test_*.py' &&
+env -u ANDROID_HOME -u ANDROID_SDK_ROOT ./gradlew -p core clean check &&
+python3 -B scripts/core_gate.py --reports &&
 ./gradlew :lint-rules:test :app:testDebugUnitTest :app:lintRelease :app:assembleRelease :app:assemblePreview :app:assembleBenchmark &&
 python3 -B scripts/check-android.py
 ```

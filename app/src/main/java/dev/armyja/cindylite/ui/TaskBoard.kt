@@ -45,6 +45,10 @@ import dev.armyja.cindylite.uiLanguageTag
 import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.Page
 import dev.armyja.cindylite.Tab
+import dev.armyja.cindylite.core.board.BoardItem
+import dev.armyja.cindylite.core.board.boardSectionsFor
+import dev.armyja.cindylite.core.board.matchesPeriod
+import dev.armyja.cindylite.core.board.matchesStatus
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.Attention
 import dev.armyja.cindylite.tasks.BoardSnapshot
@@ -58,18 +62,23 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-internal enum class Group(private val labelId: Int) {
-    ACTION(R.string.wb_action_required), PINNED(R.string.wb_pinned), RUNNING(R.string.wb_running),
-    RECENT(R.string.wb_recent), DONE(R.string.wb_completed), ARCHIVED(R.string.menu_archived);
+internal typealias Group = dev.armyja.cindylite.core.board.Group
+internal typealias Period = dev.armyja.cindylite.core.board.Period
 
-    val label: String get() = tr(labelId)
-}
+internal val Group.label: String get() = tr(when (this) {
+    Group.ACTION -> R.string.wb_action_required
+    Group.PINNED -> R.string.wb_pinned
+    Group.RUNNING -> R.string.wb_running
+    Group.RECENT -> R.string.wb_recent
+    Group.DONE -> R.string.wb_completed
+    Group.ARCHIVED -> R.string.menu_archived
+})
 
-internal enum class Period(private val labelId: Int) {
-    TODAY(R.string.wb_today), YESTERDAY(R.string.wb_yesterday), WEEK(R.string.wb_week);
-
-    val label: String get() = tr(labelId)
-}
+internal val Period.label: String get() = tr(when (this) {
+    Period.TODAY -> R.string.wb_today
+    Period.YESTERDAY -> R.string.wb_yesterday
+    Period.WEEK -> R.string.wb_week
+})
 
 internal class BoardDates(language: String) {
     private val locale = Locale.forLanguageTag(language)
@@ -106,16 +115,19 @@ internal data class BoardEntry(
     val hit: BoardSearchHit? = null,
     val listed: Boolean = true,
     val runs: UnreadRuns? = null
-) {
+) : BoardItem {
     val id = task.id
     // Device IDs may themselves contain slashes. Prefix the length to keep keys unambiguous.
-    val key = boardTaskKey(computer.id, id)
+    override val key = boardTaskKey(computer.id, id)
     // Both the lazy list and the open swipe/menu state identify a position within a section.
     fun rowKey(section: Group) = "${section.name}/$key"
     val unread = task.hasUnreadResult(alert, runs)
     val error = alert?.kind == "error" || runs?.hasFailure == true
-    val active = taskListRunning(task)
-    val group = when {
+    override val archived: Boolean get() = task.archived
+    override val pinnedAt: Long? get() = task.pinnedAt
+    override val updatedAt: Long get() = task.updatedAt
+    override val active = taskListRunning(task)
+    override val group = when {
         task.archived -> Group.ARCHIVED
         task.isPending(alert, runs) -> Group.ACTION
         active -> Group.RUNNING
@@ -125,8 +137,9 @@ internal data class BoardEntry(
     val section = if (!task.archived && group != Group.ACTION && task.pinnedAt != null) Group.PINNED else group
     val title = task.title
     val preview = task.preview
-    val path = task.workingDir.orEmpty()
+    override val path = task.workingDir.orEmpty()
     val time = task.updatedAt.takeIf { it > 0 }?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()) }
+    override val updatedDay: LocalDate? get() = time?.toLocalDate()
 
     fun matches(query: String, project: String?, status: Group?, period: Period?, today: LocalDate): Boolean {
         if (task.archived != (status == Group.ARCHIVED)) return false
@@ -153,8 +166,6 @@ internal fun boardEntries(boards: List<BoardSnapshot>, archived: Boolean = false
     }.distinctBy { it.key }
         .sortedWith(compareByDescending<BoardEntry> { if (archived) null else it.task.pinnedAt }
             .thenByDescending { it.task.updatedAt })
-
-internal data class BoardSections(val count: Int, val groups: Map<Group, List<BoardEntry>>)
 
 /** Board and search results already have one entry per computer/task. Count and filter
  * each once. A running task can also be pinned and/or waiting for user input. */

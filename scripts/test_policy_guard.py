@@ -41,6 +41,14 @@ class SampleTest {
 }
 """
 
+CORE_TEST = """package dev.armyja.cindylite.core.board
+import org.junit.Test
+class BoardFilterTest {
+    @Test fun keepsOrder() { assert(true) }
+    @Test fun filtersPinned() { assert(true) }
+}
+"""
+
 
 class PolicyGuardTest(unittest.TestCase):
     def _base(self, repo: _TempRepo) -> str:
@@ -161,6 +169,76 @@ class PolicyGuardTest(unittest.TestCase):
                 h2 = repo2.commit("add symlink")
                 errs = policy_guard.evaluate(repo2.root, b2, h2)
                 self.assertTrue(any("symlink not allowed" in e for e in errs))
+
+    def test_core_tests_first_introduction_and_additions_allowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _TempRepo(tmp)
+            base = self._base(repo)  # no core/src/test/kotlin yet
+            repo.write("core/src/main/kotlin/dev/armyja/cindylite/core/board/BoardFilter.kt", "package dev.armyja.cindylite.core.board\nclass X\n")
+            repo.write("core/src/test/kotlin/dev/armyja/cindylite/core/board/BoardFilterTest.kt", CORE_TEST)
+            intro = repo.commit("introduce core slice")
+            self.assertEqual([], policy_guard.evaluate(repo.root, base, intro))
+
+            # Daily core main edit and adding a new test remain unblocked.
+            repo.write("core/src/main/kotlin/dev/armyja/cindylite/core/board/BoardFilter.kt", "package dev.armyja.cindylite.core.board\nclass X { val ok = true }\n")
+            repo.write(
+                "core/src/test/kotlin/dev/armyja/cindylite/core/board/BoardFilterTest.kt",
+                "package dev.armyja.cindylite.core.board\n"
+                "import org.junit.Test\n"
+                "class BoardFilterTest {\n"
+                "    @Test fun keepsOrder() { assert(true) }\n"
+                "    @Test fun filtersPinned() { assert(true) }\n"
+                "    @Test fun extra() { assert(true) }\n"
+                "}\n",
+            )
+            grow = repo.commit("add core logic and test")
+            self.assertEqual([], policy_guard.evaluate(repo.root, intro, grow))
+
+    def test_core_test_delete_rename_weaken_symlink_and_settings_require_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _TempRepo(tmp)
+            self._base(repo)
+            repo.write("core/src/test/kotlin/dev/armyja/cindylite/core/board/BoardFilterTest.kt", CORE_TEST)
+            base = repo.commit("base with core tests")
+
+            # Weakening assertion without renaming requires approval.
+            repo.write(
+                "core/src/test/kotlin/dev/armyja/cindylite/core/board/BoardFilterTest.kt",
+                CORE_TEST.replace("assert(true)", "println(1)", 1),
+            )
+            weaken = repo.commit("weaken core test")
+            errs = policy_guard.evaluate(repo.root, base, weaken)
+            self.assertTrue(any("existing test code changed" in e for e in errs))
+            self.assertEqual([], policy_guard.evaluate(repo.root, base, weaken, approved=weaken))
+
+            # Renaming @Test method requires approval.
+            repo.write(
+                "core/src/test/kotlin/dev/armyja/cindylite/core/board/BoardFilterTest.kt",
+                CORE_TEST.replace("filtersPinned", "renamedPinned"),
+            )
+            renamed = repo.commit("rename core test")
+            errs2 = policy_guard.evaluate(repo.root, base, renamed)
+            self.assertTrue(any("dev.armyja.cindylite.core.board.BoardFilterTest.filtersPinned" in e for e in errs2))
+
+            # Deleting entire core test suite requires approval.
+            repo.remove("core/src/test/kotlin/dev/armyja/cindylite/core/board/BoardFilterTest.kt")
+            deleted = repo.commit("delete core suite")
+            errs3 = policy_guard.evaluate(repo.root, base, deleted)
+            self.assertTrue(any("deleted or renamed test suite: dev.armyja.cindylite.core.board.BoardFilterTest" in e for e in errs3))
+
+            # Modifying standalone core/settings.gradle.kts requires approval.
+            repo.write("core/src/test/kotlin/dev/armyja/cindylite/core/board/BoardFilterTest.kt", CORE_TEST)
+            repo.write("core/settings.gradle.kts", 'rootProject.name = "core"\n')
+            settings_chg = repo.commit("edit core settings")
+            errs4 = policy_guard.evaluate(repo.root, base, settings_chg)
+            self.assertTrue(any("build/lint config: core/settings.gradle.kts" in e for e in errs4))
+
+            # Symlink inside core/src/test/kotlin is blocked.
+            link = repo.root / "core/src/test/kotlin/dev/armyja/cindylite/core/board/LinkTest.kt"
+            link.symlink_to("/etc/hosts")
+            sym = repo.commit("symlink in core test")
+            errs5 = policy_guard.evaluate(repo.root, base, sym)
+            self.assertTrue(any("symlink not allowed" in e for e in errs5))
 
 
 if __name__ == "__main__":

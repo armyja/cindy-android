@@ -354,7 +354,9 @@ internal fun TaskFilterSheet(
                     else current.copy(days = null, end = picked)
                 }.copy(dateMode = TaskFilterDateMode.CUSTOM_RANGE)
                 val updated = draftState.filter
-                dateError = if (updated.start != null && updated.end != null && updated.end.isBefore(updated.start)) {
+                val start = updated.start
+                val end = updated.end
+                dateError = if (start != null && end != null && end.isBefore(start)) {
                     TaskFilterDateError.REVERSED_RANGE
                 } else null
                 dateTarget = null

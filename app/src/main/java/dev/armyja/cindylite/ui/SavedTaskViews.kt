@@ -2,6 +2,7 @@ package dev.armyja.cindylite.ui
 
 import android.content.Context
 import android.util.AtomicFile
+import dev.armyja.cindylite.core.board.MAX_FILTER_DAYS as CORE_MAX_FILTER_DAYS
 import dev.armyja.cindylite.tasks.CacheKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -173,7 +174,7 @@ internal object SavedTaskViewsCodec {
     const val MAX_NAME_CHARS = 32
     const val MAX_PROJECTS_PER_VIEW = 64
     const val MAX_PROJECT_CHARS = 1024
-    const val MAX_FILTER_DAYS = 3650
+    const val MAX_FILTER_DAYS = CORE_MAX_FILTER_DAYS
     const val MAX_ID_CHARS = 512
     const val MAX_BYTES = 64 * 1024
 
@@ -214,7 +215,6 @@ internal object SavedTaskViewsCodec {
 
     private fun validFilter(filter: TaskFilter): Boolean {
         if (!filter.hasValidStatuses() || !filter.hasValidDateRange()) return false
-        if (filter.days != null && filter.days > MAX_FILTER_DAYS) return false
         if (filter.projects.size > MAX_PROJECTS_PER_VIEW) return false
         if (filter.projects.any { !validProject(it) }) return false
         return true

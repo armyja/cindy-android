@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "CindyLite"
-include(":app", ":lint-rules")
+include(":app", ":lint-rules", ":core")

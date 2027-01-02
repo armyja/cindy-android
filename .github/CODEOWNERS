@@ -2,6 +2,9 @@
 /.github/ @armyja
 /scripts/ @armyja
 /lint-rules/ @armyja
+/core/build.gradle.kts @armyja
+/core/settings.gradle.kts @armyja
+/core/src/test/ @armyja
 /app/src/test/ @armyja
 /app/src/benchmark/ @armyja
 /app/build.gradle.kts @armyja

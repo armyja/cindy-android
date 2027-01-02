@@ -45,7 +45,26 @@ jobs:
         run: |
           python3 -B scripts/check-public.py --all
           python3 -B scripts/check-android.py --self-test
+          python3 -B scripts/core_gate.py
           python3 -B -m unittest discover -s scripts -p 'test_*.py'
+
+  core:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Verify pure Kotlin/JVM core without Android SDK
+        run: |
+          env -u ANDROID_HOME -u ANDROID_SDK_ROOT ./gradlew --no-daemon --max-workers=1 -p core clean check
+          python3 -B scripts/core_gate.py --reports
 
   lint:
     needs: preflight
@@ -162,7 +181,7 @@ jobs:
 
   # Branch protection requires this exact name. A skipped dependency must not pass.
   build:
-    needs: [preflight, lint, native, verify]
+    needs: [preflight, core, lint, native, verify]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -170,9 +189,10 @@ jobs:
       - name: Require all gates, including every matrix job
         env:
           PREFLIGHT: ${{ needs.preflight.result }}
+          CORE: ${{ needs.core.result }}
           LINT: ${{ needs.lint.result }}
           NATIVE: ${{ needs.native.result }}
           VERIFY: ${{ needs.verify.result }}
         run: |
-          printf 'preflight=%s lint=%s native=%s verify=%s\n' "$PREFLIGHT" "$LINT" "$NATIVE" "$VERIFY"
-          [[ "$PREFLIGHT" == success && "$LINT" == success && "$NATIVE" == success && "$VERIFY" == success ]]
+          printf 'preflight=%s core=%s lint=%s native=%s verify=%s\n' "$PREFLIGHT" "$CORE" "$LINT" "$NATIVE" "$VERIFY"
+          [[ "$PREFLIGHT" == success && "$CORE" == success && "$LINT" == success && "$NATIVE" == success && "$VERIFY" == success ]]

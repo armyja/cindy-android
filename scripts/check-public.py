@@ -55,7 +55,7 @@ worker_id_patterns = [
     r"""(workerId|worker_id|headerId)['"]?[[:space:]]*[:=][^[:cntrl:]]*['"][a-z0-9]{24}['"]""",
     r"""worker_id[[:space:]]*:[[:space:]]*[a-z0-9]{24}([^a-z0-9_-]|$)""",
 ]
-worker_sources = [path for path in allowed if path.startswith((b"app/src/", b"scripts/"))]
+worker_sources = [path for path in allowed if path.startswith((b"app/src/", b"core/src/", b"scripts/"))]
 worker_ids = set()
 for start in range(0, len(worker_sources), 128):
     worker_ids.update(paths(git("grep", "--cached", "-IlzE", "-e", "|".join(worker_id_patterns), "--",
@@ -64,7 +64,7 @@ for path in sorted(worker_ids):
     print(f"Possible hardcoded Worker ID in {os.fsdecode(path)!r}", file=sys.stderr)
 blocked.update(worker_ids)
 # Fast feedback before Gradle. Android Lint resolves owners, multiline calls and constant arguments.
-production = [path for path in allowed if path.startswith((b"app/src/main/", b"app/src/release/"))]
+production = [path for path in allowed if path.startswith((b"app/src/main/", b"app/src/release/", b"core/src/main/"))]
 kotlin = [path for path in production if path.endswith((b".kt", b".java"))]
 # Kotlin can omit the argument list before a trailing lambda. Match whole
 # identifiers so a suffix like customGlobalScope does not stop the build.
