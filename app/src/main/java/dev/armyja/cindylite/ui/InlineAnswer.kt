@@ -20,8 +20,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.repeatOnLifecycle
 import dev.armyja.cindylite.LiteModel
+import dev.armyja.cindylite.Page
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tasks.*
 import dev.armyja.cindylite.tr
@@ -47,11 +49,12 @@ internal class CardLayoutCache {
     }
 }
 
-/** No WebView, resource fetch or plugin execution. Only a verified foreground task can send text. */
+/** No WebView or plugin execution. Media reads are scoped to the committed answer. Only a verified foreground task can send text. */
 @Composable
 internal fun InlineAnswer(
     part: CardSegment, live: Boolean, vm: LiteModel?, messageId: String = "", ordinal: Int = -1,
-    cache: CardLayoutCache? = null, liveCard: StateFlow<String?>? = null
+    cache: CardLayoutCache? = null, liveCard: StateFlow<String?>? = null,
+    mediaOverride: AnswerMedia? = null
 ) {
     val colors = MaterialTheme.colorScheme
     val partial = part.open && live
@@ -112,9 +115,49 @@ internal fun InlineAnswer(
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             } else {
                 val values = input.value
-                val ui = remember(card, values, canSend, vm, address, source.takeUnless { live }) {
+                val hasMediaNodes = remember(card) { cardHasMedia(card.roots) }
+                val remainingRepeatMedia = remember(card, hasMediaNodes) {
+                    if (hasMediaNodes) (MAX_CARD_MEDIA_TOTAL - countCardMedia(card.roots)).coerceAtLeast(0)
+                    else 0
+                }
+                val taskWorkdir = if (hasMediaNodes) task?.workingDir else null
+                val accountId = if (hasMediaNodes) address?.task?.owner else null
+                val hasMessage = if (hasMediaNodes && vm != null && address != null) {
+                    remember(vm.messages, messageId) { vm.messages.any { it.id == messageId } }
+                } else false
+                val isForeground = if (hasMediaNodes && mediaOverride == null) {
+                    LocalLifecycleOwner.current.lifecycle.currentStateAsState().value
+                        .isAtLeast(Lifecycle.State.STARTED) && !LocalConversationCovered.current
+                } else true
+                val readyForMedia = hasMediaNodes && !live && !part.open && result?.first == source &&
+                    address != null && !vm.readingBuddy && !vm.verifyingLink &&
+                    !vm.signingOut && isForeground && vm.page == Page.CHAT && vm.connected &&
+                    vm.workerPreview == null && !accountId.isNullOrBlank() && hasMessage
+                val media = remember(
+                    hasMediaNodes, mediaOverride, vm, vm?.visit, vm?.sessionRpc, accountId,
+                    address, source, card, width, taskWorkdir, readyForMedia
+                ) {
+                    when {
+                        !hasMediaNodes -> null
+                        mediaOverride != null -> mediaOverride
+                        readyForMedia ->
+                            vm.answerMedia(address, source, card, width)
+                        else -> null
+                    }
+                }
+                // Exclude width so first layout measure or rotation updates the AnswerMedia
+                // delegate without cancelling in-flight loads or leaving cards stuck.
+                val mediaKey: Any? = when {
+                    !hasMediaNodes -> null
+                    mediaOverride != null -> mediaOverride
+                    readyForMedia ->
+                        listOf(accountId, address, source, vm.visit, vm.sessionRpc, taskWorkdir)
+                    else -> null
+                }
+                val ui = remember(card, values, canSend, vm, address, source.takeUnless { live }, media, mediaKey, remainingRepeatMedia) {
                     CardUi(card, values, canSend, fields::update, { send = it },
-                        { text -> address != null && vm?.cardActions?.submitted(address.token(text)) == true })
+                        { text -> address != null && vm?.cardActions?.submitted(address.token(text)) == true },
+                        media, mediaKey, remainingRepeatMedia)
                 }
                 Nodes(card.roots, ui)
                 if (part.open && !live) Text(tr(R.string.card_partial),
@@ -137,7 +180,9 @@ internal fun InlineAnswer(
 private const val widthKey = "\$width"
 private data class CardUi(
     val card: AnswerCard, val state: Map<String, Any>, val enabled: Boolean,
-    val set: (String, Any) -> Unit, val confirm: (String) -> Unit, val sent: (String) -> Boolean
+    val set: (String, Any) -> Unit, val confirm: (String) -> Unit, val sent: (String) -> Boolean,
+    val media: AnswerMedia? = null, val mediaKey: Any? = null,
+    val remainingRepeatMedia: Int = MAX_REPEAT_MEDIA_TOTAL
 ) {
     fun resolve(value: Any?) = card.resolve(value, state)
     fun label(raw: Any?): String = when (val v = resolve(raw)) {
@@ -176,15 +221,16 @@ private fun Node(node: AnswerNode, ui: CardUi) {
         "danger" -> colors.error
         else -> colors.onSurface
     }
-    when (node.kind) {
-        "group", "stack", "form" -> {
+    when (AnswerKind.from(node.kind)) {
+        null -> Unavailable()
+        AnswerKind.GROUP, AnswerKind.STACK, AnswerKind.FORM -> {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Nodes(node.children, ui)
                 if (node.kind == "form") CardAction(node, ui)
             }
         }
-        "row", "grid" -> {
-            val columns = p.optInt("mobileColumns", if (node.children.all { it.kind == "stat" }) 2 else 1).coerceIn(1, 3)
+        AnswerKind.ROW, AnswerKind.GRID -> {
+            val columns = answerGridColumns(node)
             node.children.chunked(columns).forEach { line ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (child in line) key(child.id) {
@@ -194,8 +240,13 @@ private fun Node(node: AnswerNode, ui: CardUi) {
                 }
             }
         }
-        "divider" -> HorizontalDivider(color = colors.outlineVariant)
-        "text", "heading", "markdown", "math", "diagram", "code" -> {
+        AnswerKind.DIVIDER -> HorizontalDivider(color = colors.outlineVariant)
+        AnswerKind.TEXT,
+        AnswerKind.HEADING,
+        AnswerKind.MARKDOWN,
+        AnswerKind.MATH,
+        AnswerKind.DIAGRAM,
+        AnswerKind.CODE -> {
             if (body.isNotBlank()) SelectionContainer {
                 when (node.kind) {
                     "markdown" -> MarkdownBody(body, false, false)
@@ -206,15 +257,15 @@ private fun Node(node: AnswerNode, ui: CardUi) {
                 }
             }
         }
-        "stat" -> Column(Modifier.fillMaxWidth().background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp))
+        AnswerKind.STAT -> Column(Modifier.fillMaxWidth().background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp))
             .padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, style = type.labelMedium, color = colors.onSurfaceVariant)
             Text(ui.label(p.opt("prefix")) + ui.label(p.opt("value")).ifBlank { "—" } + ui.label(p.opt("suffix")),
                 style = type.titleLarge, fontWeight = FontWeight.SemiBold, color = tint)
         }
-        "badge" -> Text(body.ifBlank { label }, Modifier.background(tint.copy(alpha = .1f), RoundedCornerShape(50))
+        AnswerKind.BADGE -> Text(body.ifBlank { label }, Modifier.background(tint.copy(alpha = .1f), RoundedCornerShape(50))
             .padding(horizontal = 9.dp, vertical = 4.dp), color = tint, style = type.labelMedium)
-        "icon" -> Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        AnswerKind.ICON -> Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
             val icon = when (p.string("name")) {
                 "check" -> Icons.Rounded.CheckCircle
                 "folder" -> Icons.Rounded.Folder
@@ -231,11 +282,11 @@ private fun Node(node: AnswerNode, ui: CardUi) {
             Icon(icon, label.ifBlank { null }, Modifier.size(19.dp), tint = tint)
             if (body.isNotEmpty()) Text(body, style = type.bodyMedium, color = tint)
         }
-        "repeat" -> {
+        AnswerKind.REPEAT -> {
             val rows = ui.resolve(p.opt("items")) as? JSONArray
             val alias = p.string("as") ?: "item"
             if (label.isNotBlank()) Text(label, style = type.titleSmall)
-            if (rows == null || !renderableRepeat(node.children, rows.length())) Unavailable()
+            if (rows == null || !renderableRepeat(node.children, rows.length(), ui.remainingRepeatMedia)) Unavailable()
             else if (rows.length() == 0) {
                 val empty = ui.label(p.opt("empty"))
                 if (empty.isNotBlank()) Text(empty, color = colors.onSurfaceVariant, style = type.bodyMedium)
@@ -246,7 +297,7 @@ private fun Node(node: AnswerNode, ui: CardUi) {
                 }
             }
         }
-        "details" -> {
+        AnswerKind.DETAILS -> {
             val open = value == true
             Row(Modifier.fillMaxWidth().clickable { ui.set(binding, !open) }.heightIn(min = 40.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -255,7 +306,7 @@ private fun Node(node: AnswerNode, ui: CardUi) {
             }
             if (open) Nodes(node.children, ui)
         }
-        "tabs" -> {
+        AnswerKind.TABS -> {
             val tab = value as? String
             val selected = node.children.find { it.id == tab } ?: node.children.firstOrNull()
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -266,7 +317,7 @@ private fun Node(node: AnswerNode, ui: CardUi) {
             }
             if (selected != null) key(selected.id) { Node(selected, ui) }
         }
-        "steps" -> {
+        AnswerKind.STEPS -> {
             if (label.isNotBlank()) Text(label, style = type.titleSmall)
             val rows = ui.resolve(p.opt("items")) as? JSONArray
             if (rows == null || rows.length() > 200) Unavailable()
@@ -288,7 +339,7 @@ private fun Node(node: AnswerNode, ui: CardUi) {
                 }
             }
         }
-        "table", "chart" -> {
+        AnswerKind.TABLE, AnswerKind.CHART -> {
             val field = if (node.kind == "table") "rows" else "data"
             val props = remember(node, ui.state) {
                 val data = ui.resolve(p.opt(field)) as? JSONArray
@@ -296,7 +347,7 @@ private fun Node(node: AnswerNode, ui: CardUi) {
             }
             CardGraphic(node.kind, props)
         }
-        "check" -> {
+        AnswerKind.CHECK -> {
             val checked = value == true
             Row(Modifier.fillMaxWidth().clickable { ui.set(binding, !checked) },
                 verticalAlignment = Alignment.CenterVertically) {
@@ -304,7 +355,7 @@ private fun Node(node: AnswerNode, ui: CardUi) {
                 Text(label, style = type.bodyMedium)
             }
         }
-        "select" -> {
+        AnswerKind.SELECT -> {
             if (label.isNotEmpty()) Text(label, style = type.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 p.optJSONArray("options")?.objects()?.take(100)?.forEach { item ->
@@ -316,7 +367,7 @@ private fun Node(node: AnswerNode, ui: CardUi) {
                 }
             }
         }
-        "range" -> {
+        AnswerKind.RANGE -> {
             val min = p.optDouble("min", 0.0)
             val max = p.optDouble("max", 100.0)
             val step = p.optDouble("step", 1.0)
@@ -331,7 +382,7 @@ private fun Node(node: AnswerNode, ui: CardUi) {
                 })
             } else Unavailable()
         }
-        "input" -> {
+        AnswerKind.INPUT -> {
             val kind = p.string("type")
             if (kind !in setOf(null, "number", "text", "date", "textarea") ||
                 listOf("isSecret", "password", "sensitive", "writeOnly").any { p.optBoolean(it) }) Unavailable()
@@ -345,12 +396,32 @@ private fun Node(node: AnswerNode, ui: CardUi) {
                     singleLine = kind != "textarea", maxLines = if (kind == "textarea") 5 else 1)
             }
         }
-        "button" -> CardAction(node, ui)
-        else -> {
-            val alt = ui.label(p.opt("alt") ?: p.opt("caption") ?: p.opt("label"))
-            if (alt.isNotBlank()) Text(alt, style = type.bodyMedium)
-            Unavailable()
+        AnswerKind.IMAGE,
+        AnswerKind.VIDEO,
+        AnswerKind.AUDIO,
+        AnswerKind.SVG,
+        AnswerKind.ANNOTATE -> {
+            val rawSrc = p.opt("src")
+            val resolvedSrc = ui.resolve(rawSrc)
+            val alt = ui.label(p.opt("alt") ?: if (node.kind == "svg" || node.kind == "annotate") p.opt("label") else null)
+            val caption = ui.label(p.opt("caption"))
+            val marks = remember(node.kind, value) {
+                if (node.kind == "annotate") parseAnnotateMarks(value) else emptyList()
+            }
+            val interactiveAnnotate = node.kind == "annotate" && (p.has("bind") || p.has("tools"))
+            AnswerMediaNode(
+                node = node,
+                rawSrc = rawSrc,
+                resolvedSrc = resolvedSrc,
+                alt = alt,
+                caption = caption,
+                marks = marks,
+                isInteractiveAnnotate = interactiveAnnotate,
+                media = ui.media,
+                mediaKey = ui.mediaKey
+            )
         }
+        AnswerKind.BUTTON -> CardAction(node, ui)
     }
 }
 

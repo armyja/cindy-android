@@ -1,0 +1,32 @@
+# Reviewed release warnings only. Fixes must remove their entries. Do not regenerate wholesale.
+
+# The app and its AgentNet library target ARM64 Android devices only.
+ChromeOsAbiSupport app/build.gradle.kts 2934c6c0815adc0bfc9657fe
+
+# Unspecified orientation removes the scanner library's fixed orientation.
+DiscouragedApi app/src/main/AndroidManifest.xml 73b2414b7da03b1975c9dc3b
+
+# Android 13 reads localeConfig. Older systems use the in-app locale selector.
+UnusedAttribute app/src/main/AndroidManifest.xml 72d0861cfc74b2c063f32f29
+
+# Installation identity must check the synchronous commit result before using a new ID.
+UseKtx app/src/main/java/dev/armyja/cindylite/auth/SessionVault.kt ca15cea6f2e56a6b3303622d
+
+# Existing provider artwork. New paths and changes to these paths need review.
+VectorPath app/src/main/res/drawable/provider_bedrock.xml 2b3f5abb4415d840d8a46f9c
+VectorPath app/src/main/res/drawable/provider_cerebras.xml d27a59def169538687afb144
+VectorPath app/src/main/res/drawable/provider_deepseek.xml 7d0efb0f69c84b7b849d4ee9
+VectorPath app/src/main/res/drawable/provider_github.xml e0e6180d490a604a3089e8f3
+VectorPath app/src/main/res/drawable/provider_githubcopilot.xml 389e51e4df250ae189c6c892
+VectorPath app/src/main/res/drawable/provider_huggingface.xml ac51c5c1b8856dde9b210ec2
+VectorPath app/src/main/res/drawable/provider_huggingface.xml b89eb1bd9e0f974cc2da8719
+VectorPath app/src/main/res/drawable/provider_huggingface.xml df3a40d937cdc55731ce6606
+VectorPath app/src/main/res/drawable/provider_meta.xml 2453423f2a3aa9d753c41594
+VectorPath app/src/main/res/drawable/provider_minimax.xml a1cf8e9ef994fc51eacac51e
+VectorPath app/src/main/res/drawable/provider_nvidia.xml 080af58237713146d38a53a4
+VectorPath app/src/main/res/drawable/provider_ollama.xml 3200ee9991df3f646712c2b5
+VectorPath app/src/main/res/drawable/provider_openai.xml 5f9b2c12d14fb8b5a60a8dad
+VectorPath app/src/main/res/drawable/provider_qwen.xml 4d610e03396bbbfee58ad0f8
+VectorPath app/src/main/res/drawable/provider_tencentcloud.xml 117932daa5bec6b5446aa33f
+VectorPath app/src/main/res/drawable/provider_xiaomimimo.xml 391502978123d0195413effe
+VectorPath app/src/main/res/drawable/provider_zhipu.xml 5cf1e20a468170a59b8f431c

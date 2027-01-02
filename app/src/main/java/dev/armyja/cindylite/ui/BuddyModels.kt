@@ -74,14 +74,15 @@ internal fun BuddyModelSheet(vm: LiteModel, target: BuddyModelTarget,
             ).joinToString(" · ")
             UnifiedModelPicker(options, snapshot?.primary?.effort, saving,
                 favorites = if (pc == null || snapshot?.writable != true) null else ModelFavorites { change ->
-                    vm.withBuddyDevice(pc, target) { it.modelFavorites(change) }
+                    vm.withBuddyDevice(pc, target) { it.modelFavorites(change, includeFast = true) }
                 },
                 connected = pc != null, info = summary.takeIf(String::isNotBlank), readOnly = snapshot?.writable == false,
                 error = error, retry = { attempt++ },
                 onConfirm = confirm@{ option, level ->
                     if (pc == null || snapshot == null || saving) return@confirm
                     val choice = snapshot.choices.singleOrNull { it.providerId == option.providerId &&
-                        it.agent == option.agent && it.model == option.model } ?: return@confirm
+                        it.agent == option.agent && it.model == option.model &&
+                            it.favoriteSource == option.favoriteSource } ?: return@confirm
                     saving = true
                     scope.launch {
                         try {

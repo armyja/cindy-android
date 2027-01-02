@@ -1,0 +1,12 @@
+<resources>
+    <string name="letter_buddy">From buddy “%1$s”</string>
+    <string name="letter_task">From task “%1$s”</string>
+    <string name="letter_other_buddy">From another buddy</string>
+    <string name="letter_other_task">From another task</string>
+    <string name="letter_open_task">Open task</string>
+    <string name="letter_open_buddy">Open buddy</string>
+    <string name="letter_unavailable">Unavailable</string>
+    <string name="letter_info">View source IDs</string>
+    <string name="letter_buddy_id">Buddy ID  %1$s</string>
+    <string name="letter_session_id">Session ID  %1$s</string>
+</resources>

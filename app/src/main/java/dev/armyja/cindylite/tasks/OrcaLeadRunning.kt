@@ -9,7 +9,8 @@ internal data class OrcaLeadKey(val deviceId: String?, val sessionId: String)
 internal data class OrcaWorkerSnapshot(
     val bindings: Map<OrcaWorkerKey, Set<OrcaLeadKey>> = emptyMap(),
     val running: Set<OrcaWorkerKey> = emptySet(),
-    val leadKeysBySessionId: Map<String, Set<OrcaLeadKey>> = emptyMap()
+    val leadKeysBySessionId: Map<String, Set<OrcaLeadKey>> = emptyMap(),
+    val sessions: Set<OrcaWorkerKey> = emptySet()
 ) {
     val isEmpty: Boolean get() = bindings.isEmpty()
 
@@ -74,8 +75,11 @@ internal fun indexOrcaWorkers(rows: List<JSONObject>, hostDeviceId: String? = nu
     val bindings = mutableMapOf<OrcaWorkerKey, MutableSet<OrcaLeadKey>>()
     val running = mutableSetOf<OrcaWorkerKey>()
     val leadKeysBySessionId = mutableMapOf<String, MutableSet<OrcaLeadKey>>()
+    val sessions = mutableSetOf<OrcaWorkerKey>()
     for (row in rows) {
         val sessionId = row.string("id") ?: continue
+        val sessionDevice = rowDevice(row, hostDeviceId)
+        sessions += OrcaWorkerKey(sessionDevice, sessionId)
         leadKeysForRow(row, hostDeviceId).let { keys ->
             if (keys.isNotEmpty()) leadKeysBySessionId.getOrPut(sessionId) { mutableSetOf() }.addAll(keys)
         }
@@ -109,7 +113,8 @@ internal fun indexOrcaWorkers(rows: List<JSONObject>, hostDeviceId: String? = nu
     return OrcaWorkerSnapshot(
         bindings = bindings.mapValues { it.value.toSet() },
         running = running,
-        leadKeysBySessionId = leadKeysBySessionId.mapValues { it.value.toSet() }
+        leadKeysBySessionId = leadKeysBySessionId.mapValues { it.value.toSet() },
+        sessions = sessions
     )
 }
 
@@ -133,18 +138,36 @@ internal fun parseOrcaWorkerActivity(payload: Any?): OrcaWorkerActivityEvent? {
     return OrcaWorkerActivityEvent(sessionId, running)
 }
 
+internal enum class OrcaWorkerActivityResult { CHANGED, UNCHANGED, NEEDS_SNAPSHOT }
+
 /**
  * Bounded in-memory state for the task list. Snapshots replace one computer's worker table;
- * activity pushes only override a worker already indexed on that same computer. The tracker is
- * cleared on account/scope changes so IDs from one account or computer never mix with another.
+ * activity pushes only override a worker indexed on that same computer. Pushes received
+ * before the first snapshot (or before a newly created worker appears) are kept for a bounded
+ * time and applied to the next snapshot only when they are newer than that read began.
+ * The tracker is cleared on account/scope changes so IDs never mix between accounts/devices.
  */
 internal class OrcaWorkerActivityStore {
     private class DeviceState(
-        var snapshot: OrcaWorkerSnapshot,
-        val overrides: MutableMap<OrcaWorkerKey, Pair<Boolean, Long>>
+        var snapshot: OrcaWorkerSnapshot? = null,
+        val overrides: MutableMap<OrcaWorkerKey, Pair<Boolean, Long>> = mutableMapOf(),
+        val pending: MutableMap<String, Pair<Boolean, Long>> = linkedMapOf()
     )
 
     private val devices = mutableMapOf<String, DeviceState>()
+
+    private fun state(deviceId: String): DeviceState = devices.getOrPut(deviceId) { DeviceState() }
+
+    private fun rememberPending(deviceId: String, sessionId: String, running: Boolean, now: Long) {
+        val pending = state(deviceId).pending
+        pending.remove(sessionId)
+        pending[sessionId] = running to now
+        while (pending.size > MAX_PENDING_ACTIVITIES) {
+            pending.remove(pending.keys.first())
+        }
+    }
+
+    fun hasSnapshot(deviceId: String): Boolean = devices[deviceId]?.snapshot != null
 
     fun clear() {
         devices.clear()
@@ -160,48 +183,84 @@ internal class OrcaWorkerActivityStore {
 
     /** Replace a device snapshot while preserving only pushes newer than the list read began. */
     fun updateSnapshot(deviceId: String, snapshot: OrcaWorkerSnapshot, startedAt: Long, now: Long) {
-        val previous = devices[deviceId]?.overrides.orEmpty()
+        val previous = devices[deviceId]
         val retained = mutableMapOf<OrcaWorkerKey, Pair<Boolean, Long>>()
-        for ((worker, value) in previous) {
+        for ((worker, value) in previous?.overrides.orEmpty()) {
             if (value.second < startedAt) continue
             if (worker in snapshot.bindings) retained[worker] = value
         }
-        devices[deviceId] = DeviceState(snapshot, retained)
+        val pending = linkedMapOf<String, Pair<Boolean, Long>>()
+        for ((sessionId, value) in previous?.pending.orEmpty()) {
+            if (value.second >= startedAt) pending[sessionId] = value
+        }
+        // A push that arrived after this snapshot read began wins for the newly indexed worker.
+        val appliedSessions = hashSetOf<String>()
+        for (worker in snapshot.bindings.keys) {
+            val event = pending[worker.sessionId] ?: continue
+            appliedSessions += worker.sessionId
+            val existing = retained[worker]
+            if (existing != null && existing.second > event.second) continue
+            retained[worker] = event
+        }
+        for (sessionId in appliedSessions) pending.remove(sessionId)
+        while (pending.size > MAX_PENDING_ACTIVITIES) pending.remove(pending.keys.first())
+        devices[deviceId] = DeviceState(snapshot, retained, pending)
     }
 
-    fun applyActivity(deviceId: String, event: OrcaWorkerActivityEvent, now: Long): Boolean {
-        val state = devices[deviceId] ?: return false
-        val workers = state.snapshot.bindings.keys.filter { it.sessionId == event.sessionId }
-        if (workers.isEmpty()) return false
+    fun applyActivityResult(
+        deviceId: String, event: OrcaWorkerActivityEvent, now: Long
+    ): OrcaWorkerActivityResult {
+        val current = state(deviceId)
+        val snapshot = current.snapshot
+        if (snapshot == null) {
+            rememberPending(deviceId, event.sessionId, event.running, now)
+            return OrcaWorkerActivityResult.NEEDS_SNAPSHOT
+        }
+        val workers = snapshot.bindings.keys.filter { it.sessionId == event.sessionId }
+        if (workers.isEmpty()) {
+            // A Lead/ordinary task already present in the snapshot needs no worker work.
+            // An unindexed Worker may have been created since the last list read; keep
+            // its event briefly for the next snapshot.
+            if (OrcaWorkerKey(deviceId, event.sessionId) !in snapshot.sessions) {
+                rememberPending(deviceId, event.sessionId, event.running, now)
+            }
+            return OrcaWorkerActivityResult.UNCHANGED
+        }
         val before = activeLeadKeys()
         for (worker in workers) {
-            val base = worker in state.snapshot.running
-            if (event.running == base) {
-                state.overrides.remove(worker)
-            } else {
-                state.overrides[worker] = event.running to now
-            }
+            // Even if the worker returned to the last snapshot's state, an older
+            // in-flight read may still contain the intermediate state.
+            current.overrides[worker] = event.running to now
         }
-        return before != activeLeadKeys()
+        return if (before != activeLeadKeys()) OrcaWorkerActivityResult.CHANGED
+        else OrcaWorkerActivityResult.UNCHANGED
     }
+
+    fun applyActivity(deviceId: String, event: OrcaWorkerActivityEvent, now: Long): Boolean =
+        applyActivityResult(deviceId, event, now) == OrcaWorkerActivityResult.CHANGED
 
     fun activeLeadKeys(): Set<OrcaLeadKey> = buildSet {
         for (state in devices.values) {
-            for ((worker, leads) in state.snapshot.bindings) {
-                val active = state.overrides[worker]?.first ?: (worker in state.snapshot.running)
+            val snapshot = state.snapshot ?: continue
+            for ((worker, leads) in snapshot.bindings) {
+                val active = state.overrides[worker]?.first ?: (worker in snapshot.running)
                 if (active) addAll(leads)
             }
         }
     }
 
     fun applyTasks(deviceId: String, tasks: List<Task>): List<Task> {
-        val state = devices[deviceId] ?: return tasks.map { task ->
+        val snapshot = devices[deviceId]?.snapshot ?: return tasks.map { task ->
             if (task.orcaRole == "lead" && task.workerRunning) task.copy(workerRunning = false) else task
         }
-        return state.snapshot.applyTo(tasks, activeLeadKeys())
+        return snapshot.applyTo(tasks, activeLeadKeys())
     }
 
     fun applyBoardTasks(deviceId: String, tasks: List<Task>): List<Task> = applyTasks(deviceId, tasks)
+
+    private companion object {
+        const val MAX_PENDING_ACTIVITIES = 512
+    }
 }
 
 /** Apply a snapshot's own active Worker rows to its Lead tasks without any live override. */

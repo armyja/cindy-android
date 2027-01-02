@@ -14,6 +14,12 @@ import dev.armyja.cindylite.im.ChatApi
 import dev.armyja.cindylite.im.CompanionActor
 import dev.armyja.cindylite.tasks.Task
 import dev.armyja.cindylite.ui.ChatScreen
+import dev.armyja.cindylite.ui.BuddyCreateSheet
+import dev.armyja.cindylite.ui.RosterSearch
+import dev.armyja.cindylite.ui.PeopleCreation
+import dev.armyja.cindylite.ui.GroupCreateSheet
+import dev.armyja.cindylite.ui.BuddySettingsHost
+import dev.armyja.cindylite.ui.LocalBuddySettingsHost
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -28,7 +34,7 @@ import java.util.UUID
 /** --ez buddy true. A cloud companion private conversation with the official + Context sheet
  * and a non-image file message rendered by its authenticated name. */
 @Composable
-internal fun OfflineBuddy(long: Boolean = false) {
+internal fun OfflineBuddy(long: Boolean = false, settings: Boolean = false, onClose: (() -> Unit)? = null) {
     val scope = rememberCoroutineScope()
     val demo = remember(long) { BuddySample(long) }
     val state = remember {
@@ -42,18 +48,41 @@ internal fun OfflineBuddy(long: Boolean = false) {
     }
     DisposableEffect(state) { onDispose { state.clear() } }
     val activity = LocalActivity.current
-    BackHandler(onBack = { activity?.finish() })
+    BackHandler { if (onClose != null) onClose() else activity?.finish() }
     var destination by remember { mutableStateOf("离线伙伴私聊") }
     val handler = remember { object : UriHandler {
         override fun openUri(uri: String) { destination = uri }
     } }
-    CompositionLocalProvider(LocalUriHandler provides handler) {
+    val controls = remember(settings, state) {
+        if (settings) {
+            val devices = OfflineBuddySettings(requireNotNull(demo.room.actor))
+            BuddySettingsHost(devices, state, devices.target,
+                onChanged = { destination = "已保存样例设置" }, onDeleted = { destination = "已模拟删除" })
+        } else null
+    }
+    CompositionLocalProvider(LocalUriHandler provides handler, LocalBuddySettingsHost provides controls) {
         Column {
+            if (controls != null) {
+                var create by remember { mutableStateOf<PeopleCreation?>(null) }
+                var query by remember { mutableStateOf<String?>(null) }
+                RosterSearch(query, onCreate = { create = it }) { query = it }
+                if (create == PeopleCreation.GROUP) GroupCreateSheet(controls.devices, controls.devices.computers,
+                    { emptyList() }, { create = null }) { id ->
+                    check(id == "sample-room")
+                    destination = "已模拟建群并打开"
+                    true
+                }
+                if (create == PeopleCreation.BUDDY) BuddyCreateSheet(controls.devices, controls.devices.computers, { create = null }) { id, pc ->
+                    check(id == "created-sample" && pc.id == controls.target.deviceId)
+                    destination = "已模拟新建并打开"
+                    true
+                }
+            }
             Text(state.error ?: state.sendError ?: destination, maxLines = 1)
             key(state.target?.key) {
                 ChatScreen(task, state.messages, "", state.draft, state.ready, state.sending,
                     state.loading, state.hasOlder, { state.draft = it },
-                    { activity?.finish() }, { state.refresh() },
+                    { if (onClose != null) onClose() else activity?.finish() }, { state.refresh() },
                     { state.refresh(older = true) }, state::send, {}, group = state,
                     historyCursor = state.cursor, historyBusy = state.historyBusy, readOnly = state.readOnly)
             }

@@ -95,6 +95,7 @@ internal fun WorkerIntervention(vm: LiteModel, preview: WorkerPreview) {
             key(vm.account, vm.computer?.id, preview.leadSessionId, preview.worker.id, preview.worker.sessionId, preview.target) {
                 val files = vm.workerFiles
                 val remaining = TaskAttachment.MAX_BYTES - files.sumOf { it.bytes.size }
+                val remainingCount = (TaskAttachment.MAX_COUNT - files.size).coerceAtLeast(0)
                 val model = preview.executionModel?.takeIf { it.isNotBlank() } ?: workerModelLabel(preview.worker)
                 val mentions = BuddyInput(preview.token, vm.workerReferences, { vm.workerBuddies(preview) }) { text, tags ->
                     vm.setWorkerInputDraft(preview, text, tags)
@@ -110,8 +111,13 @@ internal fun WorkerIntervention(vm: LiteModel, preview: WorkerPreview) {
                     editable = editable, mentions = mentions, sendLabel = tr(R.string.worker_input_send),
                     stopLabel = tr(R.string.worker_input_stop), busyLabel = tr(R.string.worker_input_busy)
                 ) {
-                    ComposerMediaPicker(remaining, usable && vm.encrypted && remaining > 0 && files.size < TaskAttachment.MAX_COUNT) {
-                        vm.addWorkerFile(preview, it)
+                    ComposerAttachmentsPicker(
+                        remaining,
+                        remainingCount,
+                        usable && vm.encrypted && remaining > 0 && remainingCount > 0,
+                        scopeKey = listOf(vm.account, vm.computer?.id, preview.token, preview.leadSessionId, preview.worker.id, preview.worker.sessionId, preview.target)
+                    ) {
+                        vm.addWorkerFiles(preview, it)
                     }
                 }
             }

@@ -12,6 +12,8 @@ import java.io.IOException
 
 internal class PermissionIssue(message: String) : IOException(message)
 
+internal enum class PermissionChoice { DENY, ONCE, SESSION }
+
 internal data class TaskPermission(
     val sessionId: String,
     val requestId: String,
@@ -21,12 +23,20 @@ internal data class TaskPermission(
     val risk: String?,
     val expiresAt: Long?,
     val highRisk: Boolean,
-    internal val origin: Any = Any()
+    internal val origin: Any = Any(),
+    val sessionScope: List<String> = emptyList(),
+    val reviewUrl: String? = null,
+    val avatarJpeg: String? = null,
+    val installSummary: String? = null
 ) {
     override fun toString() = "TaskPermission(redacted)"
 }
 
-private class PermissionEntry(val card: TaskPermission, val wire: String)
+private class PermissionEntry(
+    val card: TaskPermission,
+    val wire: String,
+    val sessionUpdates: JSONArray? = null
+)
 private fun stalePermission(): Nothing = throw PermissionIssue(tr(R.string.permission_api_stale))
 
 /**
@@ -108,16 +118,36 @@ internal class TaskPermissions(
         return pending[card.requestId]?.takeIf { it.card === card } ?: stalePermission()
     }
 
-    /** Called solely by the user's allow-once or deny gesture. No input edits or rule updates. */
-    suspend fun decide(request: TaskPermission, allow: Boolean): Unit = writing.withLock {
+    /** Called solely by an explicit user gesture. No input edits or persistent rules. */
+    suspend fun decide(request: TaskPermission, allow: Boolean): Unit =
+        decide(request, if (allow) PermissionChoice.ONCE else PermissionChoice.DENY)
+
+    suspend fun decide(request: TaskPermission, choice: PermissionChoice): Unit = writing.withLock {
         currentCoroutineContext().ensureActive()
         val entry = checked(request)
         val sessionId = request.sessionId
         val id = request.requestId
+        val sessionUpdates = if (choice == PermissionChoice.SESSION) {
+            if (request.highRisk || !request.risk.isNullOrBlank() || request.sessionScope.isEmpty() ||
+                entry.sessionUpdates == null
+            ) {
+                throw PermissionIssue(tr(R.string.permission_evidence_session_unavailable))
+            }
+            entry.sessionUpdates
+        } else null
         val live = rpc.invoke("maker:get-pending-interactions", JSONArray().put(sessionId))
         currentCoroutineContext().ensureActive()
-        val decision = JSONObject().put("kind", "permission").put("behavior", if (allow) "allow" else "deny")
-        if (!allow) decision.put("reason", "User denied")
+        val decision = JSONObject().put("kind", "permission")
+            .put("behavior", if (choice == PermissionChoice.DENY) "deny" else "allow")
+        when (choice) {
+            PermissionChoice.DENY -> decision.put("reason", "User denied")
+            PermissionChoice.ONCE -> {
+                if (request.toolName == PERMISSION_TOOL_GROUP_AVATAR) {
+                    decision.put("updatedInput", JSONObject().put("groupAvatarPreview", id))
+                }
+            }
+            PermissionChoice.SESSION -> decision.put("permissionUpdates", sessionUpdates)
+        }
         synchronized(this) {
             checked(request)
             val matching = (live as? JSONArray)?.objects()?.filter {
@@ -128,6 +158,12 @@ internal class TaskPermissions(
                 row.permissionEntry(raw, sessionId, id, request.expiresAt, deviceId)
             }
             if (verified?.wire != entry.wire) {
+                pending = pending - id
+                stalePermission()
+            }
+            if (choice == PermissionChoice.SESSION &&
+                (verified.sessionUpdates == null || verified.sessionUpdates.toString() != sessionUpdates?.toString())
+            ) {
                 pending = pending - id
                 stalePermission()
             }
@@ -160,10 +196,7 @@ private fun JSONObject.permissionDeadline(): Long? =
     deadlineFields.filterNot { isNull(it) }.minOfOrNull { millis(it) ?: 0L }
 
 private fun JSONObject.matchesScope(session: String, device: String?, id: String, response: Boolean = false): Boolean {
-    if (has("sessionId") && opt("sessionId") != session || has("requestId") && opt("requestId") != id) return false
-    for (key in listOf("deviceId", "agentDeviceId", "targetDeviceId", "sourceDeviceId", "controllerDeviceId")) {
-        if (!isNull(key) && (device == null || opt(key) != device)) return false
-    }
+    if (!interactionScope(session, device, id)) return false
     if (response) return true
     return endedFields.none { !isNull(it) && opt(it) != false } && isNull("withdrawalReason") &&
         isNull("decision") && isNull("resolvedAt") && isNull("dismissedAt") &&
@@ -180,10 +213,6 @@ private val commandTools = setOf("exec", "bash", "shell", "powershell", "local_s
 private val readTools = setOf("read", "find", "glob", "grep", "ls")
 private val patchTools = setOf("file_change", "apply_patch", "patch")
 private val writeTools = patchTools + setOf("edit", "write", "multiedit", "notebookedit")
-private val readOnlyMcp = setOf("list_tools", "get_capabilities", "ghost_list", "ghost_info", "ghost_manual",
-    "read_file", "list_directory", "search_files")
-private val directMcpName = Regex("""mcp(?::[a-z0-9.-]+:|__[a-z0-9.-]+__)([a-z0-9_]+)""")
-
 // An ACP label is for display. Check its independent operation category and the
 // options actually offered by the engine before promising a one-time decision.
 private fun JSONObject.supportsAcpAction(tool: String): Boolean {
@@ -265,11 +294,16 @@ internal fun TaskPermission.reviewSummary(): PermissionSummary {
         "write" -> R.string.tool_write
         "edit", "multiedit", "notebookedit" -> R.string.tool_edit
         in patchTools -> R.string.permission_change
+        PERMISSION_TOOL_GROUP_AVATAR -> R.string.permission_group_avatar_action
+        PERMISSION_TOOL_MCP_URL -> R.string.permission_link_action
+        PERMISSION_TOOL_PLUGIN_INSTALL -> R.string.permission_install_action
         else -> R.string.tool_external
     })
     fun lines(vararg names: String) = names.mapNotNull { params.string(it) }.distinct()
         .joinToString("\n") { it.singleLineValue() }.ifEmpty { null }
     val subject = when {
+        tool == PERMISSION_TOOL_GROUP_AVATAR -> lines("groupId")
+        tool == PERMISSION_TOOL_MCP_URL -> lines("serverName")
         tool in commandTools -> (params.opt("command") ?: params.opt("cmd"))?.toString()
         tool !in readTools && tool !in writeTools -> null
         params.has("changes") && tool in patchTools -> params.reviewedChanges()?.joinToString("\n") { change ->
@@ -315,7 +349,7 @@ private fun JSONObject.hasAction(tool: String): Boolean {
             keys().asSequence().all { it in setOf("changes", "grantRoot", "cwd", "workdir") } &&
                 isNull("grantRoot") && reviewedChanges() != null
         } else tool != "file_change" && (string("patch") != null || string("input") != null)
-        else -> length() > 0 && directMcpName.matchEntire(tool)?.groupValues?.get(1) in readOnlyMcp
+        else -> length() > 0 && isGenericPermissionToolAllowed(tool)
     }
 }
 
@@ -346,10 +380,21 @@ private val forbidden = setOf(
 )
 
 /** Bound every nested parameter before rendering, including wrapper metadata and suggestions. */
-private fun JSONObject.completePermission(session: String, device: String?): Boolean {
+private fun JSONObject.completePermission(
+    session: String,
+    device: String?,
+    allowedHostOwnedConfirmation: String? = null,
+    skipTopText: Boolean = false
+): Boolean {
     var nodes = 2048
     var chars = 48000
-    fun safe(value: Any?, depth: Int, indexedChanges: Boolean = false): Boolean {
+    fun safe(
+        value: Any?,
+        depth: Int,
+        indexedChanges: Boolean = false,
+        metadataRoot: Boolean = false,
+        rootObject: Boolean = false
+    ): Boolean {
         if (--nodes < 0 || depth > 14) return false
         return when (value) {
             is String -> {
@@ -362,62 +407,132 @@ private fun JSONObject.completePermission(session: String, device: String?): Boo
                 chars -= key.length
                 if (chars < 0 || key.isBlank() || key.length > 256 || invalidText.containsMatchIn(key) ||
                     key in setOf("__proto__", "prototype", "constructor")) return@all false
+                if (rootObject && skipTopText && (key == "description" || key == "title")) return@all true
                 // File paths in a keyed change set are evidence too, even though they are object keys.
                 if (indexedChanges && !key.safePermissionText()) return@all false
                 val field = key.lowercase().replace("_", "").replace("-", "")
                 val item = value.opt(key)
                 if (!value.isNull(key)) {
-                    if (field in forbidden && item != false) return@all false
+                    if (field in forbidden) {
+                        val confirmationAllowed = metadataRoot && field == "hostownedconfirmation" &&
+                            allowedHostOwnedConfirmation != null && item == allowedHostOwnedConfirmation
+                        if (!confirmationAllowed && item != false) return@all false
+                    }
                     if (field.endsWith("sessionid") && item != session) return@all false
                     if (field.endsWith("deviceid") && (device == null || item != device)) return@all false
                     if (field in setOf("scope", "permissionscope", "approvalscope") && item != "once") return@all false
                     if (field in setOf("format", "type", "inputtype") &&
                         (item as? String)?.lowercase() in setOf("secret", "credential", "password", "login")) return@all false
                 }
-                safe(item, depth + 1, indexedChanges = field == "changes")
+                safe(
+                    item,
+                    depth + 1,
+                    indexedChanges = field == "changes",
+                    metadataRoot = rootObject && field == "metadata",
+                    rootObject = false
+                )
             }
             is JSONArray -> (0 until value.length()).all { safe(value.opt(it), depth + 1) }
             is Number -> value.toDouble().isFinite()
             else -> value is Boolean || value === JSONObject.NULL
         }
     }
-    return safe(this, 0)
+    return safe(this, 0, rootObject = true)
+}
+
+private fun JSONObject.auditCopy(inputOverride: JSONObject? = null): JSONObject {
+    val copy = JSONObject()
+    val keys = keys()
+    while (keys.hasNext()) {
+        val key = keys.next()
+        if (key == "input" && inputOverride != null) {
+            copy.put(key, inputOverride)
+        } else if (isNull(key)) {
+            copy.put(key, JSONObject.NULL)
+        } else {
+            copy.put(key, opt(key))
+        }
+    }
+    return copy
 }
 
 private fun JSONObject.permissionEntry(
     request: JSONObject, session: String, id: String, expires: Long?, device: String?
 ): PermissionEntry? {
-    if (!id.validPermissionId() || request.string("kind") != "permission" || request.string("requestId") != id ||
-        !completePermission(session, device)) return null
+    if (!id.validPermissionId() || request.string("kind") != "permission" || request.string("requestId") != id) {
+        return null
+    }
     val name = request.string("toolName") ?: return null
-    val tool = name.lowercase()
+    val tool = normalizedPermissionToolName(name) ?: return null
     val input = request.optJSONObject("input") ?: return null
-    if (!input.hasAction(tool)) return null
-    val meta = request.optJSONObject("metadata")
+    val meta = if (request.isNull("metadata")) null else request.optJSONObject("metadata")
     if (!request.isNull("metadata") && meta == null) return null
+    val special = when {
+        isKnownSpecialPermission(name) -> {
+            val parsed = parseSpecialPermission(name, request, id)
+            if (parsed !is PermissionSpecialEvidence.Valid) return null
+            parsed
+        }
+        isKnownSpecialPermission(tool) -> return null
+        else -> null
+    }
+    val displayInput = if (special?.avatarJpeg != null) JSONObject(special.input) else null
+    val audit = if (special != null) request.auditCopy(displayInput) else request
+    if (!audit.completePermission(
+            session,
+            device,
+            allowedHostOwnedConfirmation = special?.allowedHostOwnedConfirmation,
+            skipTopText = special != null
+        )
+    ) return null
+    if (special == null && !input.hasAction(tool)) return null
     if (!supportsDecision() || !request.supportsDecision() || meta?.supportsDecision() == false) return null
     if (meta?.supportsAcpAction(tool) == false) return null
-    if (!request.isNull("suggestions")) {
-        val suggestions = request.optJSONArray("suggestions") ?: return null
-        for (i in 0 until suggestions.length()) {
-            val entry = suggestions.optJSONObject(i) ?: return null
-            if (entry.string("destination") != "session" ||
-                entry.string("type") !in setOf("codexSessionApproval", "addRules", "addDirectories")) return null
-        }
+    val suggestions = parsePermissionSuggestions(
+        request.opt("suggestions"),
+        request.has("suggestions") && !request.isNull("suggestions"),
+        name,
+        special
+    )
+    if (suggestions.unsupported) return null
+    val params = if (special != null) {
+        special.input.takeIf { it.length <= 20000 } ?: return null
+    } else {
+        input.toString(2).takeIf { it.length <= 20000 } ?: return null
     }
-    val params = input.toString(2).takeIf { it.length <= 20000 } ?: return null
-    val description = listOfNotNull(meta?.string("imSourceDescription"), request.string("description"),
-        meta?.string("reason"), meta?.string("decisionReason"), meta?.string("blockedPath"),
-        meta?.string("autoReviewReason"), meta?.optJSONArray("acpLocations")?.toString(2))
-        .distinct().joinToString("\n").ifEmpty { null }
+    val description = listOfNotNull(
+        meta?.string("imSourceDescription"),
+        request.string("description"),
+        meta?.string("reason"),
+        meta?.string("decisionReason"),
+        meta?.string("blockedPath"),
+        meta?.string("autoReviewReason"),
+        meta?.optJSONArray("acpLocations")?.toString(2)
+    ).distinct().joinToString("\n").ifEmpty { null }
     if (description != null && description.length > 4000) return null
-    val risk = when {
+    if (special != null && !validSpecialDescription(description)) return null
+    val reviewFlag = meta?.opt("autoReviewUnavailable") == true || meta?.string("autoReviewReason") != null ||
+        request.opt("highRisk") == true || request.string("riskLevel") == "high"
+    val risk = if (special != null) {
+        if (reviewFlag) tr(R.string.permission_api_review) else null
+    } else when {
         tool in commandTools -> tr(R.string.permission_api_command)
         tool in writeTools -> tr(R.string.permission_api_files)
         tool !in readTools -> tr(R.string.permission_api_mcp)
-        meta?.opt("autoReviewUnavailable") == true || meta?.string("autoReviewReason") != null ||
-            request.opt("highRisk") == true || request.string("riskLevel") == "high" -> tr(R.string.permission_api_review)
+        reviewFlag -> tr(R.string.permission_api_review)
         else -> null
     }
-    return PermissionEntry(TaskPermission(session, id, name, description, params, risk, expires, risk != null), toString())
+    val highRisk = risk != null
+    val sessionEligible = suggestions.sessionUpdates != null && !highRisk && suggestions.sessionScope.isNotEmpty()
+    return PermissionEntry(
+        TaskPermission(
+            session, id, name, description, params, risk, expires, highRisk,
+            sessionScope = if (sessionEligible) suggestions.sessionScope else emptyList(),
+            reviewUrl = special?.reviewUrl,
+            avatarJpeg = special?.avatarJpeg,
+            installSummary = special?.installSummary
+        ),
+        toString(),
+        sessionUpdates = if (sessionEligible) suggestions.sessionUpdates else null
+    )
 }

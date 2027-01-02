@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="am_invalid_source">媒体地址无效</string>
+    <string name="am_external_unsupported">暂不支持直接加载外部链接</string>
+    <string name="am_unavailable">连接电脑后可查看此媒体</string>
+    <string name="am_load_failed">加载失败</string>
+    <string name="am_annotate_readonly">标注暂仅支持查看</string>
+</resources>

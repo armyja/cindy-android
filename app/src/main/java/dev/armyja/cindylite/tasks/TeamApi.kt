@@ -415,7 +415,7 @@ class TeamApi internal constructor(
     }
 
     internal fun favorites(task: Task, device: TeamDevice?) = ModelFavorites { change ->
-        if (device == null) rpc.modelFavorites(change)
+        if (device == null) rpc.modelFavorites(change, includeFast = true)
         else {
             if (!device.supported || remoteFavorites == null) throw TeamIssue(tr(R.string.team_target_changed))
             if (change != null) lock.withLock {

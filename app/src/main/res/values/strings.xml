@@ -36,11 +36,9 @@
     <string name="lite_reopened">已撤销完成</string>
     <string name="lite_wake_desktop">请先唤醒电脑并打开 Cindy</string>
     <string name="lite_enable_control">请在电脑开启「允许同账号设备控制本机」</string>
-    <string name="lite_approval_pending">电脑正在等待确认，请在官方客户端处理</string>
     <string name="lite_task_attention_partial">部分任务的待处理状态无法读取</string>
     <string name="lite_link_missing">无法打开引用的任务，请检查任务是否存在及当前账号权限。</string>
     <string name="lite_too_many_files">本次附件数量已达上限</string>
-    <string name="lite_file_size_limit">附件总大小已超出上限</string>
     <string name="lite_not_connected">电脑未连接</string>
     <string name="lite_task_closed">任务已关闭</string>
     <string name="lite_record_changed">记录已更新</string>

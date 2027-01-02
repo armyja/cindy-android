@@ -57,20 +57,25 @@ internal fun ModelPickerRow(
     initialEffort: String?,
     source: String?,
     enabled: Boolean,
+    notice: String? = null,
     onClick: () -> Unit
 ) {
     val option = line.option
     val selected = line.selected
     val engine = modelEngine(option.agent)
-    val hint = listOfNotNull(source?.takeIf(String::isNotBlank),
-        engine.takeUnless { it.isBlank() || it == source || source?.endsWith(" · $it") == true },
-        line.effort.takeIf(String::isNotBlank)?.let(::effortName)).joinToString(" · ")
+    val sourceTokens = source?.split(" · ")?.map { it.trim() }.orEmpty()
+    val hint = listOfNotNull(
+        source?.takeIf(String::isNotBlank),
+        engine.takeUnless { it.isBlank() || it in sourceTokens },
+        line.effort.takeIf(String::isNotBlank)?.let(::effortName)
+    ).joinToString(" · ")
     val colors = MaterialTheme.colorScheme
     val description = buildList {
         add(option.label)
         if (hint.isNotBlank()) add(hint)
         if (line.isCurrent(initialEffort)) add(tr(R.string.model_picker_current))
         if (line.isPending) add(tr(R.string.model_picker_pending))
+        notice?.takeIf { it.isNotBlank() }?.let(::add)
         option.unavailable?.takeIf { it.isNotBlank() }?.let(::add)
     }.joinToString(", ")
     Row(
@@ -99,6 +104,10 @@ internal fun ModelPickerRow(
             }
             if (hint.isNotEmpty()) {
                 Text(hint, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            notice?.takeIf { it.isNotBlank() }?.let { note ->
+                Text(note, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             option.unavailable?.takeIf { it.isNotBlank() }?.let { reason ->

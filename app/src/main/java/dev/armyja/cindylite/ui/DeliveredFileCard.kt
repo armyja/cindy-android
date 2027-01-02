@@ -84,12 +84,21 @@ internal suspend fun stageDelivery(
     }
 }
 
+internal class TransferRequest(
+    val name: String, val size: Long, val download: VideoDownload,
+    val canSave: () -> Boolean, val canShare: () -> Boolean
+)
+
 @Stable
-internal class FileTransfers {
+internal open class TransferActions {
     var active by mutableStateOf<String?>(null)
     var percent by mutableIntStateOf(0)
     var selecting: CompletableDeferred<Uri?>? = null
     var job: Job? = null
+    lateinit var transfer: (String, TransferRequest, Boolean) -> Unit
+}
+
+internal class FileTransfers : TransferActions() {
     lateinit var start: (String, String, DeliveredFile, Boolean) -> Unit
 }
 
@@ -106,28 +115,39 @@ internal fun rememberFileTransfers(
     canShare: (ChatVisit, String, DeliveredFile) -> Boolean,
     notice: (Int) -> Unit
 ): FileTransfers {
+    val state = remember { FileTransfers() }
+    BindTransferActions(state, notice)
+    state.start = { key, rowId, file, share ->
+        val opened = visit()
+        state.transfer(key, TransferRequest(file.name, file.size,
+            { output, progress -> download(rowId, file, output, progress) },
+            { visit() === opened }, { canShare(opened, rowId, file) }), share)
+    }
+    return state
+}
+
+@Composable
+internal fun BindTransferActions(state: TransferActions, notice: (Int) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val state = remember { FileTransfers() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val pending = state.selecting
         if (pending != null) pending.complete(result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK })
     }
-    state.start = start@{ key, rowId, file, share ->
+    state.transfer = start@{ key, file, share ->
         if (state.active != null) return@start
-        val opened = visit()
         state.active = key
         state.percent = 0
         state.job = scope.launch {
             try {
                 val receive: suspend (OutputStream) -> Unit = { output ->
-                    download(rowId, file, output) { size, total ->
+                    file.download(output) { size, total ->
                         state.percent = (100 * size / total).toInt()
                     }
                 }
                 val mime = fileMime(file.name)
                 if (share) {
-                    shareFile(context, file.name, file.size, mime, { canShare(opened, rowId, file) }, receive)
+                    shareFile(context, file.name, file.size, mime, file.canShare, receive)
                     return@launch
                 }
                 stageDelivery({ context.cacheDir }, file.size, receive) { input ->
@@ -139,7 +159,7 @@ internal fun rememberFileTransfers(
                         putExtra(Intent.EXTRA_TITLE, file.name)
                     })
                     val target = answer.await() ?: return@stageDelivery
-                    if (!validDeliverySaveUri(target.toString()) || visit() !== opened) throw IOException()
+                    if (!validDeliverySaveUri(target.toString()) || !file.canSave()) throw IOException()
                     withContext(Dispatchers.IO) {
                         saveDeliveryStream(input, { context.contentResolver.openOutputStream(target, "w") })
                     }
@@ -157,26 +177,35 @@ internal fun rememberFileTransfers(
             }
         }
     }
-    return state
 }
 
 @Composable
 internal fun DeliveredFileCard(
-    key: String, owner: String, file: DeliveredFile, transfers: FileTransfers?, connected: Boolean
+    key: String, owner: String, file: DeliveredFile, transfers: FileTransfers?, connected: Boolean,
+    controller: LiteModel? = null
 ) {
     val context = LocalContext.current
     val active = transfers?.active == key
+    val video = controller != null && dev.armyja.cindylite.tasks.isVideoFile(file.name)
+    var playing by androidx.compose.runtime.saveable.rememberSaveable(key, file) { mutableStateOf(false) }
+    if (video && playing) {
+        TaskVideoDialog(file.name, { playing = false }) { sink, progress ->
+            controller.downloadVideo(owner, null, file, sink, progress)
+        }
+    }
     val enabled = transfers != null && (active || connected && transfers.active == null)
     val size = remember(file.size, context) { Formatter.formatShortFileSize(context, file.size) }
     val action = tr(if (active) R.string.delivery_cancel else R.string.delivery_save)
     val colors = MaterialTheme.colorScheme
-    Surface(Modifier.padding(vertical = 3.dp).widthIn(max = 424.dp).fillMaxWidth(),
+    Surface(Modifier.widthIn(max = 424.dp).fillMaxWidth(),
         shape = RoundedCornerShape(16.dp), color = colors.surfaceContainer) {
-        Row(Modifier.clickable(enabled = enabled, role = Role.Button, onClickLabel = action) {
-            if (active) transfers?.job?.cancel() else transfers?.start?.invoke(key, owner, file, false)
+        Row(Modifier.clickable(enabled = enabled, role = Role.Button,
+            onClickLabel = if (video && !active) tr(R.string.video_play) else action) {
+            if (active) transfers?.job?.cancel() else if (video) playing = true
+            else transfers?.start?.invoke(key, owner, file, false)
         }.padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Icon(when (file.name.substringAfterLast('.').lowercase()) {
+            Icon(if (video) Icons.Rounded.PlayCircle else when (file.name.substringAfterLast('.').lowercase()) {
                 "apk" -> Icons.Rounded.Android
                 "pdf" -> Icons.Rounded.PictureAsPdf
                 "zip", "tar", "gz", "7z" -> Icons.Rounded.FolderZip

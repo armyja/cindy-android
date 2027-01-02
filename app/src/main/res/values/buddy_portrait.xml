@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="buddy_portrait_preview">伙伴头像预览</string>
+    <string name="buddy_portrait_random">随机生成头像</string>
+    <string name="buddy_portrait_pick">从相册选择</string>
+    <string name="buddy_portrait_failed">无法处理这张图片，请选择 JPEG 或 PNG 图片重试。</string>
+    <string name="buddy_portrait_busy">正在处理头像…</string>
+</resources>

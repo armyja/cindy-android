@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="composer_resize_label">Resize input box</string>
+    <string name="composer_resize_hint">Drag up or down to resize, or use accessibility actions</string>
+    <string name="composer_resize_increase">Increase input height</string>
+    <string name="composer_resize_decrease">Decrease input height</string>
+</resources>

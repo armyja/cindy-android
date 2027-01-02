@@ -21,6 +21,8 @@ OkHttp 随包分发的 `publicsuffixes.gz` 来源于 [Public Suffix List](https:
 
 ## 品牌标识
 
+群聊三张预设头像使用 Cindy 官方移动端的 [cindy.webp、dash.webp 和 lizi.webp](https://github.com/makecindy/cindy/tree/993ca27bf86323327936e778c090e55b3abcb43b/apps/mobile/assets/bot-presets)。原文件未修改，资源名增加 `avatar_preset_` 前缀。上游署名见 [NOTICE](NOTICE)。
+
 模型选择、用量和「关于」界面的品牌标识来自 [Lobe Icons](https://github.com/lobehub/lobe-icons/tree/979a584b5e04a0354532c3ec296092ce57d9a9c9)，采用 [MIT 许可](https://github.com/lobehub/lobe-icons/blob/979a584b5e04a0354532c3ec296092ce57d9a9c9/LICENSE)。
 
 - `res/drawable/provider_*.xml` 由 [@lobehub/icons-static-svg 1.107.0](https://www.npmjs.com/package/@lobehub/icons-static-svg/v/1.107.0) 的 SVG 转换为 Android 矢量资源，原文件名见各 XML 文件开头。根据浅色和深色背景调整单色标识的颜色，渐变坐标适配 Android 视口。

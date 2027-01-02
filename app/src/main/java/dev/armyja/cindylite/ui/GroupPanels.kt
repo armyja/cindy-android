@@ -44,10 +44,11 @@ internal fun GroupMemberSuggestions(
 ) {
     val group = state.target?.group ?: return
     val members = state.members
-    val actors = state.actors
-    val avatars = remember(actors) { actors.associate { it.id to it.avatar } }
+    val avatars by remember(state) {
+        derivedStateOf { state.members.associate { it.id to state.groupAvatar(it.id) } }
+    }
     LifecycleStartEffect(state, group.id) {
-        state.loadMembers()
+        state.ensureMembers()
         onStopOrDispose { }
     }
     MemberSuggestions(members, avatars, query, state.membersLoading, state.membersError, state.canMention,
@@ -81,7 +82,7 @@ internal fun MemberSuggestions(
                         onChoose(member)
                     }.heightIn(min = 48.dp).padding(start = 14.dp, end = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        BuddyAvatar(member.name, avatars[member.id], 30.dp)
+                        MemberAvatar(member.name, avatars[member.id], 30.dp)
                         Text(member.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodyLarge)
                         val badge = when {
@@ -222,7 +223,7 @@ internal fun GroupThreadList(
                 })
             }
             items(threads, key = { it.root.id }) { thread ->
-                ThreadRow(thread, timestamp, term, enabled = !state.sending) {
+                ThreadRow(thread, state.senderAvatar(thread.root), timestamp, term, enabled = !state.sending) {
                     state.openThread(thread.root)
                     onDismiss?.invoke()
                 }
@@ -241,11 +242,11 @@ private fun ChatLine.preview() = previewLine(text).ifBlank {
 }
 
 @Composable
-private fun ThreadRow(thread: ChatThread, clock: DateTimeFormatter, query: String, enabled: Boolean, open: () -> Unit) {
+private fun ThreadRow(thread: ChatThread, avatar: String?, clock: DateTimeFormatter, query: String, enabled: Boolean, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val root = thread.root
     val title = remember(root, query, colors.primary) {
-        boardHighlight(boardExcerpt(root.title ?: root.preview(), query), query, colors.primary)
+        boardHighlight(boardExcerpt(root.title?.let(::previewLine) ?: root.preview(), query), query, colors.primary)
     }
     val summary = remember(thread, query, colors.primary) {
         val last = thread.latestReply
@@ -262,6 +263,7 @@ private fun ThreadRow(thread: ChatThread, clock: DateTimeFormatter, query: Strin
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = open)
         .heightIn(min = 54.dp).padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        MemberAvatar(root.author.ifBlank { root.sender() }, avatar, 30.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(summary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -288,7 +290,7 @@ internal fun replyCount(count: Int) = tr(R.string.group_panel_replies, count)
 internal fun GroupThreadHeader(root: ChatLine, onBack: (() -> Unit)? = null, state: Conversations? = null) {
     var expanded by remember(root.id) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
-    val title = remember(root) { root.title ?: root.preview() }
+    val title = remember(root) { root.title?.let(::previewLine) ?: root.preview() }
     val sender = root.sender()
     Row(Modifier.fillMaxWidth().padding(start = if (onBack != null) 6.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -299,6 +301,7 @@ internal fun GroupThreadHeader(root: ChatLine, onBack: (() -> Unit)? = null, sta
             expanded = true
         }.heightIn(min = 48.dp).padding(start = if (onBack == null) 16.dp else 0.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MemberAvatar(root.author.ifBlank { sender }, state?.senderAvatar(root), 28.dp)
             Column(Modifier.weight(1f)) {
                 Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -325,7 +328,8 @@ internal fun GroupThreadHeader(root: ChatLine, onBack: (() -> Unit)? = null, sta
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 18.dp)) {
             if (root.text.isNotBlank()) item {
-                SelectionContainer { MarkdownBody(root.text, startsInCode = false, error = false) }
+                val body = @Composable { SelectionContainer { MarkdownBody(root.text, startsInCode = false, error = false) } }
+                if (state == null) body() else GroupMessageBody(state, root, root.text, body)
             }
             if (root.imageIds.isNotEmpty()) item {
                 if (state != null) CloudMedia(root.imageIds, root.mediaLabels, state.ready, root.mine,

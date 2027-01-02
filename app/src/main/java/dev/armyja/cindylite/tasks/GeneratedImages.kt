@@ -26,6 +26,27 @@ private fun resultPayload(content: Any?): JSONObject? {
     }
 }
 
+internal fun generatedVideos(content: Any?): List<MessageAttachment> {
+    if (content is String && "xdt_video_url" !in content) return emptyList()
+    val outer = resultPayload(content) ?: return emptyList()
+    val inner = if (outer.opt("ok") == true) outer.optJSONObject("result") else null
+    if (outer.hidesImages() || inner?.hidesImages() == true) return emptyList()
+    fun field(key: String): Any? = if (outer.has(key)) outer.opt(key) else inner?.opt(key)
+    val refs = linkedSetOf<String>()
+    fun add(value: Any?) {
+        if (value is String && value.isNotBlank() && value.length <= 4096) refs.add(value)
+    }
+    add(field("xdt_video_url"))
+    val list = field("xdt_video_urls") as? JSONArray
+    if (list != null) for (i in 0 until minOf(list.length(), 4)) add(list.opt(i))
+    return refs.take(4).mapIndexed { i, url ->
+        val ext = url.substringAfterLast('.', "").takeIf { it in setOf("mp4", "mov", "webm") }
+        MessageAttachment("video-${i + 1}" + (ext?.let { ".$it" } ?: ""), "video/" +
+            (if (ext == "mov") "quicktime" else ext ?: "unknown"),
+            ref = url.takeIf { it.startsWith("cindy-media://blobs/") && it.length <= 96 })
+    }
+}
+
 private fun JSONObject.hidesImages(): Boolean = opt("_xdt_render_image") == false ||
     opt("ok") == false || opt("isError") == true || opt("type") == "tool_result_compacted" ||
     (has("native_image_delivery") && optJSONObject("native_image_delivery")?.opt("state") != "stored")

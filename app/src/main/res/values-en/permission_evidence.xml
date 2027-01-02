@@ -1,0 +1,18 @@
+<resources>
+    <string name="permission_group_avatar_action">Change group avatar</string>
+    <string name="permission_link_action">Review external link</string>
+    <string name="permission_install_action">Install or update plugin</string>
+    <string name="permission_evidence_session_unavailable">This request cannot be allowed for the current session. Review it on your computer.</string>
+    <string name="permission_evidence_scope_session_approval">Allow %1$s for this task session</string>
+    <string name="permission_evidence_scope_edit_folder">Edit files in “%1$s”</string>
+    <string name="permission_evidence_scope_access_folder">Access files in “%1$s” (edits follow current permissions)</string>
+    <string name="permission_evidence_origin_market">Official plugin market</string>
+    <string name="permission_evidence_origin_custom_market">Custom market</string>
+    <string name="permission_evidence_origin_local_file">Local file</string>
+    <string name="permission_evidence_origin_forge">Forge local development</string>
+    <string name="permission_evidence_install_summary_install">Install plugin %1$s %2$s · Source: %3$s</string>
+    <string name="permission_evidence_install_summary_update">Update plugin %1$s %2$s · Source: %3$s</string>
+    <string name="permission_evidence_install_summary_repository">repository %1$s</string>
+    <string name="permission_evidence_install_summary_local">local source</string>
+    <string name="permission_evidence_install_summary_source_changed">source changed</string>
+</resources>

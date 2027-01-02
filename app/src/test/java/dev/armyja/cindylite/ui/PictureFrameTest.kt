@@ -7,12 +7,35 @@ import dev.armyja.cindylite.tasks.PictureSize
 import dev.armyja.cindylite.tasks.Message
 import dev.armyja.cindylite.tasks.PreviewImages
 import dev.armyja.cindylite.tasks.RecentHistory
+import dev.armyja.cindylite.tasks.TaskAttachment
 import dev.armyja.cindylite.tasks.pictureSizes
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class PictureFrameTest : LocalizedTest() {
+    @Test fun lateDimensionsOutliveBytePressureButNeverRoomRemoval() {
+        val cache = PreviewImages(maxBytes = 4)
+        val room = RecentHistory.Key("owner", "cloud", "group/one")
+        val file = TaskAttachment("img", "image/jpeg", ByteArray(4))
+        val size = requireNotNull(PictureSize.of(300, 100))
+        cache.put(room, "thumb/1", listOf(file))
+        file.pictureSize = size
+        cache.put(room, "2", listOf(file))
+        assertTrue(cache[room, "thumb/1"].isEmpty())
+        assertEquals(size, cache.bounds(room, "1"))
+        assertNull(cache.bounds(room.copy(owner = "someone-else"), "1"))
+        cache.trimDownloads()
+        assertEquals(size, cache.bounds(room, "2"))
+        cache.rememberBounds(room, "1", requireNotNull(PictureSize.of(1200, 400)))
+        cache.put(room, "thumb/1", listOf(file))
+        cache.trimDownloads()
+        assertEquals(PictureSize.of(1200, 400), cache.bounds(room, "1"))
+        cache.put(room, "thumb/3", listOf(file))
+        cache.remove(room)
+        listOf("1", "2", "3").forEach { assertNull(cache.bounds(room, it)) }
+    }
+
     @Test fun longWideAndSquareFitWithoutCrop() {
         assertEquals(PictureFrame(240.dp, 120.dp), pictureFrame(PictureSize.of(1200, 600), 240.dp, 200.dp))
         assertEquals(PictureFrame(100.dp, 200.dp), pictureFrame(PictureSize.of(600, 1200), 240.dp, 200.dp))

@@ -20,7 +20,11 @@ data class TaskChange(
     val workerChanged: Boolean = false,
     val tokenSpeed: TokenSpeedReport? = null,
     val outputTokens: Long? = null,
-    val generationDurationMs: Double? = null
+    val generationDurationMs: Double? = null,
+    val historyOnly: Boolean = false,
+    val workPatch: WorkPatch? = null,
+    val previewTool: ToolCall? = null,
+    val previewRow: Message? = null
 )
 
 data class HostTurn(val runtime: String, val sequence: Long)
@@ -377,6 +381,8 @@ object TaskPush {
         if (channel == "local-db:sessions:created") return listOf(TaskChange(null))
         if (id == null) return emptyList()
         val change = when (channel) {
+            "maker:history-view-changed" -> TaskChange(id, historyOnly = true)
+            "maker:history-work-patch" -> TaskChange(id, historyOnly = true, workPatch = obj.workPatch(id))
             "maker:event:batch" -> {
                 return obj.optJSONArray("events")?.objects()
                     ?.filter { it.string("sessionId") == id }
@@ -406,7 +412,13 @@ object TaskPush {
                     patch.keys().asSequence().any { it !in usageFields }
                 TaskChange(id, refresh = refresh, context = patch?.sessionContext())
             }
-            "local-db:messages:created", "local-db:messages:deleted",
+            "local-db:messages:created" -> {
+                val row = obj.optJSONObject("message") ?: obj.optJSONObject("row") ?: obj
+                val summary = row.takeIf { it.string("sessionId") == id &&
+                    it.string("role") in setOf("user", "assistant", "tool_use") }?.message()
+                TaskChange(id, previewRow = summary)
+            }
+            "local-db:messages:deleted",
             "local-db:session:error-persisted", "maker:interaction-request",
             "maker:interaction-dismissed", "maker:input:projection" -> TaskChange(id)
             else -> null
@@ -498,7 +510,31 @@ object TaskPush {
                 val terminal = (data?.opt("isTerminal") as? Boolean) ?: (data?.opt("willRetry") != true)
                 if (!terminal || event.continuesTurn()) null else TaskChange(id, running = false, hostTurn = mark)
             }
-            "ask_user", "plan_review", "tool_use", "tool_result", "tool_result_full" -> TaskChange(id)
+            "tool_use", "tool_result", "tool_result_full" -> {
+                // Only the tool name and a bounded preview of *inputs* reach the labeler.
+                // A tool result body never belongs on the task board.
+                val invocation = event.string("type") == "tool_use"
+                val rawInputValue = if (invocation) {
+                    data?.opt("input")?.takeUnless { it === JSONObject.NULL }
+                } else null
+                val rawInput = rawInputValue?.toString()
+                val remotePartial = rawInput != null && isRemoteInputPartial(wrapper, event, data)
+                val inputPartial = remotePartial || (rawInput != null && rawInput.length > 4096)
+                val mcpToolName = data?.string("mcpToolName")?.take(128)
+                val toolName = (data?.string("toolName") ?: data?.string("name")
+                    ?: if (invocation) mcpToolName else null).orEmpty().take(128)
+                val summary = if (invocation && !remotePartial) {
+                    extractToolSummary(toolName, rawInputValue)
+                } else null
+                // The result's persistId belongs to a different row, not to the invocation.
+                val tool = ToolCall(if (invocation) wrapper.string("persistId").orEmpty() else "", data?.string("toolUseId"),
+                    toolName,
+                    rawInput?.take(4096), inputPartial,
+                    mcpToolName = mcpToolName,
+                    toolSummary = summary)
+                TaskChange(id, previewTool = tool, hostTurn = mark)
+            }
+            "ask_user", "plan_review" -> TaskChange(id)
             else -> null
         }
     }

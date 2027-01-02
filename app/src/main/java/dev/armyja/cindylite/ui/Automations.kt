@@ -39,6 +39,7 @@ import dev.armyja.cindylite.tasks.TaskReference
 import dev.armyja.cindylite.tasks.canTriggerAutomation
 import kotlinx.coroutines.launch
 import dev.armyja.cindylite.tr
+import dev.armyja.cindylite.trCount
 import dev.armyja.cindylite.uiLanguageTag
 import java.time.Instant
 import java.time.ZoneId
@@ -352,7 +353,7 @@ internal fun AutomationDetailSheet(
                             else R.string.automation_history_error)) { loading = true; retry++ }
                         schedule == null -> Notice(R.string.automation_missing_source)
                         rows.isEmpty() -> Notice(R.string.automation_no_runs)
-                        rows.size == AutomationApi.MAX -> Text(tr(R.string.automation_limit, AutomationApi.MAX),
+                        rows.size == AutomationApi.MAX -> Text(trCount(R.plurals.automation_limit, AutomationApi.MAX),
                             Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
                             color = colors.onSurfaceVariant, style = type.bodySmall)
                         rows.size == limit -> TextButton(

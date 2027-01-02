@@ -36,6 +36,8 @@ class GroupStateTest : LocalizedTest() {
     private val routes = ConcurrentLinkedQueue<String>()
     @Volatile private var owner = "account"
     @Volatile private var role = "member"
+    @Volatile private var directoryPicture: String? = null
+    @Volatile private var directoryDenied = false
     @Volatile private var deletable = false
     @Volatile private var loseReceipt = false
     @Volatile private var compactReceipt = false
@@ -68,7 +70,8 @@ class GroupStateTest : LocalizedTest() {
             path == "/v1/me" -> JSONObject().put("actor", JSONObject().put("id", self).put("kind", "human"))
                 .put("capabilities", JSONObject().put("groupThreadIndex", 1)
                     .put("groupMessageDelete", if (deletable) 1 else 0))
-            path == "$endpoint/members" -> JSONArray().put(member(self, "Me", role)).put(member(peer, "Peer", "member"))
+            path == "$endpoint/members" -> JSONArray().put(member(self, "Me", role))
+                .put(member(peer, "Peer", "member").put("groupAvatar", directoryPicture))
             path == "$endpoint/threads" -> {
                 val older = req.url.queryParameter("before") != null
                 val list = JSONArray().put(JSONObject().put("root", rows[1]).put("replyCount", 1)
@@ -113,7 +116,8 @@ class GroupStateTest : LocalizedTest() {
             }
             else -> JSONObject()
         }
-        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("mock")
+        val code = if (directoryDenied && path == "$endpoint/members") 403 else 200
+        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(code).message("mock")
             .body(response.toString().toResponseBody()).build()
     }.build()
     private val api = ChatApi(http, { owner }) { gate?.await(); "fake" }
@@ -129,6 +133,146 @@ class GroupStateTest : LocalizedTest() {
         settle(state)
         assertTrue(state.ready)
         return state
+    }
+
+    @Test fun reopenRestoresCompleteGroupBeforeTheRefreshButDoesNotRestorePermissions() = runTest {
+        directoryPicture = PRESET_LIZI
+        rows[1].put("revision", 2).put("replyCount", 3)
+        rows[1].getJSONArray("content").put(JSONObject().put("type", "card")
+            .put("namespace", "cindy.quote").put("schemaRevision", 1).put("data", JSONObject()
+                .put("messageId", id(7)).put("authorName", "Note").put("authorKind", "user")
+                .put("excerpt", "").put("attachmentName", "demo.png").put("attachmentCount", 1)))
+            .put(JSONObject().put("type", "media").put("mediaId", id(9)).put("width", 120).put("height", 80))
+        val state = open()
+        try {
+            state.ensureMembers()
+            settle(state)
+            val priorMessages = state.messages
+            val priorLines = state.groupLines
+            state.close()
+            gate = CompletableDeferred()
+            state.open(ConversationTarget(group = group))
+            val row = requireNotNull(state.line(id(2)))
+            assertSame(priorMessages, state.messages)
+            assertSame(priorLines, state.groupLines)
+            assertEquals(3, row.replyCount)
+            assertEquals("demo.png", row.quote?.excerpt)
+            assertEquals(2L, row.revision)
+            assertEquals(120, row.pictureSizes[id(9)]?.width)
+            assertEquals(PRESET_LIZI, state.senderAvatar(row))
+            assertFalse(state.canReply(row))
+            assertFalse(state.ready)
+            assertFalse(state.loading)
+            assertTrue(state.members.isEmpty())
+            assertTrue(state.historyBusy)
+            gate?.complete(Unit)
+            settle(state)
+            assertSame(priorMessages, state.messages)
+            assertSame(priorLines, state.groupLines)
+            assertTrue(state.canReply(row))
+            rows[1].put("replyCount", 4)
+            state.refresh(quiet = true)
+            settle(state)
+            assertEquals(4, state.line(id(2))?.replyCount)
+            rows.add(line(7, peer, "removed").put("deleted", true))
+            state.refresh(quiet = true)
+            settle(state)
+            assertEquals(setOf(id(7)), state.removedQuotes)
+            state.close()
+            state.open(ConversationTarget(group = group))
+            assertEquals(4, state.line(id(2))?.replyCount)
+            assertEquals(setOf(id(7)), state.removedQuotes)
+            state.close()
+            owner = "other"
+            state.open(ConversationTarget(group = group))
+            assertTrue(state.messages.isEmpty())
+            assertTrue(state.groupLines.isEmpty())
+            assertTrue(state.directory.isEmpty())
+        } finally { state.clear() }
+    }
+
+    @Test fun deniedMembersEvictsTheRestoredDirectoryEvenWhenHistoryStillRefreshes() = runTest {
+        directoryPicture = PRESET_LIZI
+        val state = open()
+        try {
+            state.ensureMembers()
+            settle(state)
+            assertTrue(state.directoryVerified)
+            state.close()
+            directoryDenied = true
+            state.open(ConversationTarget(group = group))
+            assertEquals(PRESET_LIZI, state.groupAvatar(peer))
+            assertFalse(state.directoryVerified)
+            state.ensureMembers()
+            settle(state)
+            assertFalse(state.directoryVerified)
+            assertTrue(state.directory.isEmpty())
+            assertNull(state.groupAvatar(peer))
+            rows[1].put("revision", 2)
+            state.refresh(quiet = true)
+            settle(state)
+            state.close()
+            gate = CompletableDeferred()
+            state.open(ConversationTarget(group = group))
+            assertTrue(state.messages.isEmpty())
+            assertTrue(state.directory.isEmpty())
+            assertNull(state.groupAvatar(peer))
+        } finally { state.clear() }
+    }
+
+    @Test fun rosterSwitchKeepsPlainDraftsAndGuardsRichInputIncludingTheParentOfAThread() = runTest {
+        val state = open()
+        try {
+            state.draft = "unsent text"
+            assertFalse(state.hasTransientDraft)
+            state.close()
+            state.open(ConversationTarget(group = group))
+            settle(state)
+            assertEquals("unsent text", state.draft)
+            state.reply(requireNotNull(state.line(id(2))))
+            assertTrue(state.hasTransientDraft)
+            state.openThread(requireNotNull(state.line(id(2))))
+            settle(state)
+            assertTrue(state.hasTransientDraft)
+            assertTrue(state.closeThread())
+            settle(state)
+            state.cancelAction()
+            assertFalse(state.hasTransientDraft)
+            state.edit(requireNotNull(state.line(id(1))))
+            assertTrue(state.hasTransientDraft)
+        } finally { state.clear() }
+    }
+
+    @Test fun mentionsKeepExplicitRecipientsAndReadStateIndependentlyFromSuggestions() {
+        val row = line(1, peer, "@Me").put("mentions", JSONArray().put(self).put(self).put(peer).put(1))
+        val parsed = requireNotNull(row.chatLine(self, room))
+        assertEquals(setOf(self, peer), parsed.mentionIds)
+        assertTrue(parsed.mentionsSelf)
+        assertEquals(emptySet<String>(), row.put("mentions", JSONArray()).chatLine(self, room)?.mentionIds)
+        row.remove("mentions")
+        assertNull(row.chatLine(self, room)?.mentionIds)
+    }
+
+    @Test fun displayDirectoryResolvesTheAuthorWithoutAddingSelfToTheComposer() = runTest {
+        val avatar = "https://oss.cindy.app/cindy/public/avatar/demo/face.png"
+        rows[1].getJSONObject("author").put("avatar", avatar)
+        val state = open()
+        try {
+            state.ensureMembers()
+            settle(state)
+            state.ensureMembers()
+            settle(state)
+            assertEquals(1, routes.count { it.endsWith("/members") })
+            assertEquals(setOf(peer, self), state.directory.keys)
+            assertEquals(peer, state.members.single().id)
+            val line = requireNotNull(state.line(id(2)))
+            assertEquals(avatar, state.senderAvatar(line))
+            assertNull(state.senderAvatar(line.copy(roomId = "unrelated")))
+            assertEquals("https://example.org/x.png", JSONObject().put("avatar", "https://example.org/x.png").memberPicture())
+            assertEquals("🌸", JSONObject().put("avatar", "🌸").memberPicture())
+            state.close()
+            assertTrue(state.directory.isEmpty())
+        } finally { state.clear() }
     }
 
     @Test fun groupReactionsToggleWithoutCreatingMessagesAndLoadPeopleOnlyOnDemand() = runTest {

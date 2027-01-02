@@ -15,8 +15,8 @@ class PreviewDiskTest {
 
     @Test fun restartRequiresSameAccountSourceRoomAndAttachment() {
         val dir = temp.newFolder()
-        PreviewFiles(dir, { secret }).write(room, "attachment-77", content, now)
-        val disk = PreviewFiles(dir, { secret })
+        EncryptedCacheFiles(dir, { secret }).write(room, "attachment-77", content, now)
+        val disk = EncryptedCacheFiles(dir, { secret })
         assertArrayEquals(content, disk.read(room, "attachment-77", now + 1000))
         val file = dir.listFiles()!!.single()
         assertFalse(file.name.contains("team") || file.name.contains("attachment"))
@@ -31,7 +31,7 @@ class PreviewDiskTest {
 
     @Test fun renamedOrCorruptEntriesAreEvictedAndNoPlaintextFallbackIsWritten() {
         val dir = temp.newFolder()
-        val disk = PreviewFiles(dir, { secret })
+        val disk = EncryptedCacheFiles(dir, { secret })
         disk.write(room, "one", content, now)
         val first = dir.listFiles()!!.single()
         disk.write(room, "two", content, now)
@@ -44,14 +44,14 @@ class PreviewDiskTest {
         first.setLastModified(now)
         assertNull(disk.read(room, "one", now))
         assertFalse(first.exists())
-        assertTrue(runCatching { PreviewFiles(dir, { error("no key") }).write(room, "three", content, now) }.isFailure)
+        assertTrue(runCatching { EncryptedCacheFiles(dir, { error("no key") }).write(room, "three", content, now) }.isFailure)
         assertEquals(0L, disk.size())
     }
 
     @Test fun boundedByBothBytesAndCountAndSelectiveRemovalLeavesOtherDataAlone() {
         val dir = temp.newFolder()
         val neighbor = temp.newFile()
-        val disk = PreviewFiles(dir, { secret }, maxBytes = 110, maxFiles = 2)
+        val disk = EncryptedCacheFiles(dir, { secret }, maxBytes = 110, maxFiles = 2)
         for (n in 1..3) disk.write(room, "img$n", content, now + n * 1000)
         assertNull(disk.read(room, "img1", now + 5000))
         assertEquals(2, dir.listFiles()!!.size)

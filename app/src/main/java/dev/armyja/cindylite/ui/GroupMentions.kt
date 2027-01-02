@@ -10,8 +10,8 @@ internal data class GroupMention(val member: ChatMember, val start: Int, val end
 internal data class GroupMentionQuery(val start: Int, val end: Int, val query: String)
 internal data class GroupMentionEdit(val value: TextFieldValue, val mentions: List<GroupMention>)
 
-private fun Char.latinWord() = this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9' || this == '_'
-private fun String.canStartMention(at: Int) = at == 0 || (!this[at - 1].latinWord() && this[at - 1] !in ".%+-")
+internal fun Char.latinWord() = this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9' || this == '_'
+internal fun String.canStartMention(at: Int) = at == 0 || (!this[at - 1].latinWord() && this[at - 1] !in ".%+-")
 private fun String.searchKey() = Normalizer.normalize(this, Normalizer.Form.NFKC).lowercase()
 private fun ChatMember.eligible() = !mine && id.isNotBlank() && name.isNotBlank()
 

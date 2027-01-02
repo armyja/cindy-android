@@ -8,6 +8,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.*
@@ -28,6 +29,13 @@ import androidx.compose.ui.unit.dp
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 
+@Composable
+internal fun WorkbenchAdd(label: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Icon(Icons.Rounded.AddCircle, label, Modifier.size(26.dp), tint = MaterialTheme.colorScheme.primary)
+    }
+}
+
 /**
  * null shows the original toolbar, "" keeps the field open. Only a deliberate
  * search tap opens the keyboard, never restoring results or switching panes.
@@ -37,6 +45,7 @@ internal fun WorkbenchSearch(
     query: String?, hint: String, change: (String?) -> Unit,
     searchLabel: String = hint, detailVisible: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
+    searchActions: @Composable RowScope.() -> Unit = {},
     leading: @Composable () -> Unit
 ) {
     val manager = LocalFocusManager.current
@@ -87,6 +96,7 @@ internal fun WorkbenchSearch(
                     }
                 }
             }
+            searchActions()
             TextButton(onClick = cancel) { Text(tr(R.string.wb_cancel)) }
             LaunchedEffect(requestFocus) {
                 if (requestFocus) {

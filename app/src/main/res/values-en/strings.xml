@@ -37,11 +37,9 @@
     <string name="lite_reopened">Reopened</string>
     <string name="lite_wake_desktop">Wake the computer and open Cindy</string>
     <string name="lite_enable_control">Allow remote control from devices on the same account in Cindy on your computer</string>
-    <string name="lite_approval_pending">Open the official Cindy app to respond to this request</string>
     <string name="lite_task_attention_partial">Some task statuses could not be loaded</string>
     <string name="lite_link_missing">Unable to open the linked task. Check that it exists and you have access.</string>
     <string name="lite_too_many_files">Attachment limit reached</string>
-    <string name="lite_file_size_limit">Attachments exceed the size limit</string>
     <string name="lite_not_connected">Computer disconnected</string>
     <string name="lite_task_closed">Task closed</string>
     <string name="lite_record_changed">This record has changed</string>

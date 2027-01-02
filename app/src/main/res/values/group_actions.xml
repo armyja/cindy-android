@@ -6,6 +6,7 @@
     <string name="group_edit">编辑消息</string>
     <string name="group_save">保存修改</string>
     <string name="group_edited">已编辑</string>
+    <string name="group_quote_deleted">原消息已删除</string>
     <string name="group_title">话题标题（可选）</string>
     <string name="group_delete">删除消息</string>
     <string name="group_delete_confirm">这条消息将从群聊中删除，无法撤销。</string>

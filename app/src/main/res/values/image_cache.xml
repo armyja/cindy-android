@@ -1,8 +1,12 @@
 <resources>
     <string name="cache_storage">存储空间</string>
-    <string name="cache_images_clear">清理缓存</string>
+    <string name="cache_images_clear">清理图片与分享缓存</string>
     <string name="cache_images_busy">清理中</string>
     <string name="cache_images_title">清理缓存？</string>
     <string name="cache_images_detail">将移除头像、图片预览和分享临时文件。登录、草稿、消息和已保存的文件都会保留。</string>
     <string name="cache_images_confirm">清理</string>
+    <string name="history_keep">加密缓存近期会话</string>
+    <string name="history_clear">清理会话缓存</string>
+    <string name="history_detail">仅保存任务和 Worker 最近的文字，最多 4 MiB，24 小时后失效。关闭会清除本机副本。</string>
+    <string name="history_confirm">仅清理本机的任务和 Worker 会话缓存。电脑上的消息、草稿和已保存文件都会保留。</string>
 </resources>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="answer_clip_audio">音频</string>
+    <string name="answer_clip_audio_play">播放音频</string>
+    <string name="answer_clip_audio_pause">暂停音频</string>
+    <string name="answer_clip_audio_receiving">正在读取音频 %1$d%%</string>
+    <string name="answer_clip_audio_unsupported">这台设备无法预览此音频</string>
+    <string name="answer_clip_audio_limit">音频超过 %1$d MB 的预览上限</string>
+    <string name="answer_clip_audio_failed">音频读取失败</string>
+    <string name="answer_clip_tap_video">视频 · 点击播放</string>
+    <string name="answer_clip_tap_audio">音频 · 点击播放</string>
+    <string name="answer_clip_invalid_video">此视频来源暂不支持播放</string>
+    <string name="answer_clip_invalid_audio">此音频来源暂不支持播放</string>
+    <string name="answer_clip_unavailable_video">当前无法读取此视频</string>
+    <string name="answer_clip_unavailable_audio">当前无法读取此音频</string>
+</resources>

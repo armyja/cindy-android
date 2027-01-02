@@ -4,4 +4,6 @@
     <string name="panes_discard_title">放弃未发送的附件？</string>
     <string name="panes_discard_note">返回后会保留文字草稿，移除未发送的附件。</string>
     <string name="panes_discard">移除并返回</string>
+    <string name="panes_people">从左侧选择伙伴或群聊</string>
+    <string name="panes_finish_draft">请先完成或取消当前编辑，再切换会话</string>
 </resources>

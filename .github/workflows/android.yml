@@ -13,45 +13,186 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  preflight:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check tracked paths and credentials before building
-        run: python3 scripts/check-public.py --all
-      - name: Test the release policy without a publishing token
-        run: python3 -B -m unittest discover -s scripts -p 'test_release.py'
+          fetch-depth: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && '0' || '1' }}
+      - name: Check acceptance changes using main's policy before running candidate code
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          APPROVED: ${{ vars.ANDROID_POLICY_APPROVAL }}
+        run: |
+          set -eu
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if ! git cat-file -e "$BASE:scripts/policy_guard.py"; then
+            echo "First policy installation requires explicit approval of $HEAD_SHA."
+            [[ "$APPROVED" == "$HEAD_SHA" ]]
+            exit
+          fi
+          trusted=$(mktemp -d)
+          for file in policy_guard.py junit_gate.py; do
+            git show "$BASE:scripts/$file" > "$trusted/$file"
+          done
+          python3 -E -s -B "$trusted/policy_guard.py" --base "$BASE" --head "$HEAD_SHA" \
+            ${APPROVED:+--approved "$APPROVED"}
+      - name: Check the Git index and exercise the gates before starting Gradle
+        run: |
+          python3 -B scripts/check-public.py --all
+          python3 -B scripts/check-android.py --self-test
+          python3 -B scripts/core_gate.py
+          python3 -B -m unittest discover -s scripts -p 'test_*.py'
+
+  core:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
           cache: gradle
-      - name: Prepare AgentNet build tools
+      - name: Verify pure Kotlin/JVM core without Android SDK
+        run: |
+          env -u ANDROID_HOME -u ANDROID_SDK_ROOT ./gradlew --no-daemon --max-workers=1 -p core clean check
+          python3 -B scripts/core_gate.py --reports
+
+  lint:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Test the detectors and lint the actual release
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0'
+          ./gradlew --no-daemon --max-workers=1 -Pkotlin.daemon.jvmargs=-Xmx6144m :lint-rules:test :app:lintRelease
+          python3 -B scripts/check-android.py --only lint
+
+  native:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      binaries: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile Android and test libraries once from the same verified sources
         run: |
           rustup toolchain install 1.96.0 --profile minimal --target aarch64-linux-android
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358' 'platforms;android-36' 'build-tools;35.0.0'
-      - name: Build Android and Linux test libraries from the same pinned sources
-        run: |
-          ./gradlew --no-daemon :app:agentNetNative
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358'
+          bash scripts/build-agentnet.sh
           source_dirs=(app/build/agentnet/*/agent-net-native)
           native="${source_dirs[0]}"
           host="$RUNNER_TEMP/agentnet-host"
           cargo +1.96.0 build --locked --release --lib --target-dir "$host" \
             --manifest-path "$native/Cargo.toml"
+          mkdir -p native/host native/arm64-v8a
           clang -O2 -shared -fPIC -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
             -I"$native/include" app/src/main/cpp/agentnet_jni.c \
             "$host/release/libcindy_agent_net_native.a" -Wl,--exclude-libs,ALL \
-            -ldl -lpthread -lm -o "$host/liblite_agentnet.so"
-      - name: Run unit tests and lint, then build release, preview and benchmark APKs
+            -ldl -lpthread -lm -o native/host/liblite_agentnet.so
+          cp app/build/generated/agentnet/jniLibs/arm64-v8a/liblite_agentnet.so native/arm64-v8a/
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ github.run_attempt }}
+          path: native/*/liblite_agentnet.so
+          if-no-files-found: error
+          retention-days: 1
+
+  verify:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        include:
+          - gate: tests
+            task: testDebugUnitTest
+          - gate: release
+            task: assembleRelease
+          - gate: preview
+            task: assemblePreview
+          - gate: benchmark
+            task: assembleBenchmark
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Require an artifact ID from this run
         env:
-          LITE_NATIVE_TEST_DIR: ${{ runner.temp }}/agentnet-host
-        # Avoid compiling several full Compose variants in the same heap at once.
-        run: >-
-          ./gradlew --no-daemon --max-workers=1 -Pkotlin.daemon.jvmargs=-Xmx6144m
-          :app:testDebugUnitTest :app:lintRelease
-          :app:assembleRelease :app:assemblePreview :app:assembleBenchmark
-      - name: Check foreground sync, native loopback, lint, size and permissions
-        run: python3 scripts/check-android.py
+          NATIVE_ID: ${{ needs.native.outputs.binaries }}
+        run: '[[ "$NATIVE_ID" =~ ^[0-9]+$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.native.outputs.binaries }}
+          path: native
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Verify ${{ matrix.gate }}
+        env:
+          LITE_NATIVE_TEST_DIR: ${{ github.workspace }}/native/host
+          GATE: ${{ matrix.gate }}
+          TASK: ${{ matrix.task }}
+        run: |
+          test -s native/host/liblite_agentnet.so
+          test -s native/arm64-v8a/liblite_agentnet.so
+          mkdir -p app/build/generated/agentnet/jniLibs
+          cp -R native/arm64-v8a app/build/generated/agentnet/jniLibs/
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0'
+          ./gradlew --no-daemon --max-workers=1 -Pkotlin.daemon.jvmargs=-Xmx6144m ":app:$TASK" -x :app:agentNetNative
+          python3 -B scripts/check-android.py --only "$GATE"
+      - name: Keep the exact main benchmark for both USB devices
+        if: matrix.gate == 'benchmark' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: device-apk-${{ github.run_attempt }}
+          path: app/build/outputs/apk/benchmark/app-benchmark.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  # Branch protection requires this exact name. A skipped dependency must not pass.
+  build:
+    needs: [preflight, core, lint, native, verify]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require all gates, including every matrix job
+        env:
+          PREFLIGHT: ${{ needs.preflight.result }}
+          CORE: ${{ needs.core.result }}
+          LINT: ${{ needs.lint.result }}
+          NATIVE: ${{ needs.native.result }}
+          VERIFY: ${{ needs.verify.result }}
+        run: |
+          printf 'preflight=%s core=%s lint=%s native=%s verify=%s\n' "$PREFLIGHT" "$CORE" "$LINT" "$NATIVE" "$VERIFY"
+          [[ "$PREFLIGHT" == success && "$CORE" == success && "$LINT" == success && "$NATIVE" == success && "$VERIFY" == success ]]

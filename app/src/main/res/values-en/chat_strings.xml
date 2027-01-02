@@ -123,6 +123,7 @@
     <string name="chat_message_unloaded">Task opened. The linked message is outside the loaded history.</string>
     <string name="chat_running">Running…</string>
     <string name="chat_retry_older">Retry loading earlier messages</string>
+    <string name="chat_loading_conversation">Loading conversation</string>
     <string name="chat_no_messages">No messages yet</string>
     <string name="chat_jump_latest">Jump to latest message</string>
     <string name="chat_working_time">Working · %1$s</string>
@@ -133,6 +134,7 @@
     <string name="chat_expand_tools">Expand tool history</string>
     <string name="chat_card_fallback">[Open the official Cindy app to view interactive content]</string>
     <string name="chat_me">Me</string>
+    <string name="chat_member_picture">Avatar for %1$s</string>
     <string name="chat_replying">Cindy · Replying</string>
     <string name="chat_copy_error">Could not copy message</string>
     <string name="chat_copy">Copy message</string>
@@ -145,7 +147,10 @@
     <string name="chat_title_conflict">Another device changed the title to “%1$s”</string>
     <string name="chat_title_load">Use new title</string>
     <string name="chat_title_keep">Keep draft</string>
-    <string name="chat_title_invalid">Enter a single line of up to %1$d characters</string>
+    <plurals name="chat_title_invalid">
+        <item quantity="one">Enter a single line of up to %1$d character</item>
+        <item quantity="other">Enter a single line of up to %1$d characters</item>
+    </plurals>
     <string name="chat_title_hint">The computer suggests a title based on this chat. Save to apply it.</string>
     <string name="chat_title_saving">Saving…</string>
     <string name="chat_title_save">Save</string>

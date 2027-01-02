@@ -18,9 +18,14 @@
     <string name="wb_connections">Connections</string>
     <string name="wb_connect">Connect</string>
     <string name="wb_connection_type">Connection type</string>
-    <string name="wb_appearance">Appearance and controls</string>
-    <string name="wb_dark_mode">Dark mode</string>
-    <string name="wb_compact_list">Compact task list</string>
+    <string name="wb_appearance">Appearance</string>
+    <string name="wb_theme">Theme</string>
+    <string name="wb_theme_system">System</string>
+    <string name="wb_theme_light">Light</string>
+    <string name="wb_theme_dark">Dark</string>
+    <string name="wb_density">List density</string>
+    <string name="wb_density_compact">Compact</string>
+    <string name="wb_density_standard">Standard</string>
     <string name="wb_motion">Transitions</string>
     <string name="wb_agentnet_description">Default. Uses device certificates and an end-to-end encrypted relay.</string>
     <string name="wb_device_link_description">Compatibility mode. Uses TLS only.</string>
@@ -63,8 +68,6 @@
     <string name="wb_search_tasks">Search tasks</string>
     <string name="wb_new_task">New task</string>
     <string name="wb_all_projects">All projects</string>
-    <string name="wb_all_statuses">All statuses</string>
-    <string name="wb_all_time">All time</string>
     <string name="wb_syncing_tasks">Syncing tasks…</string>
     <string name="wb_no_computers">No computers available</string>
     <string name="wb_tasks_unavailable">Unable to load tasks right now</string>
@@ -112,14 +115,19 @@
     <string name="wb_usage_refresh">Refresh usage</string>
     <string name="wb_usage_view">View all usage and balances</string>
     <string name="wb_usage">Usage</string>
-    <string name="wb_usage_computer">%1$d computer</string>
-    <string name="wb_usage_computers">%1$d computers</string>
+    <plurals name="wb_usage_computers">
+        <item quantity="one">%1$d computer</item>
+        <item quantity="other">%1$d computers</item>
+    </plurals>
     <string name="wb_usage_plans">Subscriptions</string>
     <string name="wb_usage_balances">Account balances</string>
     <string name="wb_usage_stale">Data may be outdated</string>
     <string name="wb_usage_reset">Resets %1$s</string>
     <string name="wb_usage_windows">Remaining · 5h %1$d%% · 7d %2$d%%</string>
-    <string name="wb_usage_accounts">%1$d accounts</string>
+    <plurals name="wb_usage_accounts">
+        <item quantity="one">%1$d account</item>
+        <item quantity="other">%1$d accounts</item>
+    </plurals>
     <string name="wb_usage_reserve">Using reserve credits</string>
 
     <string name="wb_retry">Retry</string>
@@ -152,8 +160,10 @@
     <string name="wb_camera_busy">Finish taking the current photo first.</string>
     <string name="wb_camera_permission_failed">Unable to request camera access.</string>
     <string name="wb_attachment_limit">Size limit reached. Remove an attachment first.</string>
-    <string name="wb_bytes">%1$d bytes</string>
-    <string name="wb_byte">%1$d byte</string>
+    <plurals name="wb_bytes">
+        <item quantity="one">%1$d byte</item>
+        <item quantity="other">%1$d bytes</item>
+    </plurals>
     <string name="wb_file_too_large">File too large. You can add up to %1$s more.</string>
     <string name="wb_attachment">Attachment</string>
     <string name="wb_use_file_picker">Choose a file with the system file picker.</string>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="composer_resize_label">调整输入框高度</string>
+    <string name="composer_resize_hint">上下拖动调整高度，或使用无障碍操作</string>
+    <string name="composer_resize_increase">增加输入框高度</string>
+    <string name="composer_resize_decrease">减少输入框高度</string>
+</resources>

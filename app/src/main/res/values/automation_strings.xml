@@ -31,7 +31,9 @@
     <string name="automation_history_error">无法读取运行记录，请刷新重试。</string>
     <string name="automation_no_runs">暂无运行记录</string>
     <string name="automation_more">查看更多记录</string>
-    <string name="automation_limit">仅显示最近 %1$d 条记录</string>
+    <plurals name="automation_limit">
+        <item quantity="other">仅显示最近 %1$d 条记录</item>
+    </plurals>
     <string name="automation_running">运行中</string>
     <string name="automation_success">成功</string>
     <string name="automation_failed">失败</string>
@@ -42,7 +44,6 @@
     <string name="automation_finished">结束于 %1$s</string>
     <string name="automation_source">自动化 · %1$s</string>
     <string name="automation_open">查看自动化详情</string>
-    <string name="automation_details">详情</string>
     <string name="automation_missing_source">在这台电脑上找不到原自动化，可能已删除或不可访问。</string>
     <string name="automation_open_task">查看运行任务</string>
     <string name="automation_daily">每天 %1$s</string>

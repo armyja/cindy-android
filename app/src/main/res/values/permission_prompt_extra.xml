@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="permission_session_allow">仅允许本次会话</string>
+    <string name="permission_session_review_title">确认本会话权限范围</string>
+    <string name="permission_session_scope_title">会话授权范围</string>
+    <string name="permission_session_confirm_hint">请核对上方范围。仅对当前任务会话生效，不会保存为长期规则。</string>
+    <string name="permission_session_confirm">确认允许本次会话</string>
+    <string name="permission_review_link">查看审批详情链接</string>
+    <string name="permission_review_link_invalid">请求中的链接无效，无法打开。</string>
+    <string name="permission_review_link_failed">无法打开此链接，请稍后重试。</string>
+    <string name="permission_link_confirm_title">打开外部链接？</string>
+    <string name="permission_link_confirm_body">在浏览器中打开链接不会批准此请求。</string>
+    <string name="permission_link_open">打开链接</string>
+    <string name="permission_link_cancel">取消</string>
+    <string name="permission_install_summary">安装摘要</string>
+    <string name="permission_install_details">查看来源与版本详情</string>
+    <string name="permission_install_collapse">收起安装详情</string>
+    <string name="permission_avatar_title">群头像预览</string>
+    <string name="permission_avatar_loading">正在校验并加载头像预览…</string>
+    <string name="permission_avatar_loading_short">正在加载头像</string>
+    <string name="permission_avatar_failed">无法显示有效的头像预览，因此不能授权此请求。你仍可以拒绝。</string>
+    <string name="permission_avatar_failed_short">预览不可用</string>
+    <string name="permission_avatar_required_hint">头像成功预览后才能允许此请求。</string>
+</resources>

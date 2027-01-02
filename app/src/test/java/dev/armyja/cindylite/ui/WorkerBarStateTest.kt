@@ -53,8 +53,8 @@ class WorkerBarStateTest : LocalizedTest() {
         assertTrue(zhFull.contains(zh))
         assertTrue(zhFull.contains("1 个出错"))
         assertTrue(zhFull.contains("2 台跨机"))
-        assertEquals("展开", dev.armyja.cindylite.tr(dev.armyja.cindylite.R.string.worker_report_expand))
-        assertEquals("收起", dev.armyja.cindylite.tr(dev.armyja.cindylite.R.string.worker_report_collapse))
+        assertEquals("展开", foldLabel(false))
+        assertEquals("收起", foldLabel(true))
 
         val remoteOnly = workerBarDescription(workerBarSummary(listOf(workers.first())))
         assertTrue(remoteOnly.contains(workerBarLabel(workerBarSummary(listOf(workers.first())))))
@@ -70,8 +70,8 @@ class WorkerBarStateTest : LocalizedTest() {
             assertTrue(enFull.contains(en))
             assertTrue(enFull.contains("Failed 1"))
             assertTrue(enFull.contains("Remote 2"))
-            assertEquals("Expand", dev.armyja.cindylite.tr(dev.armyja.cindylite.R.string.worker_report_expand))
-            assertEquals("Collapse", dev.armyja.cindylite.tr(dev.armyja.cindylite.R.string.worker_report_collapse))
+            assertEquals("Expand", foldLabel(false))
+            assertEquals("Collapse", foldLabel(true))
         } finally {
             dev.armyja.cindylite.catalogue = LocalizedTest.chinese
         }

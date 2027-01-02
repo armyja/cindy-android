@@ -125,8 +125,8 @@ private fun ContextContent(window: SearchContext?, keyword: String?, failed: Boo
                 val bottom = if (part.last) 14.dp else 0.dp
                 val highlight = if (match) Modifier.background(colors.primary.copy(alpha = .08f),
                     RoundedCornerShape(top, top, bottom, bottom)) else Modifier
-                Column(Modifier.fillMaxWidth().then(highlight).padding(horizontal = 10.dp)
-                    .padding(top = if (part.first) 7.dp else 0.dp, bottom = if (part.last) 3.dp else 0.dp)) {
+                Column(Modifier.fillMaxWidth().timelineSpacing(part).then(highlight)
+                    .padding(horizontal = 10.dp)) {
                     if (match && part.first) Text(tr(if (keyword == null) R.string.link_context_match else R.string.search_context_match),
                         Modifier.semantics { heading() }, style = MaterialTheme.typography.labelSmall,
                         color = colors.primary)

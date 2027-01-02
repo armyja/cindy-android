@@ -123,6 +123,7 @@
     <string name="chat_message_unloaded">已打开任务，引用的消息不在当前加载范围内</string>
     <string name="chat_running">正在执行…</string>
     <string name="chat_retry_older">重试读取更早消息</string>
+    <string name="chat_loading_conversation">正在加载对话</string>
     <string name="chat_no_messages">还没有消息</string>
     <string name="chat_jump_latest">回到最新消息</string>
     <string name="chat_working_time">正在工作 · %1$s</string>
@@ -133,6 +134,7 @@
     <string name="chat_expand_tools">展开工具记录</string>
     <string name="chat_card_fallback">［请在官方客户端查看互动内容］</string>
     <string name="chat_me">我</string>
+    <string name="chat_member_picture">%1$s 的头像</string>
     <string name="chat_replying">Cindy · 正在回复</string>
     <string name="chat_copy_error">无法复制消息</string>
     <string name="chat_copy">复制消息</string>
@@ -145,7 +147,9 @@
     <string name="chat_title_conflict">其他设备已改名为「%1$s」</string>
     <string name="chat_title_load">载入新标题</string>
     <string name="chat_title_keep">保留草稿</string>
-    <string name="chat_title_invalid">请输入不超过 %1$d 个字符的单行标题</string>
+    <plurals name="chat_title_invalid">
+        <item quantity="other">请输入不超过 %1$d 个字符的单行标题</item>
+    </plurals>
     <string name="chat_title_hint">电脑会根据任务对话生成建议，保存后生效。</string>
     <string name="chat_title_saving">保存中…</string>
     <string name="chat_title_save">保存</string>

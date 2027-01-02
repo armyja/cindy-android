@@ -18,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -27,7 +28,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
-import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.tasks.ToolCall
 import dev.armyja.cindylite.tasks.ToolKind
 import dev.armyja.cindylite.tasks.label
@@ -39,34 +39,37 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+private fun toolKindIcon(kind: ToolKind): ImageVector = when (kind) {
+    ToolKind.COMMAND -> Icons.Rounded.Terminal
+    ToolKind.READ -> Icons.Rounded.Description
+    ToolKind.EDIT -> Icons.Rounded.Edit
+    ToolKind.DIRECTORY -> Icons.Rounded.FolderOpen
+    ToolKind.SEARCH -> Icons.Rounded.Search
+    ToolKind.WEB -> Icons.Rounded.Language
+    ToolKind.PLAN -> Icons.Rounded.Checklist
+    ToolKind.TEAM -> Icons.Rounded.Groups
+    ToolKind.WAIT -> Icons.Rounded.Schedule
+    ToolKind.PLUGIN -> Icons.Rounded.Extension
+    ToolKind.OTHER -> Icons.Rounded.Build
+}
+
 @Composable
 internal fun ToolEntry(call: ToolCall, active: Boolean, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val failed = call.result?.failed == true
     val running = active && call.result == null
-    val label = remember(call.name, call.input, call.inputPartial, LocalConfiguration.current.locales) { call.label() }
+    val label = remember(
+        call.name, call.input, call.inputPartial, call.toolSummary, LocalConfiguration.current.locales
+    ) { call.label() }
     val tint = when {
         failed -> colors.error
         running -> colors.primary
         else -> colors.onSurfaceVariant
     }
-    val icon = when (label.kind) {
-        ToolKind.COMMAND -> Icons.Rounded.Terminal
-        ToolKind.READ -> Icons.Rounded.Description
-        ToolKind.EDIT -> Icons.Rounded.Edit
-        ToolKind.DIRECTORY -> Icons.Rounded.FolderOpen
-        ToolKind.SEARCH -> Icons.Rounded.Search
-        ToolKind.WEB -> Icons.Rounded.Language
-        ToolKind.PLAN -> Icons.Rounded.Checklist
-        ToolKind.TEAM -> Icons.Rounded.Groups
-        ToolKind.WAIT -> Icons.Rounded.Schedule
-        ToolKind.PLUGIN -> Icons.Rounded.Extension
-        ToolKind.OTHER -> Icons.Rounded.Build
-    }
     Row(Modifier.fillMaxWidth().clickable(onClickLabel = tr(R.string.chat_tool_view), onClick = open)
         .heightIn(min = 42.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(icon, null, Modifier.size(16.dp), tint = tint)
+        Icon(toolKindIcon(label.kind), null, Modifier.size(16.dp), tint = tint)
         Text(label.title(running), Modifier.weight(1f), fontSize = 13.sp, color = tint,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (failed) Text(tr(R.string.chat_failed), style = MaterialTheme.typography.labelSmall, color = tint)
@@ -76,7 +79,7 @@ internal fun ToolEntry(call: ToolCall, active: Boolean, open: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ToolDetailSheet(call: ToolCall, vm: LiteModel?, connected: Boolean, close: () -> Unit) {
+internal fun ToolDetailSheet(call: ToolCall, read: (suspend (ToolCall) -> ToolCall)?, connected: Boolean, close: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     var attempt by remember { mutableIntStateOf(0) }
     var detail by remember(call) { mutableStateOf(call) }
@@ -85,11 +88,11 @@ internal fun ToolDetailSheet(call: ToolCall, vm: LiteModel?, connected: Boolean,
     LaunchedEffect(call, attempt, connected) {
         failed = false
         reading = false
-        if (vm == null || !connected) return@LaunchedEffect
+        if (read == null || !connected) return@LaunchedEffect
         if (call.inputPartial || call.input == null || call.result?.partial != false || call.result.text == null) {
             reading = true
             try {
-                detail = vm.toolDetails(call)
+                detail = read(call)
             } catch (_: Exception) {
                 currentCoroutineContext().ensureActive()
                 failed = true
@@ -99,6 +102,9 @@ internal fun ToolDetailSheet(call: ToolCall, vm: LiteModel?, connected: Boolean,
         }
     }
     val output = detail.result
+    val label = remember(
+        detail.name, detail.input, detail.inputPartial, detail.toolSummary, LocalConfiguration.current.locales
+    ) { detail.label() }
     val command = remember(detail.name, detail.input, detail.inputPartial) { detail.originalCommand() }
     var showFields by remember(call.rowId) { mutableStateOf(false) }
     val commandLines = formatted(command, pretty = false)
@@ -108,11 +114,17 @@ internal fun ToolDetailSheet(call: ToolCall, vm: LiteModel?, connected: Boolean,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Terminal, tr(R.string.chat_tool_details), tint = colors.primary)
+            Icon(toolKindIcon(label.kind), tr(R.string.chat_tool_details), tint = colors.primary)
             Spacer(Modifier.width(10.dp))
-            Text(call.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (vm != null && connected && !reading && (failed || output == null))
+            Column(Modifier.weight(1f)) {
+                Text(label.action, style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (detail.name.isNotBlank() && detail.name != label.action) {
+                    Text(detail.name, style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (read != null && connected && !reading && (failed || output == null))
                 IconButton({ attempt++ }) { Icon(Icons.Rounded.Refresh, tr(R.string.chat_tool_refresh)) }
             IconButton(close) { Icon(Icons.Rounded.Close, tr(R.string.chat_tool_close)) }
         }

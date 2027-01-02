@@ -1,4 +1,6 @@
 <resources>
+    <string name="card_drawing">Vector graphic</string>
+    <string name="card_drawing_invalid">No valid shapes in this graphic</string>
     <string name="card_receiving">Receiving card…</string>
     <string name="card_unsupported">Open the desktop app to view this component</string>
     <string name="card_confirm">Send this message to the task?</string>

@@ -2,7 +2,9 @@ package dev.armyja.cindylite.im
 
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tasks.PictureSize
+import dev.armyja.cindylite.tasks.SessionOrigin
 import dev.armyja.cindylite.tasks.pictureSize
+import dev.armyja.cindylite.tasks.sessionOrigin
 import dev.armyja.cindylite.tr
 import org.json.JSONArray
 import org.json.JSONObject
@@ -46,7 +48,11 @@ data class ChatLine(
     internal val imported: Boolean = false,
     internal val mentionsSelf: Boolean = false,
     internal val pictureSizes: Map<String, PictureSize> = emptyMap(),
-    val reactions: List<ChatReaction> = emptyList()
+    val reactions: List<ChatReaction> = emptyList(),
+    internal val authorAvatar: String? = null,
+    internal val mentionIds: Set<String>? = null,
+    internal val mentionAudience: String? = null,
+    internal val sessionOrigin: SessionOrigin? = null
 )
 
 /** Messages are oldest first. The opaque decimal cursor may exceed Long.MAX_VALUE. */
@@ -55,7 +61,8 @@ data class ChatPage(
     val before: String?,
     // Include hidden rows in the sequence check, but only compare visible messages.
     internal val newestSequence: String? = null,
-    internal val sampleSize: Int = 0
+    internal val sampleSize: Int = 0,
+    internal val tombstones: Set<String> = emptySet()
 )
 
 internal const val CHAT_PROBE_SIZE = 8
@@ -85,13 +92,11 @@ internal fun JSONObject.group(id: String) = ChatGroup(
     if (opt("kind") == "group") groupPicture() else null
 )
 
-internal fun JSONObject.groupPicture(): String? =
-    dev.armyja.cindylite.auth.publicAvatarUrl(field("avatar"))?.toString()
-
 internal fun JSONArray.chatPage(self: String, before: String?, roomId: String, threadRootId: String? = null,
                                supportsDelete: Boolean = false): ChatPage {
     if (length() > 100) invalidResponse()
     val messages = LinkedHashMap<String, ChatLine>()
+    val deleted = mutableSetOf<String>()
     var cursor: String? = null
     var previous = before?.toBigInteger()
     var newest: String? = null
@@ -103,11 +108,15 @@ internal fun JSONArray.chatPage(self: String, before: String?, roomId: String, t
         val number = cursor.toBigInteger()
         if (previous != null && number >= previous) invalidResponse()
         previous = number
+        if (row.opt("deleted") == true) {
+            row.checkRoom(roomId)
+            row.field("id")?.takeIf(chatUuid::matches)?.let(deleted::add)
+        }
         row.chatLine(self, roomId, threadRootId, supportsDelete)?.let { messages.putIfAbsent(it.id, it) }
         if (index < CHAT_PROBE_SIZE) sampled = messages.size
     }
     // Advance over tombstones and thread replies as well as visible messages.
-    return ChatPage(messages.values.toList().asReversed(), cursor.takeIf { length() == 100 }, newest, sampled)
+    return ChatPage(messages.values.toList().asReversed(), cursor.takeIf { length() == 100 }, newest, sampled, deleted)
 }
 
 internal fun JSONObject.checkRoom(roomId: String) {
@@ -137,7 +146,9 @@ internal fun JSONObject.chatLine(self: String, roomId: String, threadRootId: Str
     val title = field("title")?.takeIf { threadRootId == null }
     title?.let { parts.add(it) }
     val revision = if (isNull("revision")) 1L else chatRevision() ?: 0L
-    val own = authorId == self && kind == "human" && revision > 0 && isNull("maskAttribution") && isNull("actingFor")
+    val sourceOrigin = optJSONObject("agentMeta")?.sessionOrigin()
+    val own = authorId == self && kind == "human" && revision > 0 && isNull("maskAttribution") &&
+        isNull("actingFor") && sourceOrigin == null
     var editable = own && blocks.length() in 1..32
     val words = ArrayList<String>()
     var quote: ChatQuote? = null
@@ -203,14 +214,20 @@ internal fun JSONObject.chatLine(self: String, roomId: String, threadRootId: Str
     val id = field("id") ?: invalidResponse()
     val canDelete = supportsDelete && own && chatUuid.matches(id) && (!has("canDelete") || opt("canDelete") == true) &&
         (!has("deleted") || opt("deleted") == false) && isNull("deletedAt") && opt("conversationKind") != "direct"
+    val mentionIds = if (!has("mentions")) null else buildSet<String> {
+        val ids = optJSONArray("mentions") ?: return@buildSet
+        for (index in 0 until ids.length()) {
+            val entry = ids.opt(index) as? String ?: continue
+            if (entry.isNotBlank() && entry.length <= 128) add(entry)
+        }
+    }
     return ChatLine(
         id, sequence(), authorId,
         author.field("name") ?: if (kind == "bot") tr(R.string.lite_buddy) else tr(R.string.lite_member),
         kind, parts.joinToString("\n"), chatTime("createdAt") ?: invalidResponse(), authorId == self,
         media.keys.toList(), media, threadRootId, optInt("replyCount", 0).coerceAtLeast(0), title,
         opt("locked") == true, revision, editable, if (editable) words.joinToString("\n") else "", quote, roomId, canDelete,
-        opt("origin") == "import", optJSONArray("mentions")?.let { ids ->
-            (0 until ids.length()).any { ids.opt(it) == self }
-        } == true, sizes.orEmpty(), chatReactions()
+        opt("origin") == "import", self in mentionIds.orEmpty(), sizes.orEmpty(), chatReactions(),
+        author.memberPicture(), mentionIds, field("mentionAudience"), sessionOrigin = sourceOrigin
     )
 }

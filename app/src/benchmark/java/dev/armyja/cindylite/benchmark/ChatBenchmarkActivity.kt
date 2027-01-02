@@ -1,6 +1,7 @@
 package dev.armyja.cindylite.benchmark
 
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -78,6 +79,10 @@ class ChatBenchmarkActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Scoped to this offline window. Leave the device's brightness policy untouched.
+        window.attributes = window.attributes.apply { screenBrightness = 1f / 255f }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val deviceGate = intent.getBooleanExtra("deviceGate", false)
         val links = intent.getBooleanExtra("links", false)
         val controls = intent.getBooleanExtra("controls", false)
         val paging = intent.getBooleanExtra("paging", false)
@@ -96,28 +101,49 @@ class ChatBenchmarkActivity : ComponentActivity() {
                             OfflineReadReceipt(intent.getBooleanExtra("restart", false))
                         else if (intent.getBooleanExtra("markdown", false)) OfflineMarkdown()
                         else if (intent.getBooleanExtra("answers", false)) OfflineAnswers()
-                        else if (intent.getBooleanExtra("growth", false)) OfflineGrowth { finish() }
+                        else if (intent.getBooleanExtra("historyCache", false))
+                            OfflineHistory(intent.getBooleanExtra("restart", false)) { finish() }
+                        else if (intent.getBooleanExtra("opening", false)) OfflineOpening { finish() }
+                        else if (intent.getBooleanExtra("coldPage", false)) OfflineColdPage { finish() }
+                        else if (intent.getBooleanExtra("taskVideo", false)) OfflineVideo()
+                        else if (intent.getBooleanExtra("summaries", false)) OfflinePreviews()
+                        else if (intent.getBooleanExtra("boardSync", false))
+                            OfflineBoardSync(holdOpen = deviceGate) { finish() }
+                        else if (intent.getBooleanExtra("historyView", false))
+                            OfflineHistoryView(intent.getBooleanExtra("legacy", false)) { if (!deviceGate) finish() }
+                        else if (intent.getBooleanExtra("workerGrowth", false)) OfflineWorkerGrowth { finish() }
+                        else if (intent.getBooleanExtra("insertions", false)) OfflineGrowth(insertions = true) { finish() }
+                        else if (intent.getBooleanExtra("growth", false)) OfflineGrowth { if (!deviceGate) finish() }
                         else if (intent.getBooleanExtra("smooth", false)) OfflineSmooth()
                         else if (intent.getBooleanExtra("verify", false)) OfflineVerification { finish() }
                         else if (intent.getBooleanExtra("commands", false)) OfflineCommands()
                         else if (intent.getBooleanExtra("picker", false)) OfflineModelPicker()
                         else if (intent.getBooleanExtra("composer", false)) OfflineComposer()
+                        else if (intent.getBooleanExtra("headers", false))
+                            OfflineAutomation(headerWidth = intent.getIntExtra("headerWidth", 320))
                         else if (intent.getBooleanExtra("automation", false)) OfflineAutomation()
+                        else if (intent.getBooleanExtra("letters", false)) OfflineLetters()
                         else if (intent.getBooleanExtra("filters", false)) OfflineFilters()
+                        else if (intent.getBooleanExtra("pending", false)) OfflinePending()
                         else if (intent.getBooleanExtra("cache", false)) OfflineCache(intent.getBooleanExtra("seed", false))
                         else if (intent.getBooleanExtra("pictures", false)) OfflinePictures()
                         else if (intent.getBooleanExtra("queue", false)) OfflineQueue()
+                        else if (intent.getBooleanExtra("panes", false)) OfflinePanes { finish() }
                         else if (intent.getBooleanExtra("roster", false)) OfflineRoster()
                         else if (intent.getBooleanExtra("running", false)) OfflineRunning()
                         else if (intent.getBooleanExtra("group", false)) OfflineGroup()
+                        else if (intent.getBooleanExtra("warmGroup", false)) OfflineWarmGroup()
+                        else if (intent.getBooleanExtra("buddySettings", false)) OfflineBuddy(settings = true)
                         else if (intent.getBooleanExtra("buddy", false)) OfflineBuddy(intent.getBooleanExtra("long", false))
                         else if (intent.getBooleanExtra("ownMenu", false)) OfflineOwnMenu()
                         else if (intent.getBooleanExtra("files", false)) OfflineFiles()
                         else if (intent.getBooleanExtra("cards", false)) OfflineCards()
                         else if (intent.getBooleanExtra("plan", false)) OfflineApproval(plan = true)
+                        else if (intent.getBooleanExtra("interactions", false)) OfflineInteractions()
                         else if (intent.getBooleanExtra("approval", false)) OfflineApproval()
                         else if (intent.getBooleanExtra("setup", false)) OfflineSetup()
                         else if (intent.getBooleanExtra("folder", false)) OfflineFolder()
+                        else if (intent.getBooleanExtra("paths", false)) OfflinePaths { finish() }
                         else if (intent.getBooleanExtra("usage", false)) OfflineUsage()
                         else if (intent.getBooleanExtra("rates", false)) OfflineRates()
                         else if (intent.getBooleanExtra("questions", false)) OfflineQuestions()
@@ -127,11 +153,12 @@ class ChatBenchmarkActivity : ComponentActivity() {
                         else if (paging) PagingConversation(streaming, onReset = { run++ })
                         else if (toolAnchor) ToolConversation(streaming, onReset = { run++ })
                         else if (intent.getBooleanExtra("plugin", false)) OfflinePlugin()
+                        else if (intent.getBooleanExtra("answerMedia", false)) OfflineAnswerMedia()
                         else if (intent.getBooleanExtra("art", false)) OfflineArt()
                         else if (intent.getBooleanExtra("media", false)) MediaSample()
                         else if (intent.getBooleanExtra("dock", false)) DockSample()
                         else if (intent.getBooleanExtra("profile", false)) OfflineProfile(intent.getBooleanExtra("narrow", false))
-                        else Conversation(streaming, onReset = { run++ })
+                        else OfflinePathScope { Conversation(streaming, onReset = { run++ }) }
                     }
                 }
             }
@@ -630,10 +657,15 @@ class ChatBenchmarkActivity : ComponentActivity() {
     private fun PagingConversation(streaming: Boolean, onReset: () -> Unit) {
         val scope = rememberCoroutineScope()
         val pageSize = 20
+        val toolPages = intent.getBooleanExtra("toolPages", false)
+        val failOnce = intent.getBooleanExtra("failPage", false)
+        val delayMs = intent.getIntExtra("pageDelayMs", 300).coerceIn(0, 10_000).toLong()
+        var failed by remember { mutableStateOf(false) }
         val sample = remember {
-            List(4 * pageSize) { index ->
+            List((if (toolPages) 10 else 4) * pageSize) { index ->
                 val number = index + 1
-                Message("page-$number", if (number % 2 == 1) "user" else "assistant",
+                if (toolPages && number % 5 in 2..4) sampleTool(number)
+                else Message("page-$number", if (number % 2 == 1) "user" else "assistant",
                     "第 $number 条模拟消息", 1_735_689_600_000L + index * 30_000L)
             }
         }
@@ -657,17 +689,19 @@ class ChatBenchmarkActivity : ComponentActivity() {
         }
         ChatScreen(
             task = task, messages = history, live = live, draft = "",
-            connected = true, sending = false, loading = loading, hasOlder = count < sample.size,
-            readOnly = true, readOnlyHint = "离线分页测试",
+            connected = true, sending = false, loading = false, hasOlder = count < sample.size,
+            historyBusy = loading, failed = failed, readOnly = true, readOnlyHint = "离线分页测试",
             onBack = { finish() }, onRefresh = onReset, onDraft = {}, onSend = {}, onStop = {},
             onOlder = {
                 // Count callbacks even if a duplicate arrives while the same page is in flight.
                 requests++
                 if (!loading && count < sample.size) {
                     loading = true
+                    failed = false
+                    val request = requests
                     scope.launch {
-                        delay(300)
-                        count += pageSize
+                        delay(if (request == 2) delayMs else 300L)
+                        if (failOnce && request == 2) failed = true else count += pageSize
                         loading = false
                     }
                 }
@@ -678,7 +712,12 @@ class ChatBenchmarkActivity : ComponentActivity() {
     @Composable
     private fun Conversation(streaming: Boolean, onReset: () -> Unit) {
         var history by remember {
-            val rows = List(1_000, ::sampleMessage)
+            val paths = intent.getBooleanExtra("pathPerf", false)
+            val rows = List(1_000) { index ->
+                val row = sampleMessage(index)
+                if (!paths || row.role !in listOf("user", "assistant")) row
+                else row.copy(text = "Readme.md  `./clip.mp4`  [文档](manual.pdf)  missing-$index.txt\n" + row.text)
+            }
             val extra = when {
                 intent.getBooleanExtra("tools", false) -> listOf(sampleTool(1), sampleTool(2))
                 !streaming && intent.getBooleanExtra("table", false) ->

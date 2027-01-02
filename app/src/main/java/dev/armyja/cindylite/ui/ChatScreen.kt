@@ -5,6 +5,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -51,7 +52,6 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -59,7 +59,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import dev.armyja.cindylite.tasks.Message
+import dev.armyja.cindylite.tasks.HistoryWork
+import dev.armyja.cindylite.tasks.WorkReader
 import dev.armyja.cindylite.tasks.removeAssistantImageMarkup
 import kotlinx.coroutines.flow.StateFlow
 import dev.armyja.cindylite.tasks.CardSegment
@@ -75,9 +80,6 @@ import dev.armyja.cindylite.tasks.WorkerPreview
 import dev.armyja.cindylite.tasks.taskLink
 import dev.armyja.cindylite.tasks.workerDispatches
 import kotlinx.coroutines.ensureActive
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.first
 
 internal class SendEntrance(val key: String) {
@@ -222,11 +224,20 @@ fun ChatScreen(
         ))
         entrance = null
     }
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    val composerFocus = remember { ComposerFocus() }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).composerPane(composerFocus)) {
         val titleRpc = taskController?.sessionRpc?.takeIf { connected && !readOnly && taskTools }
         var renaming by remember(task.id, titleRpc) { mutableStateOf(false) }
         val controller = taskController?.takeIf { taskTools && !it.readingBuddy && !it.verifyingLink }
         var details by remember(task.id, controller?.computer?.id) { mutableStateOf(false) }
+        val indexRpc = controller?.sessionRpc?.takeIf { connected && !covered }
+        var indexOpen by remember(task.id, indexRpc, controller?.visit, task.clearedAt) { mutableStateOf(false) }
+        if (indexOpen && indexRpc != null) {
+            HistoryIndexSheet(task, indexRpc, messages, { indexOpen = false }) { clientId ->
+                indexOpen = false
+                controller.focusHistoryTurn(task.id, indexRpc, clientId)
+            }
+        }
         val rename: (() -> Unit)? = if (titleRpc == null) null else ({ renaming = true })
         if (group != null) RoomHeader(group, onBack, onRefresh)
         else ChatHeader(task, deviceName, onBack, { details = true }, rename)
@@ -247,6 +258,7 @@ fun ChatScreen(
                 }
                 val active = controller?.takeUnless { task.archived }
                 TaskOptionsSheet(task, deviceName, connected, { details = false },
+                    onHistory = if (indexRpc != null) ({ indexOpen = true }) else null,
                     onRename = rename,
                     onPin = active?.let { { it.pinFromMenu(task) } },
                     onArchive = controller?.let { vm -> {
@@ -360,24 +372,11 @@ fun ChatScreen(
             )
         } else {
             if (taskController != null) {
-                if (!covered) taskController.questions?.let { state ->
-                    val approval = state.permission?.takeIf { it.sessionId == task.id }
-                    val plan = state.plan?.takeIf { it.sessionId == task.id }
-                    val question = state.pending?.takeIf { it.sessionId == task.id }
-                    val setup = state.setup?.takeIf { it.sessionId == task.id }
-                    if (approval != null) PermissionPrompt(approval, deviceName, connected && !sending,
-                        state.submitting, taskController::decidePermission, state.permissionError)
-                    // A modal authorization temporarily covers the form. Its in-memory draft stays mounted.
-                    if (plan != null) PlanReviewPrompt(plan, deviceName, connected && !sending,
-                        state.submitting, taskController::reviewPlan, state.planError, visible = approval == null)
-                    if (question != null) QuestionPrompt(question, connected && !sending, state.submitting,
-                        taskController::answerQuestion, state::begin, state.error, visible = approval == null && plan == null)
-                    if (approval == null && plan == null && question == null) {
-                        if (setup != null) SetupInfoCard(setup, deviceName,
-                            connected && !sending && !task.archived && controller != null,
-                            state.submitting, taskController::actOnSetup, state.setupError)
-                        else if (state.desktopOnly) PermissionDesktopHint(deviceName, state.desktopTitle)
-                    }
+                taskController.questions?.let { state ->
+                    SessionInteractions(
+                        state, task.id, deviceName, connected && !sending && !task.archived,
+                        allowSetup = controller != null, visible = !covered
+                    ) { action -> taskController.submitInteraction(state, action) }
                 }
                 QueuePanel(task.id, entries, !connected || sending, taskController::steer,
                     taskController::cancelQueued, queue?.running ?: task.running, queue?.paused == true,
@@ -389,10 +388,12 @@ fun ChatScreen(
                 if (motion) sends++
                 Unit
             }
-            if (taskTools) TaskComposer(taskController, task, draft, connected, sending, onDraft,
-                submit, { confirmStop = true })
-            else if (group?.target?.actor != null && group.editing == null) BuddyComposer(group, connected, sending, submit)
-            else Composer(draft, connected, sending, task.running, onDraft, submit, group) { confirmStop = true }
+            Column(Modifier.composerEditor(composerFocus)) {
+                if (taskTools) TaskComposer(taskController, task, draft, connected, sending, onDraft,
+                    submit, { confirmStop = true })
+                else if (group?.target?.actor != null && group.editing == null) BuddyComposer(group, connected, sending, submit)
+                else Composer(draft, connected, sending, task.running, onDraft, submit, group) { confirmStop = true }
+            }
         }
     }
     if (confirmStop) {
@@ -480,7 +481,10 @@ internal fun Timeline(
     controller: dev.armyja.cindylite.LiteModel?, cursor: String?, historyBusy: Boolean, failed: Boolean,
     room: dev.armyja.cindylite.Conversations?, liveCard: StateFlow<String?>?, liveMessageId: String?,
     stateKey: String = "", workers: List<WorkerMember> = emptyList(), bottomInset: Dp = 0.dp,
-    replyWidth: Dp = 0.dp
+    replyWidth: Dp = 0.dp, workerTimeline: Boolean = false,
+    olderFailed: Boolean = controller?.olderReadFailed == true,
+    workReader: WorkReader? = controller?.historyWorkReader(),
+    workerToken: Long? = null
 ) {
     val reading = LocalChatVisit.current?.reading
     var expanded by remember(stateKey) { mutableStateOf(reading?.expanded.orEmpty()) }
@@ -497,7 +501,7 @@ internal fun Timeline(
         TaskAutomationDetail(controller, link) { automation = null }
     }
     val locales = LocalConfiguration.current.locales
-    val slices = remember(locales) { MessageSlices<Part>() }
+    val projection = remember(stateKey, locales, workerTimeline) { TimelineHistory(workerTimeline) }
     val anchorId = controller?.targetMessage
     val searchQuery = controller?.searchQuery
     val target = remember(messages, anchorId, searchQuery) {
@@ -507,10 +511,16 @@ internal fun Timeline(
         (replyWidth / 15.sp.toDp() * 2).toInt().coerceIn(20, 240)
     }
     val groupChat = room?.target?.group != null
-    val history = remember(messages, expanded, slices, workers, columns, target?.id, groupChat, room) {
-        historyParts(messages, expanded, slices.update(messages) { row -> buildList { addParts(row) } },
-            workers, if (groupChat) 0 else columns, target?.id, chatColumns = if (room != null) columns else 0)
+    val slices = remember(messages, expanded, projection, workers, columns, target?.id, groupChat, room) {
+        projection.project(messages, expanded, workers, if (groupChat) 0 else columns,
+            target?.id, chatColumns = if (room != null) columns else 0)
     }
+    val groupLines = if (groupChat) room?.groupLines else null
+    val projected = if (groupLines == null) slices else remember(slices, groupLines) {
+        slices.withGroupLines(groupLines)
+    }
+    val history = key(stateKey, controller?.visit, controller?.sessionRpc, controller?.selected?.clearedAt,
+        workerToken, connected, locales) { expandedWorkRows(projected, expanded) }
     // Keep an active transfer alive when its row scrolls off screen.
     val transfers = if (controller != null && remember(history) { history.any { it.delivery != null } }) {
         key(controller.visit) { rememberFileTransfers(controller) }
@@ -518,6 +528,7 @@ internal fun Timeline(
     // Restore before the first layout. Scrolling after the screen is visible flashes the latest message.
     val restored = remember(reading) { reading?.restore(history.size) { history[it].key } }
     val state = rememberLazyListState(restored?.first ?: 0, restored?.second ?: 0)
+    val taskPaths = if (!workerTimeline && room == null) LocalTaskPaths.current else null
     val threshold = with(LocalDensity.current) { 64.dp.roundToPx() }
     val nearEnd by remember(state, threshold) {
         derivedStateOf { state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset <= threshold }
@@ -557,9 +568,18 @@ internal fun Timeline(
         }
     }
     if (detailId != null) {
-        val call = messages.firstOrNull { it.id == detailId }?.tool
-        if (call != null) ToolDetailSheet(call, controller, connected) { detailId = null }
-        else LaunchedEffect(Unit) { detailId = null }
+        val entry = history.firstOrNull { it.key == detailId }
+        val call = entry?.tool
+        if (call != null) {
+            // Resolve the current range at the tap. Unchanged rows survive live work revisions.
+            val work = entry.workGroup?.let { group -> history.firstOrNull { it.key == group }?.work }
+            val read: (suspend (ToolCall) -> ToolCall)? = when {
+                work != null && workReader != null -> { current -> workReader.details(work, current) }
+                controller != null && entry.workGroup == null -> controller::toolDetails
+                else -> null
+            }
+            ToolDetailSheet(call, read, connected) { detailId = null }
+        } else LaunchedEffect(Unit) { detailId = null }
     }
     val chunks = remember { StreamChunks() }
     val cardCache = remember { CardLayoutCache() }
@@ -589,10 +609,12 @@ internal fun Timeline(
         segments.isEmpty() && (scrolling || follow && atEnd) && selection == null && detailId == null,
         scrolling)
     val newest by rememberUpdatedState(stream.firstOrNull())
-    val waiting = controller == null && running && stream.isEmpty() && !loading
+    val waiting = !workerTimeline && controller == null && running && stream.isEmpty() && !loading
     val rpc = controller?.sessionRpc
     var context by remember(rpc, controller?.visit, stateKey) { mutableStateOf<Pair<String, String?>?>(null) }
-    if (connected && !loading && !failed && anchorId == null && context == null && detailId == null &&
+    val filling = room == null && fillingFirstViewport(stateKey, state, history.isNotEmpty(), hasOlder,
+        !connected || failed || olderFailed || live.isNotEmpty() || anchorId != null || entrance != null)
+    if (!filling && connected && !loading && !failed && anchorId == null && context == null && detailId == null &&
         live.isEmpty() && history.isNotEmpty() && nearEnd) {
         VisibleMessage(state, "history/" + history.first().key, messages.lastOrNull()?.id, controller, room)
     }
@@ -679,30 +701,27 @@ internal fun Timeline(
         state.requestScrollToItem(fold.neighborIndex(firstIndex), -minOf(top, layout.viewportEndOffset))
         expanded = if (fold.open) expanded - fold.key else expanded + fold.key
     }
-    // Reverse layout puts older messages at the high indices. Wait for the new page to
-    // be measured before looking at the edge again, including after a fast fling.
-    if (hasOlder && connected) {
-        val busy by rememberUpdatedState(historyBusy || loading)
-        val expected by rememberUpdatedState(
-            history.size + stream.size + (if (waiting) 1 else 0) + 1 + 1
-        )
+    // Each successful page advances the database cursor, even for a page of hidden tools.
+    // One read per cursor. No layout barrier between pages, no automatic retry on failure.
+    if (hasOlder && connected && !LocalConversationCovered.current && LocalLifecycleOwner.current.lifecycle.currentStateAsState().value
+            .isAtLeast(Lifecycle.State.STARTED)) {
+        val blocked by rememberUpdatedState(historyBusy || loading || failed || olderFailed || room?.sending == true)
+        val contentCount by rememberUpdatedState(history.size + layoutRows.size + if (waiting) 1 else 0)
         val loadPage by rememberUpdatedState(onOlder)
-        LaunchedEffect(state, cursor) {
-            fun closeToTop(): Boolean {
+        LaunchedEffect(state, stateKey, cursor) {
+            snapshotFlow {
+                if (blocked) return@snapshotFlow false
                 val layout = state.layoutInfo
-                val oldest = layout.visibleItemsInfo.lastOrNull()?.index ?: return false
-                return layout.totalItemsCount == expected && expected - oldest <= 8 &&
-                    (state.canScrollBackward || !state.canScrollForward)
-            }
-            // One request per cursor. A failed read can be retried by scrolling away
-            // and back, or directly from the error affordance. A refresh is serialized.
-            while (true) {
-                snapshotFlow { !busy && closeToTop() }.first { it }
-                loadPage()
-                snapshotFlow {
-                    state.layoutInfo.totalItemsCount == expected && !closeToTop()
-                }.first { it }
-            }
+                val visible = layout.visibleItemsInfo
+                val oldest = visible.lastOrNull() ?: return@snapshotFlow false
+                val newest = visible.first()
+                needsOlderPage(contentCount, oldest.index, visible.size,
+                    oldest.offset + oldest.size - newest.offset,
+                    layout.viewportEndOffset - layout.viewportStartOffset,
+                    state.isScrollInProgress && state.lastScrolledForward,
+                    state.canScrollBackward, state.canScrollForward)
+            }.first { it }
+            loadPage()
         }
     }
     // Stable keys already keep the history in place. A reader just inside a long
@@ -726,16 +745,51 @@ internal fun Timeline(
         }
         onDispose { }
     }
+    fun partAt(index: Int) = if (index < layoutRows.size) layoutRows[index] else history[index - layoutRows.size]
+    fun itemKey(index: Int): String {
+        val row = partAt(index)
+        return if (index < layoutRows.size && (persistId == null || row.card == null)) "live/" + row.key
+        else "history/" + row.key
+    }
+    val rowCount = layoutRows.size + history.size
+    val tailKeys = remember(layoutRows, history, waiting, persistId, hasOlder) {
+        buildList {
+            if (waiting) add("waiting")
+            for (index in 0 until minOf(TAIL_ROWS, rowCount)) add(itemKey(index))
+            if (rowCount < TAIL_ROWS && !hasOlder) add("anchor/end")
+        }
+    }
+    val hasContent = rowCount > 0 || stream.isNotEmpty() || hasOlder || waiting
+    val reveal = rememberTimelineReveal(stateKey, hasContent && !filling, loading || filling, failed)
+    val grow = !filling && reveal == null && LocalContinuousMotion.current && !LocalConversationCovered.current &&
+        follow && atEnd && !scrolling && connected && !loading && !failed &&
+        anchorId == null && context == null && pinned == null && selection == null && detailId == null
+    val arrivals = rememberArrivals(state, tailKeys, grow)
+    val inset by animateDpAsState(bottomInset, if (grow) spring(
+        dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 2916f
+    ) else snap(), label = "Activity bar space")
     Box(modifier) {
+        val fade = when {
+            // Alpha alone leaves premeasured tool rows and links tappable.
+            filling -> Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics { }.pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            }
+            reveal != null -> Modifier.graphicsLayer { alpha = reveal.value }
+            else -> Modifier
+        }
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().then(fade),
+            userScrollEnabled = !filling,
             state = state,
-            contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 4.dp + bottomInset),
+            contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 4.dp + inset),
             reverseLayout = true,
             verticalArrangement = Arrangement.Top
         ) {
             if (waiting) item(key = "waiting") {
-                Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.revealArrival(grow, "waiting", arrivals["waiting"]).then(messageEdges),
+                    verticalAlignment = Alignment.CenterVertically) {
                     if (LocalMotion.current) {
                         CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(10.dp))
@@ -744,58 +798,70 @@ internal fun Timeline(
                         color = MaterialTheme.colorScheme.primary)
                 }
             }
-            fun partAt(index: Int) = if (index < layoutRows.size) layoutRows[index] else history[index - layoutRows.size]
             items(
-                count = layoutRows.size + history.size,
-                key = { index ->
-                    val row = partAt(index)
-                    if (index < layoutRows.size && (persistId == null || row.card == null)) "live/" + row.key
-                    else "history/" + row.key
-                },
+                count = rowCount,
+                key = { itemKey(it) },
                 contentType = { index -> partAt(index).let { if (it.card != null) "card" else it.role } }
             ) { index ->
                 val streaming = index < layoutRows.size
                 val row = if (streaming && index == 0) newest ?: partAt(index) else partAt(index)
-                val marks = row.marks
-                if (row.delivery != null) {
-                    DeliveredFileCard(row.key, row.pictureOwner, row.delivery, transfers,
-                        connected && controller?.verifyingLink != true)
-                } else if (row.taskPictures.isNotEmpty()) {
-                    if (controller != null) key(controller.visit, controller.sessionRpc) {
-                        CloudMedia(row.taskPictures, emptyMap(), connected && !controller.verifyingLink, false,
-                            taskGallery = true, sizeOf = { row.pictureSizes[it] ?: controller.taskPictureSize(it) }) { url, thumbnail, _ ->
-                            controller.taskPicture(row.pictureOwner, url, thumbnail)
+                val id = itemKey(index)
+                Column(Modifier.revealArrival(grow && index < TAIL_ROWS, id, arrivals[id])
+                    .timelineSpacing(row)) {
+                    val marks = row.marks
+                    if (row.delivery != null) {
+                        DeliveredFileCard(row.key, row.pictureOwner, row.delivery, transfers,
+                            connected && controller?.verifyingLink != true, controller)
+                    } else if (row.role == "videos") {
+                        MessageFiles(row.pictureOwner, row.attachments, controller, false)
+                    } else if (row.taskPictures.isNotEmpty()) {
+                        if (controller != null) key(controller.visit, controller.sessionRpc) {
+                            CloudMedia(row.taskPictures, emptyMap(), connected && !controller.verifyingLink, false,
+                                taskGallery = true, sizeOf = { row.pictureSizes[it] ?: controller.taskPictureSize(it) }) { url, thumbnail, _ ->
+                                controller.taskPicture(row.pictureOwner, url, thumbnail)
+                            }
+                        }
+                    } else if (row.role == "more" && row.loadWork != null) {
+                        WorkPageSlot(row.loadWork, workReader, connected)
+                    } else if (marks != null || row.work != null && row.tool == null) {
+                        val open = row.key in expanded
+                        val active = workSummaryActive(running, row.work, row.atTail, layoutRows.isEmpty())
+                        ToolSummary(row.createdAt, row.workEnd, active, open, marks, row.work?.count) {
+                            val header = state.layoutInfo.visibleItemsInfo.firstOrNull { info -> info.key == "history/" + row.key }
+                            follow = false
+                            pinned = header?.let { info ->
+                                ToolAnchor(if (open && marks != null && row.work == null) marks.closedKey else row.key, info.offset)
+                            }
+                            expanded = if (open) expanded - row.key else expanded + row.key
+                        }
+                    } else if (row.tool != null) {
+                        ToolEntry(row.tool, toolEntryActive(running, row, layoutRows.isEmpty())) {
+                            detailId = row.key
+                        }
+                    } else if (row.dispatch != null) {
+                        WorkerDispatchPart(row, row.dispatch!!, reportOverrides, searchQuery,
+                            { id, expanded -> toggleCardExpanded(row.key, id, expanded) },
+                            showSelection, controller)
+                    } else {
+                        val pathRow = if (taskPaths != null && !streaming &&
+                            (row.role == "user" || row.role == "assistant") && row.card == null &&
+                            row.text.any { it == '.' || it == '/' || it == '\\' || it == '~' }) {
+                            remember(taskPaths, state, id) { PathRow(taskPaths, state, id) }
+                        } else null
+                        MessagePart(row, if (streaming) liveCopy else null, showSelection, cardCache,
+                            if (!streaming && row.key == entrance?.key) entrance else null,
+                            if (streaming && (persistId == null || row.card == null)) null else controller,
+                            if (streaming && room?.target?.actor == null) null else room, if (streaming) liveCard else null,
+                            reportOverrides, searchQuery, reportReveal, ::toggleReply, openAutomation,
+                            prose = if (streaming && index == 0) prose else null, pathRow = pathRow) { id, expanded ->
+                            toggleCardExpanded(row.key, id, expanded)
                         }
                     }
-                } else if (marks != null) {
-                    val open = row.key in expanded
-                    ToolSummary(row.createdAt, row.workEnd, running && row.atTail && layoutRows.isEmpty(), open, marks) {
-                        val header = state.layoutInfo.visibleItemsInfo.firstOrNull { info -> info.key == "history/" + row.key }
-                        follow = false
-                        pinned = header?.let { info ->
-                            ToolAnchor(if (open) marks.closedKey else row.key, info.offset)
-                        }
-                        expanded = if (open) expanded - row.key else expanded + row.key
-                    }
-                } else if (row.tool != null) {
-                    ToolEntry(row.tool, running && row.atTail && row.tool.result == null && layoutRows.isEmpty()) {
-                        detailId = row.tool.rowId
-                    }
-                } else if (row.dispatch != null) {
-                    WorkerDispatchPart(row, row.dispatch!!, reportOverrides, searchQuery,
-                        { id, expanded -> toggleCardExpanded(row.key, id, expanded) },
-                        showSelection, controller)
-                } else MessagePart(row, if (streaming) liveCopy else null, showSelection, cardCache,
-                    if (!streaming && row.key == entrance?.key) entrance else null,
-                    if (streaming && (persistId == null || row.card == null)) null else controller,
-                    if (streaming && room?.target?.actor == null) null else room, if (streaming) liveCard else null,
-                    reportOverrides, searchQuery, reportReveal, ::toggleReply, openAutomation,
-                    prose = if (streaming && index == 0) prose else null) { id, expanded ->
-                        toggleCardExpanded(row.key, id, expanded)
-                    }
+                    if (row.role != "more" && row.loadWork != null) WorkPageSlot(row.loadWork, workReader, connected)
+                }
             }
             if (hasOlder) item(key = "older") {
-                if (failed && connected && !historyBusy) {
+                if ((failed || olderFailed) && connected && !historyBusy) {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         TextButton(onClick = onOlder) { Text(tr(R.string.chat_retry_older)) }
                     }
@@ -806,20 +872,11 @@ internal fun Timeline(
             // Stable small neighbor for the oldest card, including paging/search/streaming indices.
             item(key = "anchor/end") { Spacer(Modifier.height(1.dp)) }
         }
-        // A short handshake is invisible. Never replace cached messages with a loading state.
-        if (history.isEmpty() && stream.isEmpty() && !hasOlder) {
-            if (loading && LocalMotion.current) {
-                var delayed by remember { mutableStateOf(false) }
-                LaunchedEffect(Unit) {
-                    kotlinx.coroutines.delay(260)
-                    delayed = true
-                }
-                if (delayed) CircularProgressIndicator(Modifier.align(Alignment.Center).size(22.dp),
-                    strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else if (!loading && !running && connected && controller?.issue == null) {
-                Text(tr(R.string.chat_no_messages), Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+        if (!hasContent && !loading && !running && connected && !failed && controller?.issue == null) {
+            Text(tr(R.string.chat_no_messages), Modifier.align(Alignment.Center).then(fade),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (reveal != null) TimelinePlaceholder(reveal, bottomInset, filling || loading && !failed && !hasContent)
         if (!nearEnd || !follow && !atEnd) {
             SmallFloatingActionButton(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp + bottomInset),
@@ -856,7 +913,11 @@ internal data class Part(
     val automation: dev.armyja.cindylite.tasks.AutomationOrigin? = null,
     val dispatch: WorkerDispatch? = null, val fold: ReplyFold? = null,
     val pictureSizes: Map<String, dev.armyja.cindylite.tasks.PictureSize> = emptyMap(),
-    val ownTaskInput: Boolean = false
+    val ownTaskInput: Boolean = false,
+    val sessionOrigin: dev.armyja.cindylite.tasks.SessionOrigin? = null,
+    val work: HistoryWork? = null, val loadWork: WorkPages? = null, val workGroup: String? = null,
+    val attachments: List<dev.armyja.cindylite.tasks.MessageAttachment> = emptyList(),
+    val groupLine: dev.armyja.cindylite.im.ChatLine? = null
 )
 
 // The timeline is reversed. Prefer the earliest chunk containing the literal
@@ -876,9 +937,13 @@ private fun Message.isTool() = tool != null
 internal fun historyParts(
     messages: List<Message>, expanded: Set<String>, slices: List<List<Part>>,
     workers: List<WorkerMember> = emptyList(), replyColumns: Int = 0, revealId: String? = null,
-    chatColumns: Int = 0
+    chatColumns: Int = 0, followedByUser: Boolean = false
 ): List<Part> = buildList<Part> {
-    val boundary = if (replyColumns > 0) lastReplyBoundary(messages) else -1
+    val boundary = when {
+        replyColumns <= 0 -> -1
+        followedByUser -> messages.size
+        else -> lastReplyBoundary(messages)
+    }
     // Prefer the answer over its tool copy, within this turn only. Keep media visible
     // when the work log is closed and give each gallery its own stable lazy-list key.
     val images = timelinePictures(messages)
@@ -886,6 +951,10 @@ internal fun historyParts(
         images[row.id]?.let { urls ->
             add(Part("media/" + row.id + "/images", "pictures", row.createdAt, "", "", true, true,
                 false, 0, pictureOwner = row.id, taskPictures = urls, pictureSizes = row.pictureSizes))
+        }
+        if (row.tool != null && row.attachments.isNotEmpty()) {
+            add(Part("media/" + row.id + "/videos", "videos", row.createdAt, "", "", true, true,
+                false, 0, pictureOwner = row.id, attachments = row.attachments))
         }
         row.deliveredFiles.forEachIndexed { index, file ->
             add(Part("delivery/${row.id}/$index/file", "file", row.createdAt, "", "", true, true,
@@ -896,6 +965,13 @@ internal fun historyParts(
     while (next < messages.size) {
         val start = next
         val row = messages[next++]
+        if (row.work != null) {
+            val work = row.work
+            add(Part("work/" + work.firstId, "tools", work.start, "", "", true, true, false, 0,
+                workEnd = work.end.takeIf { it > 0L }, work = work))
+            gallery(row)
+            continue
+        }
         if (row.isTool()) {
             while (next < messages.size && messages[next].isTool()) next++
         }
@@ -909,13 +985,15 @@ internal fun historyParts(
             if (fold != null) {
                 if (fold.open) rowParts.forEach { add(it.copy(fold = fold)) }
                 else add(rowParts.first().copy(last = true, fold = fold))
-            } else if ((isCollapsibleReportRole(row.role) || row.automation != null) && rowParts.isNotEmpty()) {
+            } else if ((isCollapsibleReportRole(row.role) || row.automation != null || row.sessionOrigin != null) &&
+                rowParts.isNotEmpty()) {
                 // One logical report owns every split fragment so collapse can never leak later pieces.
                 val first = rowParts.first()
                 val full = first.fullText.ifEmpty { row.text }
                 add(first.copy(
                     role = if (row.automation != null) "automation" else row.role,
                     automation = row.automation,
+                    sessionOrigin = row.sessionOrigin,
                     text = full,
                     fullText = full,
                     first = true,
@@ -931,7 +1009,7 @@ internal fun historyParts(
             // A page can extend a tool run at either end. Preserve an open run's anchor.
             val key = if (expanded.isEmpty()) null else (start until next)
                 .firstNotNullOfOrNull { i -> "tools/${messages[i].id}".takeIf { it in expanded } }
-            val tail = next == messages.size
+            val tail = !followedByUser && next == messages.size
             val end = (start until next).mapNotNull { messages[it].tool?.result?.createdAt }
                 .maxOrNull()?.takeIf { it >= messages[next - 1].createdAt }
                 ?: messages.getOrNull(next)?.takeIf { it.role == "assistant" }?.createdAt
@@ -991,7 +1069,7 @@ internal fun timelinePictures(rows: List<Message>): Map<String, List<String>> {
         }
         for (i in start until end) {
             val row = rows[i]
-            if (row.tool != null && row.taskImages.isNotEmpty()) {
+            if ((row.tool != null || row.work != null) && row.taskImages.isNotEmpty()) {
                 val remaining = row.taskImages.filter { it !in inAnswer && emitted.add(it) }
                 if (remaining.isNotEmpty()) byRow[row.id] = remaining
             }
@@ -1002,12 +1080,12 @@ internal fun timelinePictures(rows: List<Message>): Map<String, List<String>> {
 }
 
 @Composable
-private fun ToolSummary(start: Long, end: Long?, active: Boolean, open: Boolean, marks: ToolMarks, toggle: () -> Unit) {
-    val label = when {
-        active && start > 0 -> tr(R.string.chat_working_time, durationLabel(start, monotonic = false).value)
-        active -> tr(R.string.chat_working)
-        start > 0 && end != null && end >= start -> tr(R.string.chat_worked_time, formatDuration(end - start))
-        else -> tr(R.string.chat_work_log)
+private fun ToolSummary(start: Long, end: Long?, active: Boolean, open: Boolean, marks: ToolMarks?,
+                        count: Int?, toggle: () -> Unit) {
+    val label = when (workSummaryClock(start, end, active)) {
+        WorkSummaryClock.LIVE -> tr(R.string.chat_working_time, durationLabel(start, monotonic = false).value)
+        WorkSummaryClock.LIVE_NO_START -> tr(R.string.chat_working)
+        WorkSummaryClock.FIXED, WorkSummaryClock.NONE -> workSummaryStaticLabel(start, end)
     }
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     val angle by animateFloatAsState(if (open) 90f else 0f,
@@ -1021,7 +1099,7 @@ private fun ToolSummary(start: Long, end: Long?, active: Boolean, open: Boolean,
         Spacer(Modifier.width(4.dp))
         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null,
             Modifier.size(17.dp).graphicsLayer { rotationZ = angle }, tint = color)
-        ToolMarksBar(marks, active, Modifier.weight(1f).padding(start = 6.dp))
+        ToolMarksBar(marks, active, Modifier.weight(1f).padding(start = 6.dp), count ?: marks?.size ?: 0)
     }
 }
 
@@ -1040,7 +1118,7 @@ internal class StreamChunks {
             if (tail != null) addAll(parts.subList(0, parts.lastIndex))
             if (text.isNotEmpty()) {
                 splitMessage(Message("stream", "assistant", text, 0), text,
-                    maxChars = 768, resume = tail, streaming = true)
+                    maxChars = LIVE_CHUNK_SIZE, resume = tail, streaming = true)
             }
         }
         source = text
@@ -1051,21 +1129,24 @@ internal class StreamChunks {
     }
 }
 
-internal fun MutableList<Part>.addParts(message: Message) {
+private const val LIVE_CHUNK_SIZE = 768
+
+internal fun MutableList<Part>.addParts(message: Message, compactAssistantChunks: Boolean = false) {
     if (message.role !in visibleRoles) return
     val body = if (message.taskImages.isEmpty()) message.text else
         removeAssistantImageMarkup(message.text, message.taskImages).trim().let {
             if (it == tr(R.string.lite_image) || it == tr(R.string.lite_attachment)) "" else it
         }
     val segments = if (message.role == "assistant") cardSegments(body) else emptyList()
-    if (segments.isEmpty()) splitMessage(message, body, maxChars = 1536)
-    else richParts(message, segments, streaming = false)
+    val limit = if (compactAssistantChunks && message.role == "assistant") LIVE_CHUNK_SIZE else 1536
+    if (segments.isEmpty()) splitMessage(message, body, maxChars = limit)
+    else richParts(message, segments, streaming = false, limit = limit)
 }
 
 private fun List<CardSegment>.copyText() =
     joinToString("") { if (it.card) tr(R.string.lite_interactive) + "\n" else it.text }.trim()
 
-private fun MutableList<Part>.richParts(message: Message, segments: List<CardSegment>, streaming: Boolean) {
+private fun MutableList<Part>.richParts(message: Message, segments: List<CardSegment>, streaming: Boolean, limit: Int = LIVE_CHUNK_SIZE) {
     val parts = buildList<Part> {
         var ordinal = 0
         segments.forEach { segment ->
@@ -1073,7 +1154,7 @@ private fun MutableList<Part>.richParts(message: Message, segments: List<CardSeg
                 add(Part("", message.role, message.createdAt, "", "", false, false, false, 0,
                     author = message.author, card = segment, cardMessage = message.id, cardIndex = ordinal++))
             } else if (segment.text.isNotBlank()) {
-                splitMessage(message, segment.text.trimEnd(), maxChars = if (streaming) 768 else 1536)
+                splitMessage(message, segment.text.trimEnd(), maxChars = limit)
             }
         }
     }
@@ -1090,10 +1171,12 @@ internal fun MutableList<Part>.splitMessage(
 ) {
     var start = resume?.offset ?: 0
     if (start == 0 && text.isBlank()) {
-        if (message.imageIds.isNotEmpty()) {
+        if (message.imageIds.isNotEmpty() || message.sessionOrigin != null || message.attachments.isNotEmpty()) {
             add(Part(message.id + "/0", message.role, message.createdAt, "", "", true, true, false, 0,
                 author = message.author, cloudImages = message.imageIds, mediaLabels = message.mediaLabels,
-                pictureSizes = message.pictureSizes, ownTaskInput = message.canFork))
+                client = message.clientId, attachments = message.attachments,
+                pictureSizes = message.pictureSizes, ownTaskInput = message.canFork,
+                sessionOrigin = message.sessionOrigin))
         }
         return
     }
@@ -1124,7 +1207,9 @@ internal fun MutableList<Part>.splitMessage(
             fragment, if (!streaming) text else "",
             start == 0, next == text.length, insideCode, start, message.author, message.tool,
             client = message.clientId, cloudImages = message.imageIds, mediaLabels = message.mediaLabels,
-            pictureSizes = message.pictureSizes, ownTaskInput = message.canFork))
+            attachments = if (start == 0) message.attachments else emptyList(),
+            pictureSizes = message.pictureSizes, ownTaskInput = message.canFork,
+            sessionOrigin = message.sessionOrigin))
         if (next < text.length && fragment.contains(fence)) {
             for (line in fragment.lineSequence()) if (line.isFence()) insideCode = !insideCode
         }
@@ -1132,11 +1217,18 @@ internal fun MutableList<Part>.splitMessage(
     }
 }
 
-private val visibleRoles = setOf("user", "assistant", "system", "error", "worker", "lead")
+private val visibleRoles = setOf("user", "assistant", "system", "error", "worker", "lead", "session")
 private const val fence = "```"
 private fun String.isFence(): Boolean = trimStart().startsWith(fence)
 
-private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
+@Composable
+private fun MessageMedia(part: Part, room: dev.armyja.cindylite.Conversations, user: Boolean) {
+    key(room.target?.key) {
+        CloudMedia(part.cloudImages, part.mediaLabels, room.ready, user, sizeOf = {
+            part.pictureSizes[it] ?: room.previewSize(it)
+        }, cached = room::cachedThumbnail, load = room::preview)
+    }
+}
 
 @Composable
 internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (MessageSelection, Revision?) -> Unit,
@@ -1150,18 +1242,24 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                         onReplyToggle: ((Part) -> Unit)? = null,
                         openAutomation: ((Part) -> Unit)? = null,
                         prose: ProseMotion? = null,
+                        pathRow: PathRow? = null,
+                        taskActionsEnabled: Boolean = controller != null,
                         onReportExpanded: ((String, Boolean) -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     val user = part.role == "user"
     val error = part.role == "error"
-    if ((isCollapsibleReportRole(part.role) || part.automation != null) && part.reportParts.isNotEmpty()) {
+    if ((isCollapsibleReportRole(part.role) || part.automation != null || part.sessionOrigin != null) &&
+        part.reportParts.isNotEmpty()) {
         val reportId = part.key.substringBeforeLast('/')
-        WorkerReportPart(part, reportOverrides, reportSearchQuery, reportRevealId == reportId,
-            onReportExpanded ?: { _, _ -> }, showSelection, controller, openAutomation)
+        Column {
+            WorkerReportPart(part, reportOverrides, reportSearchQuery, reportRevealId == reportId,
+                onReportExpanded ?: { _, _ -> }, showSelection, controller, openAutomation)
+            if (room != null && part.cloudImages.isNotEmpty()) MessageMedia(part, room, user = false)
+        }
         return
     }
     if (part.role == "system") {
-        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Terminal, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
             Spacer(Modifier.width(8.dp))
             Text(part.text, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -1173,13 +1271,14 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
         user -> tr(R.string.chat_me)
         error -> tr(R.string.chat_failed)
         liveCopy != null -> room?.target?.actor?.name ?: tr(R.string.chat_replying)
+        part.sessionOrigin != null -> part.sessionOrigin.letterLabel()
         part.author != null -> part.author
         part.role == "lead" -> tr(R.string.orca_sender_lead)
         part.role == "worker" -> tr(R.string.orca_sender_worker)
         else -> "Cindy"
     }
     val context = LocalContext.current
-    val groupLine = if (room?.target?.group != null) room.line(part.key.substringBeforeLast('/')) else null
+    val groupLine = part.groupLine
     val actions = if (room != null && groupLine != null) groupActionsWithConfirmation(room, groupLine) else emptyMap()
     val menu = if (groupLine != null) remember(groupLine.roomId, groupLine.id) { GroupMenu() } else null
     fun snapshot() = MessageSelection(liveCopy?.value ?: part.fullText,
@@ -1188,7 +1287,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
     @Composable
     fun Bubble() {
         Column(
-            Modifier.fillMaxWidth().padding(bottom = if (part.last) 5.dp else 0.dp)
+            Modifier.fillMaxWidth()
                 .workerCardTapToggle(part.fold != null && !user, part.fold) { onReplyToggle?.invoke(part) }
                 .groupPress(menu)
                 .semantics {
@@ -1207,56 +1306,58 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                 }
             }
             if (part.first) {
-                @Composable
-                fun FoldButton() {
-                    val fold = part.fold ?: return
-                    Text(tr(if (fold.open) R.string.worker_report_collapse else R.string.worker_report_expand),
-                        Modifier.clickable { onReplyToggle?.invoke(part) }.padding(horizontal = 10.dp, vertical = 3.dp),
-                        color = colors.primary, fontSize = 12.sp, lineHeight = 16.sp)
+                // Keep the changing body out of the header's captures during streaming.
+                val headerAction: (@Composable () -> Unit)? = when {
+                    groupLine != null && menu != null -> { {
+                        GroupReplyCount(groupLine, actions)
+                        MessageMoreButton(menu::open)
+                    } }
+                    liveCopy == null && part.hasOwnMenu(room?.target?.actor != null,
+                        room == null && taskActionsEnabled) -> {
+                        { OwnMessageMenu(part, room, controller, ::snapshot, showSelection) }
+                    }
+                    else -> null
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (user) FoldButton()
-                    Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp,
-                        color = when {
-                            error -> colors.error
-                            user -> colors.onSurfaceVariant
-                            else -> colors.primary
-                        })
+                // Keep the same line for a live CJK label and the final Latin author.
+                val authorLine = if (user) Modifier else Modifier.heightIn(
+                    min = with(LocalDensity.current) { 18.sp.toDp() })
+                val headerKind = if (user) MessageHeaderKind.OUTGOING else MessageHeaderKind.INCOMING
+                MessageHeader(headerKind, part.createdAt, part.fold?.open,
+                    onToggle = if (part.fold == null) null else ({ onReplyToggle?.invoke(part) }),
+                    modifier = authorLine, action = headerAction) {
+                    if (groupLine != null && room != null) {
+                        MemberAvatar(groupLine.author.ifBlank { label }, room.senderAvatar(groupLine), 21.dp)
+                        if (!user) Spacer(Modifier.width(5.dp))
+                    }
+                    if (!user) {
+                        Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp,
+                            color = if (error) colors.error else colors.primary)
+                    }
                     if (groupLine != null && groupLine.revision > 1) {
-                        Text(tr(R.string.group_edited), Modifier.padding(start = 6.dp),
+                        Text(tr(R.string.group_edited), Modifier.padding(start = 6.dp), maxLines = 1,
                             style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                     }
-                    if (part.createdAt > 0) {
-                        val stamp = remember(part.createdAt) {
-                            Instant.ofEpochMilli(part.createdAt).atZone(ZoneId.systemDefault()).format(timeFormat)
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text(stamp, fontSize = 11.sp, lineHeight = 16.sp, fontFamily = FontFamily.Monospace,
-                            color = colors.onSurfaceVariant)
-                    }
-                    if (liveCopy == null && part.hasOwnMenu(room?.target?.actor != null, room == null && controller != null)) {
-                        OwnMessageMenu(part, room, controller, ::snapshot, showSelection)
-                    }
-                    if (!user) FoldButton()
-                    if (groupLine != null && menu != null) GroupActionMenu(groupLine, actions, menu::open)
                 }
-                groupLine?.quote?.let { GroupQuote(it.author, it.excerpt) }
+                groupLine?.quote?.let {
+                    GroupQuote(it.author, it.excerpt, deleted = room != null && it.messageId in room.removedQuotes)
+                }
             }
-            if (part.first && (part.cloudImages.isNotEmpty() || user && part.client.isNotBlank())) {
+            if (part.first && (part.cloudImages.isNotEmpty() || part.attachments.isNotEmpty() || user && part.client.isNotBlank())) {
                 val local = if (user) controller?.sentPictures(part.client).orEmpty() else emptyList()
                 if (local.isNotEmpty()) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 3.dp),
+                    Row(Modifier.horizontalScroll(rememberScrollState()).then(messageEdges),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (file in local) if (file.isImagePreview()) AttachmentPreview(file)
                     }
                 }
-                if (room != null && part.cloudImages.isNotEmpty()) key(room.target?.key) {
-                    CloudMedia(part.cloudImages, part.mediaLabels, room.ready, user, sizeOf = {
-                        part.pictureSizes[it] ?: room.previewSize(it)
-                    }, load = room::preview)
+                if (part.attachments.isNotEmpty()) {
+                    MessageFiles(part.key.substringBeforeLast('/'), part.attachments, controller,
+                        local.any { it.isImagePreview() })
                 }
+                if (room != null && part.cloudImages.isNotEmpty()) MessageMedia(part, room, user)
             }
-            if (part.text.isBlank() && part.cloudImages.isNotEmpty()) return@Column
+            if (part.text.isBlank() && (part.cloudImages.isNotEmpty() || part.attachments.isNotEmpty())) return@Column
             if (part.card != null) {
                 InlineAnswer(part.card, liveCopy != null, controller?.takeUnless { it.readingBuddy || room != null },
                     part.cardMessage, part.cardIndex, cardCache, liveCard)
@@ -1279,7 +1380,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                     Box(Modifier.fillMaxWidth(0.9f), contentAlignment = Alignment.CenterEnd) {
                         val body = userBody(part.text, part.startsInCode)
                         InlineLinkTargets(body) {
-                            Text(
+                            MessageText(
                                 body,
                                 Modifier.then(if (part.first && part.last) Modifier else Modifier.fillMaxWidth())
                                     .then(glide)
@@ -1300,8 +1401,11 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                     MarkdownBody(part.text, part.startsInCode, error, prose)
                 }
             }
-            if (groupLine != null) content()
-            else SelectableMessage(controller, ::snapshot, showSelection, content = content)
+            if (groupLine != null && room != null) GroupMessageBody(room, groupLine, part.text, content)
+            else if (pathRow == null) SelectableMessage(controller, ::snapshot, showSelection, content = content)
+            else CompositionLocalProvider(LocalPathRow provides pathRow) {
+                SelectableMessage(controller, ::snapshot, showSelection, content = content)
+            }
         }
     }
     if (part.last && groupLine != null && menu != null && room != null) {
@@ -1349,46 +1453,63 @@ private fun Composer(
     val inputStyle = MaterialTheme.typography.bodyLarge.copy(
         fontSize = 15.sp, lineHeight = 22.sp, letterSpacing = 0.sp, color = colors.onSurface
     )
+    val resizeSpec = rememberComposerResizeSpec(
+        lineHeight = inputStyle.lineHeight,
+        verticalPadding = 20.dp,
+        minimumRowHeight = 48.dp
+    )
+    var resizeReset by remember { mutableIntStateOf(0) }
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         color = colors.surfaceContainerHigh,
         shape = RoundedCornerShape(24.dp),
         border = BorderStroke(1.dp, border)
     ) {
-        Row(Modifier.padding(start = if (inGroup && editing == null) 2.dp else 14.dp, end = 1.dp),
-            verticalAlignment = Alignment.Bottom) {
-            if (group != null && editing == null) GroupMediaPicker(group)
-            BasicTextField(
-                value = editor.value,
-                readOnly = sending && inGroup,
-                onValueChange = { editor.change(it, group, onDraft) },
-                visualTransformation = editor.transformation(colors.primary),
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus).onFocusChanged { focused = it.isFocused },
-                maxLines = 5,
-                textStyle = inputStyle,
-                cursorBrush = SolidColor(colors.primary),
-                decorationBox = { input ->
-                    Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
-                        if (draft.isEmpty()) {
-                            Text(if (running) tr(R.string.chat_follow_up) else tr(R.string.chat_prompt),
-                                style = inputStyle, color = colors.onSurfaceVariant)
+        ResizableComposerInput(
+            spec = resizeSpec,
+            draft = draft,
+            sending = sending,
+            resetTick = resizeReset,
+            modifier = Modifier.fillMaxWidth()
+        ) { field ->
+            Row(Modifier.fillMaxWidth().padding(start = if (inGroup && editing == null) 2.dp else 14.dp, end = 1.dp),
+                verticalAlignment = Alignment.Bottom) {
+                if (group != null && editing == null) GroupMediaPicker(group)
+                BasicTextField(
+                    value = editor.value,
+                    readOnly = sending && inGroup,
+                    onValueChange = { editor.change(it, group, onDraft) },
+                    visualTransformation = editor.transformation(colors.primary),
+                    modifier = Modifier.weight(1f).then(field.modifier).focusRequester(focus).onFocusChanged { focused = it.isFocused },
+                    maxLines = field.maxLines,
+                    textStyle = inputStyle,
+                    cursorBrush = SolidColor(colors.primary),
+                    decorationBox = { input ->
+                        Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
+                            if (draft.isEmpty()) {
+                                Text(if (running) tr(R.string.chat_follow_up) else tr(R.string.chat_prompt),
+                                    style = inputStyle, color = colors.onSurfaceVariant)
+                            }
+                            input()
                         }
-                        input()
+                    }
+                )
+                if (running) {
+                    IconButton(onClick = onStop, enabled = connected && !sending) {
+                        Icon(Icons.Rounded.Stop, tr(R.string.chat_stop), tint = colors.error)
                     }
                 }
-            )
-            if (running) {
-                IconButton(onClick = onStop, enabled = connected && !sending) {
-                    Icon(Icons.Rounded.Stop, tr(R.string.chat_stop), tint = colors.error)
+                FilledIconButton(onClick = {
+                    resizeReset++
+                    onSend()
+                }, enabled = canSend,
+                    modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale },
+                    colors = sendButtonColors()) {
+                    if (sending && motion) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else if (sending) Icon(Icons.Rounded.MoreHoriz, tr(R.string.chat_sending))
+                    else if (editing != null) Icon(Icons.Rounded.Check, tr(R.string.group_save))
+                    else Icon(Icons.Rounded.ArrowUpward, tr(R.string.chat_send))
                 }
-            }
-            FilledIconButton(onClick = onSend, enabled = canSend,
-                modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale },
-                colors = sendButtonColors()) {
-                if (sending && motion) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                else if (sending) Icon(Icons.Rounded.MoreHoriz, tr(R.string.chat_sending))
-                else if (editing != null) Icon(Icons.Rounded.Check, tr(R.string.group_save))
-                else Icon(Icons.Rounded.ArrowUpward, tr(R.string.chat_send))
             }
         }
     }

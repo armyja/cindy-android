@@ -1,7 +1,7 @@
 <resources>
     <string name="plugin_list_title">View plugins</string>
     <string name="plugin_list_detail">Plugins installed on your computer</string>
-    <string name="plugin_list_counts">%1$d installed · %2$d enabled</string>
+    <string name="plugin_list_counts">Installed %1$d · Enabled %2$d</string>
     <string name="plugin_list_enabled">Enabled</string>
     <string name="plugin_list_disabled">Disabled</string>
     <string name="plugin_list_builtin">Built-in</string>

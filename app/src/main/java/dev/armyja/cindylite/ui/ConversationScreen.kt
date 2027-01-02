@@ -29,7 +29,7 @@ fun ConversationScreen(vm: LiteModel) {
     var modelLabel by remember(target) { mutableStateOf<String?>(null) }
     var providerId by remember(target) { mutableStateOf<String?>(null) }
     val pc = target?.let { buddy -> vm.computers.firstOrNull { it.id == buddy.deviceId && it.online && it.enabled } }
-    LaunchedEffect(target, pc?.id, modelOpen) {
+    LaunchedEffect(target, pc?.id, modelOpen, modelLabel == null) {
         if (pc != null && !modelOpen && modelLabel == null) {
             try {
                 val (route, followsDefault) = vm.withBuddyDevice(pc, target) { it.buddyModelStatus(pc, target) }
@@ -44,6 +44,30 @@ fun ConversationScreen(vm: LiteModel) {
         }
     }
     val control = target?.let { BuddyModelControl(modelLabel ?: tr(R.string.task_info_model), providerId) { modelOpen = true } }
+    val currentActor = room.actor?.let { buddySettingsCurrentActor(state, it) }
+    val settingsHost = remember(vm, state, currentActor) {
+        currentActor?.let { actor ->
+            BuddySettingsHost(
+                devices = LinkedBuddyDevices(vm),
+                state = state,
+                target = BuddyModelTarget(actor.homeDeviceId, actor.externalId, actor.id, actor.name, actor.avatar),
+                onChanged = {
+                    modelLabel = null
+                    providerId = null
+                    state.rosterForeground(true, true)
+                    state.refreshRoster()
+                    vm.refreshPeople()
+                },
+                onDeleted = {
+                    state.close()
+                    vm.back()
+                    state.rosterForeground(true, true)
+                    state.refreshRoster()
+                    vm.refreshPeople()
+                }
+            )
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         state.error?.let { Issue(it) { state.refresh() } }
         state.sendError?.let { text ->
@@ -56,7 +80,11 @@ fun ConversationScreen(vm: LiteModel) {
             RoomTimeline(state, source.orEmpty(), vm::back)
         }
         val provided = @Composable {
-            CompositionLocalProvider(LocalBuddyModelControl provides control, content = content)
+            CompositionLocalProvider(
+                LocalBuddyModelControl provides control,
+                LocalBuddySettingsHost provides settingsHost,
+                content = content
+            )
         }
         if (root == null) holder.SaveableStateProvider(room.key, provided)
         else key(root.id) {

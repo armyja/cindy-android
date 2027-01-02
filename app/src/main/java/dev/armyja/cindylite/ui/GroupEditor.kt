@@ -2,10 +2,8 @@ package dev.armyja.cindylite.ui
 
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
@@ -93,7 +91,7 @@ internal class GroupEditor(
                     append(input)
                     for (tag in ranges) {
                         if (tag.end <= input.length && input.text.startsWith("@" + tag.member.name.trim(), tag.start)) {
-                            addStyle(SpanStyle(color = color, fontWeight = FontWeight.Medium), tag.start, tag.end)
+                            addStyle(mentionStyle(color), tag.start, tag.end)
                         }
                     }
                 }

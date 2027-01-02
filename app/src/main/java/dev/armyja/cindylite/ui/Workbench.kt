@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -22,7 +23,6 @@ import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,6 +48,7 @@ import dev.armyja.cindylite.ImageCache
 import dev.armyja.cindylite.Page
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.Tab
+import dev.armyja.cindylite.ThemeMode
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.BuddyModelTarget
 import dev.armyja.cindylite.tasks.CloudPartner
@@ -95,7 +96,7 @@ fun Workbench(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
                 when {
                     focus == Tab.PROFILE -> Profile(vm, { profilePage = ProfilePage.AUTOMATIONS },
                         { profilePage = ProfilePage.PLUGINS }) { profilePage = ProfilePage.SETTINGS }
-                    focus == Tab.PEOPLE -> People(vm, buddyRows)
+                    focus == Tab.PEOPLE -> People(vm, buddyRows, dual)
                     else -> {
                         if (vm.page == Page.TASKS) {
                             if (vm.allDevices) vm.collectionIssue?.let { Issue(it, vm::retryBoardReads) }
@@ -108,7 +109,9 @@ fun Workbench(vm: LiteModel, scroll: LazyListState, dual: Boolean = false) {
         }
         Dock(focus, pending, vm.animate, Modifier.align(Alignment.BottomCenter), backdrop,
             peopleUnread = buddyRows.any { it.unread } || groupUnread) { page ->
-            vm.fromTaskList { vm.navigate(page) }
+            if (focus == Tab.PEOPLE) {
+                if (page != focus) vm.fromRoster { vm.navigate(page) }
+            } else vm.fromTaskList { vm.navigate(page) }
         }
     }
 }
@@ -119,7 +122,8 @@ private fun rememberBuddyRoster(vm: LiteModel): List<RosterBuddy> {
     val owner = cloud.currentOwner
     val partners = cloud.currentActors.map { actor ->
         val latest = cloud.snippet(actor)
-        CloudPartner(actor, cloud.unread(actor), latest?.text.orEmpty(),
+        val detail by remember(cloud, actor) { derivedStateOf { cloud.preview(actor) } }
+        CloudPartner(actor, cloud.unread(actor), detail,
             cloud.confirmedMainReadAt(actor), cloud.optimisticMainReadAt(actor),
             messageAt = latest?.createdAt, clearedAt = latest?.clearedAt ?: 0L)
     }
@@ -230,8 +234,8 @@ private fun Devices(vm: LiteModel, back: () -> Unit, open: (Computer) -> Unit) {
         Text(tr(R.string.wb_devices), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
     }
     vm.devicesIssue?.let { Issue(it, vm::refreshComputers) }
-    PullToRefreshBox(isRefreshing = vm.devicesLoading, onRefresh = vm::refreshComputers) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)) {
+    BoardRefresh(onRefresh = vm::refreshComputersAndWait) {
+        LazyColumn(Modifier.fillMaxSize(), overscrollEffect = null, contentPadding = PaddingValues(horizontal = 14.dp)) {
             if (vm.computers.isEmpty() && !vm.devicesLoading && vm.devicesIssue == null) item {
                 EmptyPanel(Icons.Rounded.Computer, tr(R.string.wb_devices_empty),
                     tr(R.string.wb_devices_hint))
@@ -278,6 +282,42 @@ private fun Settings(vm: LiteModel, back: () -> Unit) {
             Text(tr(R.string.wb_settings), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         }
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+            Label(tr(R.string.wb_appearance))
+            Surface(shape = tile) {
+                Column {
+                    SettingsChoiceRow(
+                        Icons.Rounded.DarkMode,
+                        tr(R.string.wb_theme),
+                        listOf(
+                            SettingsChoice(ThemeMode.SYSTEM, tr(R.string.wb_theme_system)),
+                            SettingsChoice(ThemeMode.LIGHT, tr(R.string.wb_theme_light)),
+                            SettingsChoice(ThemeMode.DARK, tr(R.string.wb_theme_dark))
+                        ),
+                        vm.themeMode,
+                        vm::chooseTheme
+                    )
+                    SettingsDivider()
+                    FontScalePreference(vm.fontStep, vm::setFontSize)
+                    SettingsDivider()
+                    SettingsChoiceRow(
+                        Icons.AutoMirrored.Rounded.ViewList,
+                        tr(R.string.wb_density),
+                        listOf(
+                            SettingsChoice(true, tr(R.string.wb_density_compact)),
+                            SettingsChoice(false, tr(R.string.wb_density_standard))
+                        ),
+                        vm.compact,
+                        vm::density
+                    )
+                    SettingsDivider()
+                    Preference(Icons.Rounded.Animation, tr(R.string.wb_motion), vm.animate, vm::motion)
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        SettingsDivider()
+                        Preference(Icons.Rounded.BlurOn, tr(R.string.wb_glass), vm.frosted, vm::frost)
+                    }
+                }
+            }
+            Surface(Modifier.padding(top = 10.dp), shape = tile) { LanguagePreference() }
             if (BuildConfig.BUILD_TYPE == "release") {
                 Label(tr(R.string.wb_about))
                 Surface(shape = tile) { UpdatePreference(vm.releases) }
@@ -291,6 +331,7 @@ private fun Settings(vm: LiteModel, back: () -> Unit) {
                     }) {
                         Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = c.onSurfaceVariant)
                     }
+                    SettingsDivider()
                     Line(Icons.Rounded.SwapHoriz, tr(R.string.wb_connection_type), "", { picker = true }) {
                         Text(if (vm.encrypted) "AgentNet" else "Device Link",
                             color = c.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
@@ -301,18 +342,7 @@ private fun Settings(vm: LiteModel, back: () -> Unit) {
             NewTaskPermissionPreference(vm)
             NoticeSettings(vm)
             ImageCacheSetting(vm.imageCache)
-            Label(tr(R.string.wb_appearance))
-            Surface(shape = tile) {
-                Column {
-                    FontScalePreference(vm.fontStep, vm::setFontSize)
-                    Preference(Icons.Rounded.DarkMode, tr(R.string.wb_dark_mode), vm.dark, vm::theme)
-                    Preference(Icons.AutoMirrored.Rounded.ViewList, tr(R.string.wb_compact_list), vm.compact, vm::density)
-                    if (Build.VERSION.SDK_INT >= 31) Preference(Icons.Rounded.BlurOn, tr(R.string.wb_glass), vm.frosted, vm::frost)
-                    Preference(Icons.Rounded.Animation, tr(R.string.wb_motion), vm.animate, vm::motion)
-                    HorizontalDivider(Modifier.padding(start = 48.dp), color = c.outlineVariant)
-                    LanguagePreference()
-                }
-            }
+            HistoryCacheSetting(vm)
         }
     }
     if (picker) LiteModalBottomSheet(onDismissRequest = { picker = false }, containerColor = c.surface) {
@@ -403,13 +433,24 @@ private fun GroupedRow(index: Int, count: Int, click: (() -> Unit)?, onLongClick
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
+private fun People(vm: LiteModel, roster: List<RosterBuddy>, dual: Boolean) {
     val cloud = vm.conversations
+    val room = cloud.target.takeIf { dual && vm.page == Page.ROOM }
+    val sessionId = vm.selected?.id.takeIf { dual && vm.page == Page.CHAT && vm.readingBuddy }
     var query by rememberSaveable { mutableStateOf<String?>(null) }
     val term = query.orEmpty().trim()
     val normalScroll = rememberLazyListState()
     val resultScroll = rememberLazyListState()
-    RosterSearch(query) {
+    var creation by rememberSaveable(vm.account) { mutableStateOf<PeopleCreation?>(null) }
+    val createHosts = remember(vm.computers, vm.computer?.id) {
+        buddyCreationCandidateHosts(vm.computers, vm.computer?.id)
+    }
+    RosterSearch(query, onCreate = { choice ->
+        if (createHosts.isEmpty()) {
+            vm.notices.trySend(tr(if (choice == PeopleCreation.GROUP) R.string.group_create_no_host
+                else R.string.buddy_create_no_host))
+        } else vm.fromRoster { creation = choice }
+    }, detailVisible = room != null || sessionId != null) {
         val next = it.orEmpty().trim()
         if (next.isNotEmpty() && next != term) resultScroll.requestScrollToItem(0)
         query = it
@@ -433,7 +474,8 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
     val searchFolds = remember(term) { mutableIntStateOf(0) }
     var folded by if (term.isEmpty()) normalFolds else searchFolds
     var models by remember { mutableStateOf<BuddyModelTarget?>(null) }
-    val refresh = { cloud.refreshRoster(); vm.refreshPeople() }
+    val refresh = { cloud.refreshRoster(); if (vm.page == Page.TASKS) vm.refreshPeople() }
+    val animateRows = term.isEmpty() && vm.animate && LocalContinuousMotion.current
     val loading = vm.buddyLoading || cloud.rosterLoading || (vm.allDevices && vm.loading)
     fun targetOf(row: RosterBuddy): BuddyModelTarget? {
         val actor = row.actor
@@ -444,60 +486,111 @@ private fun People(vm: LiteModel, roster: List<RosterBuddy>) {
         if (buddy.id.isBlank()) return null
         return BuddyModelTarget(pc.id, buddy.id, null, row.title.ifBlank { buddy.name }, row.avatar)
     }
-    (cloud.rosterError ?: vm.buddyError)?.let { Issue(it, refresh) }
+    val localError = if (vm.allDevices) vm.collectionIssue else vm.buddyError
+    (cloud.rosterError ?: localError)?.let { Issue(it, refresh) }
     Box(Modifier.fillMaxSize()) {
-        PullToRefreshBox(isRefreshing = false, onRefresh = refresh) {
+        BoardRefresh(onRefresh = vm::refreshPeopleAndWait, scopeKey = vm.allDevices to vm.computer?.id) {
             LazyColumn(Modifier.fillMaxSize(), state = if (term.isEmpty()) normalScroll else resultScroll,
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = dockClearance)) {
+                overscrollEffect = null,
+                contentPadding = PaddingValues(bottom = dockClearance)) {
                 if (!loading && term.isNotEmpty() && count == 0 && groups.isEmpty())
-                    item { RosterEmpty(tr(R.string.roster_no_match)) }
-                if (term.isEmpty() || count > 0) item {
-                    ListSectionHeader(tr(R.string.wb_buddies), count, folded and 1 != 0, vm.animate) { folded = folded xor 1 }
+                    item(key = "empty/search") { RosterEmpty(tr(R.string.roster_no_match)) }
+                if (term.isEmpty() || count > 0) item(key = "section/buddies", contentType = "section") {
+                    ListTransition(animateRows) {
+                        ListSectionHeader(tr(R.string.wb_buddies), count, folded and 1 != 0, animateRows) { folded = folded xor 1 }
+                    }
                 }
                 if (folded and 1 == 0) {
-                    itemsIndexed(rows, key = { _, row -> row.key }) { i, row ->
+                    itemsIndexed(rows, key = { _, row -> row.key }, contentType = { _, _ -> "buddy" }) { i, row ->
+                        val active = if (row.actor != null) room?.actor?.id == row.actor.id
+                            else sessionId != null && row.computer?.id == vm.computer?.id && row.buddy?.sessionId == sessionId
                         val open: (() -> Unit)? = when {
                             row.actor != null -> {
                                 val actor = row.actor
-                                { vm.openRoom(ConversationTarget(actor = actor)) }
+                                { if (!active) vm.fromRoster { vm.openRoom(ConversationTarget(actor = actor)) } }
                             }
                             row.computer != null && !row.buddy?.sessionId.isNullOrBlank() -> {
                                 val pc = requireNotNull(row.computer)
                                 val session = row.buddy.sessionId
-                                { vm.openBoardTask(pc, null, session) }
+                                { if (!active) vm.fromRoster { vm.openBoardTask(pc, null, session) } }
                             }
                             else -> null
                         }
                         val target = targetOf(row)
-                        RosterRow(i, count, row.title, row.detail, false, row.unread, row.avatar,
-                            stamp = stamp(row.messageAt), compact = vm.compact, term = term,
-                            onLongClick = target?.let { selected -> { models = selected } }, open = open)
-                    }
-                    if (!loading && term.isEmpty() && count == 0 && cloud.rosterError == null && vm.buddyError == null) item {
-                        RosterEmpty(if (vm.computer == null && !vm.allDevices) tr(R.string.wb_no_cloud_buddies) else tr(R.string.wb_no_buddies))
-                    }
-                }
-                if (term.isEmpty() || groups.isNotEmpty()) item { ListSectionHeader(tr(R.string.wb_groups), groups.size, folded and 2 != 0, vm.animate) { folded = folded xor 2 } }
-                if (folded and 2 == 0) {
-                    itemsIndexed(groups, key = { _, group -> "room/" + group.id }) { i, group ->
-                        val latest = cloud.snippet(group)
-                        RosterRow(i, groups.size, group.name, latest?.text.orEmpty(), true, cloud.unread(group),
-                            avatar = group.avatar, faces = latest?.faces.orEmpty(),
-                            stamp = stamp(latest?.createdAt), compact = vm.compact, term = term) {
-                            vm.openRoom(ConversationTarget(group = group))
+                        ListTransition(animateRows) {
+                            val detail by remember(vm, row) { derivedStateOf { vm.buddyPreview(row) } }
+                            RosterRow(i, count, row.title, detail, false, row.unread, row.avatar,
+                                stamp = stamp(row.messageAt), compact = vm.compact, term = term,
+                                active = active.takeIf { dual },
+                                onLongClick = target?.let { selected -> { vm.fromRoster { models = selected } } }, open = open)
                         }
                     }
-                    if (!loading && term.isEmpty() && groups.isEmpty() && cloud.rosterError == null) item { RosterEmpty(tr(R.string.wb_no_groups)) }
+                    if (!loading && term.isEmpty() && count == 0 && cloud.rosterError == null && localError == null) item(key = "empty/buddies") {
+                        ListTransition(animateRows) {
+                            RosterEmpty(if (vm.computer == null && !vm.allDevices) tr(R.string.wb_no_cloud_buddies) else tr(R.string.wb_no_buddies))
+                        }
+                    }
+                }
+                if (term.isEmpty() || groups.isNotEmpty()) item(key = "section/groups", contentType = "section") {
+                    ListTransition(animateRows) {
+                        ListSectionHeader(tr(R.string.wb_groups), groups.size, folded and 2 != 0, animateRows) { folded = folded xor 2 }
+                    }
+                }
+                if (folded and 2 == 0) {
+                    itemsIndexed(groups, key = { _, group -> "room/" + group.id }, contentType = { _, _ -> "room" }) { i, group ->
+                        val latest = cloud.snippet(group)
+                        ListTransition(animateRows) {
+                            RosterRow(i, groups.size, group.name, latest?.text.orEmpty(), true, cloud.unread(group),
+                                avatar = group.avatar, faces = latest?.faces.orEmpty(),
+                                stamp = stamp(latest?.createdAt), compact = vm.compact, term = term,
+                                active = (room?.group?.id == group.id).takeIf { dual }) {
+                                if (room?.group?.id != group.id) vm.fromRoster { vm.openRoom(ConversationTarget(group = group)) }
+                            }
+                        }
+                    }
+                    if (!loading && term.isEmpty() && groups.isEmpty() && cloud.rosterError == null) item(key = "empty/groups") {
+                        ListTransition(animateRows) { RosterEmpty(tr(R.string.wb_no_groups)) }
+                    }
                 }
             }
         }
         models?.let { target -> BuddyModelSheet(vm, target) { models = null } }
+        when (creation) {
+            PeopleCreation.BUDDY -> BuddyCreateSheet(vm, createHosts) { creation = null }
+            PeopleCreation.GROUP -> GroupCreateSheet(vm, createHosts) { creation = null }
+            null -> Unit
+        }
     }
 }
 
+internal enum class PeopleCreation { BUDDY, GROUP }
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun RosterSearch(query: String?, change: (String?) -> Unit) {
-    WorkbenchSearch(query, tr(R.string.roster_search), change) {
+internal fun RosterSearch(query: String?, onCreate: ((PeopleCreation) -> Unit)? = null,
+                          detailVisible: Boolean = false, change: (String?) -> Unit) {
+    WorkbenchSearch(query, tr(R.string.roster_search), change, detailVisible = detailVisible, actions = {
+        if (onCreate != null) {
+            var menu by remember { mutableStateOf(false) }
+            WorkbenchAdd(tr(R.string.people_create)) { menu = true }
+            if (menu) LiteModalBottomSheet(onDismissRequest = { menu = false }, containerColor = c.surface,
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                dragHandle = {
+                    Box(Modifier.padding(vertical = 10.dp).size(34.dp, 4.dp).background(c.outlineVariant, CircleShape))
+                }) {
+                fun pick(choice: PeopleCreation) {
+                    if (!menu) return
+                    menu = false
+                    onCreate(choice)
+                }
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
+                    MenuLine(Icons.Rounded.PersonAdd, tr(R.string.buddy_create_entry), true) { pick(PeopleCreation.BUDDY) }
+                    MenuLine(Icons.Rounded.GroupAdd, tr(R.string.group_create_title), true) { pick(PeopleCreation.GROUP) }
+                }
+            }
+        }
+    }) {
         Text(tr(R.string.wb_buddies), Modifier.padding(start = 6.dp),
             style = MaterialTheme.typography.titleMedium, maxLines = 1)
     }
@@ -508,7 +601,7 @@ internal fun RosterSearch(query: String?, change: (String?) -> Unit) {
 internal fun RosterRow(index: Int, size: Int, title: String, detail: String, group: Boolean,
                       unread: Boolean, avatar: String? = null, stamp: String = "", compact: Boolean = true,
                       term: String = "", onLongClick: (() -> Unit)? = null, faces: List<GroupFace> = emptyList(),
-                      open: (() -> Unit)?) {
+                      active: Boolean? = null, open: (() -> Unit)?) {
     val label = tr(if (group) R.string.wb_open_group else R.string.wb_open_buddy)
     val interaction = when {
         open != null && onLongClick != null -> Modifier.combinedClickable(
@@ -522,7 +615,10 @@ internal fun RosterRow(index: Int, size: Int, title: String, detail: String, gro
     val name = remember(title, term, accent) { boardHighlight(title, term, accent) }
     val preview = detail.ifBlank { tr(R.string.chat_no_messages) }
     WorkbenchListRow(name, remember(preview) { AnnotatedString(preview) },
-        stamp.takeIf { detail.isNotBlank() }.orEmpty(), unread, compact, index == size - 1, interaction) { diameter ->
+        stamp.takeIf { detail.isNotBlank() }.orEmpty(), unread, compact, index == size - 1,
+        if (active == null) interaction else Modifier
+            .background(if (active) c.primaryContainer else c.background)
+            .semantics { selected = active }.then(interaction)) { diameter ->
         if (group) GroupAvatar(title, avatar, faces, diameter)
         else BuddyAvatar(title, avatar, diameter)
     }
@@ -562,8 +658,43 @@ internal fun ImageCacheSetting(cache: ImageCache) {
 }
 
 @Composable
+private fun HistoryCacheSetting(vm: LiteModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var confirm by remember { mutableStateOf(false) }
+    val job = vm.clearingHistory
+    var amount by remember(job) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(job) {
+        job?.join()
+        amount = vm.historyBytes()
+    }
+    Surface(Modifier.padding(top = 8.dp), shape = tile) {
+        Column {
+            Preference(Icons.Rounded.Lock, tr(R.string.history_keep), vm.keepHistory, vm::keepRecentHistory)
+            SettingsDivider()
+            Line(Icons.Rounded.CleaningServices, tr(R.string.history_clear), "",
+                onClick = if (amount == null) null else ({ confirm = true })) {
+                Text(amount?.let { android.text.format.Formatter.formatShortFileSize(context, it) } ?: "—",
+                    style = MaterialTheme.typography.bodyMedium, color = c.onSurfaceVariant)
+            }
+        }
+    }
+    Text(tr(R.string.history_detail), Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        color = c.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    if (confirm) LiteAlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text(tr(R.string.history_clear)) },
+        text = { Text(tr(R.string.history_confirm)) },
+        confirmButton = { TextButton(onClick = {
+            confirm = false
+            vm.clearHistoryCache()
+        }) { Text(tr(R.string.cache_images_confirm)) } },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text(tr(R.string.wb_cancel)) } }
+    )
+}
+
+@Composable
 private fun RosterEmpty(text: String) {
-    Text(text, Modifier.padding(horizontal = 6.dp, vertical = 8.dp), color = c.onSurfaceVariant,
+    Text(text, Modifier.padding(horizontal = 22.dp, vertical = 8.dp), color = c.onSurfaceVariant,
         style = MaterialTheme.typography.bodySmall)
 }
 
@@ -620,5 +751,23 @@ private fun Profile(vm: LiteModel, automations: () -> Unit, plugins: () -> Unit,
 
 @Composable
 private fun Preference(icon: ImageVector, label: String, value: Boolean, change: (Boolean) -> Unit) {
-    Line(icon, label, "", { change(!value) }) { Switch(value, onCheckedChange = null) }
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth()
+            .toggleable(value = value, role = Role.Switch, onValueChange = change)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, Modifier.size(21.dp), tint = colors.onSurfaceVariant)
+        Text(
+            label,
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2
+        )
+        Switch(checked = value, onCheckedChange = null)
+    }
 }

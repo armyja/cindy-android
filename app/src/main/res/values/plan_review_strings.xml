@@ -10,7 +10,9 @@
     <string name="plan_review_disabled">当前无法提交，请检查任务连接。</string>
     <string name="plan_review_permissions">确认后将退出计划模式，按电脑端当前权限执行。</string>
     <string name="plan_review_feedback">说明希望怎样调整计划</string>
-    <string name="plan_review_limit">调整意见不能超过 %1$d 个字符。</string>
+    <plurals name="plan_review_limit">
+        <item quantity="other">调整意见不能超过 %1$d 个字符。</item>
+    </plurals>
     <string name="plan_review_back">返回审阅</string>
     <string name="plan_review_discard">放弃意见</string>
     <string name="plan_review_request_changes">发送意见</string>

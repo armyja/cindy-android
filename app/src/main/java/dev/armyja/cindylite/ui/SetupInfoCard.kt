@@ -25,6 +25,7 @@ import dev.armyja.cindylite.tasks.SetupInfo
 import dev.armyja.cindylite.tasks.SetupPhase
 import dev.armyja.cindylite.tasks.setupName
 import dev.armyja.cindylite.tr
+import dev.armyja.cindylite.trCount
 import kotlinx.coroutines.delay
 
 /** Only local labels and screened names are shown. The computer owns all input fields. */
@@ -44,7 +45,7 @@ internal fun SetupInfoCard(
     val title = if (plugin) info.name?.let { tr(R.string.setup_info_named, it) } ?: tr(R.string.setup_info_plugin)
         else tr(R.string.setup_info_input)
     val progress = when {
-        plugin && info.steps.isNotEmpty() -> tr(R.string.setup_info_progress, info.completed, info.steps.size)
+        plugin && info.steps.isNotEmpty() -> trCount(R.plurals.setup_info_progress, info.steps.size, info.completed)
         !plugin && info.stepNumber != null -> tr(R.string.setup_info_number, info.stepNumber)
         else -> null
     }

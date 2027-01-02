@@ -21,90 +21,126 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.*
 
-/** Only the indicator moves. Drag and release update layer properties without
- * remeasuring the board. The list keeps its normal fling away from the top. */
+/** Scoped to one list. The view model owns the reads, this gesture only awaits them. */
+internal class RefreshGesture(
+    private val scope: CoroutineScope,
+    private val trigger: Float,
+    private val motion: () -> Boolean,
+    private val refresh: suspend () -> Unit
+) : NestedScrollConnection {
+    private var pull by mutableFloatStateOf(0f)
+    private var action: Job? = null
+    private var dragging = false
+    var syncing by mutableStateOf(false)
+        private set
+    val progress get() = (pull / trigger).coerceIn(0f, 1f)
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput || !dragging || available.y >= 0f) return Offset.Zero
+        val taken = maxOf(available.y, -pull)
+        pull += taken
+        return Offset(0f, taken)
+    }
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput || available.y <= 0f ||
+            syncing || available.y < kotlin.math.abs(available.x)) return Offset.Zero
+        action?.cancel()
+        dragging = true
+        pull = (pull + available.y).coerceAtMost(trigger * 1.25f)
+        return Offset(0f, available.y)
+    }
+
+    override suspend fun onPreFling(available: Velocity): Velocity {
+        if (!dragging) return Velocity.Zero
+        dragging = false
+        if (pull >= trigger) start()
+        else action = scope.launch { settle(0f) }
+        return if (available.y > 0) Velocity(0f, available.y) else Velocity.Zero
+    }
+
+    private suspend fun settle(target: Float) {
+        if (motion() && target != pull) {
+            Animatable(pull).animateTo(target, tween(120)) { pull = value }
+        }
+        pull = target
+    }
+
+    /** A drag and an accessibility action can arrive within the same frame. */
+    fun start(): Boolean {
+        if (syncing || !scope.isActive) return false
+        dragging = false
+        action?.cancel()
+        syncing = true
+        action = scope.launch {
+            try {
+                coroutineScope {
+                    launch { settle(trigger * .72f) }
+                    launch { delay(300) }
+                    refresh()
+                }
+                settle(0f)
+            } finally {
+                pull = 0f
+                syncing = false
+            }
+        }
+        return true
+    }
+
+    fun dispose() {
+        action?.cancel()
+    }
+}
+
+/** Translate only the badge. Adding a Surface here would block the middle filter chip
+ * even when the translated layer is invisible. */
 @Composable
-internal fun BoardRefresh(busy: Boolean, onRefresh: () -> Unit, content: @Composable () -> Unit) {
-    val density = LocalDensity.current
-    val latest = rememberUpdatedState(onRefresh)
-    val inFlight = rememberUpdatedState(busy)
-    val motion = LocalMotion.current
+internal fun BoardRefresh(
+    onRefresh: suspend () -> Unit,
+    scopeKey: Any? = null,
+    actionLabel: String = tr(R.string.wb_refresh),
+    content: @Composable () -> Unit
+) {
     val scope = rememberCoroutineScope()
-    val trigger = with(density) { 82.dp.toPx() }
-    val pull = remember { mutableFloatStateOf(0f) }
-    var manual by remember { mutableStateOf(false) }
-    val armed by remember(trigger) { derivedStateOf { pull.floatValue >= trigger } }
-    val connection = remember(trigger, motion) {
-        object : NestedScrollConnection {
-            var settling: Job? = null
-            var dragging = false
-
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source != NestedScrollSource.UserInput || !dragging || available.y >= 0) return Offset.Zero
-                val taken = maxOf(available.y, -pull.floatValue)
-                pull.floatValue += taken
-                return Offset(0f, taken)
-            }
-
-            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source != NestedScrollSource.UserInput || available.y <= 0f ||
-                    inFlight.value || available.y < kotlin.math.abs(available.x)) return Offset.Zero
-                settling?.cancel()
-                dragging = true
-                pull.floatValue = (pull.floatValue + available.y).coerceAtMost(trigger * 1.25f)
-                return Offset(0f, available.y)
-            }
-
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                if (!dragging) return Velocity.Zero
-                dragging = false
-                val refresh = pull.floatValue >= trigger && !inFlight.value
-                if (refresh) {
-                    manual = true
-                    latest.value()
-                }
-                val target = if (refresh) trigger * .72f else 0f
-                if (!motion) pull.floatValue = target
-                else settling = scope.launch {
-                    Animatable(pull.floatValue).animateTo(target, tween(120)) { pull.floatValue = value }
-                }
-                return if (available.y > 0) Velocity(0f, available.y) else Velocity.Zero
-            }
-        }
+    val latest = rememberUpdatedState(onRefresh)
+    val motion = rememberUpdatedState(LocalMotion.current && LocalContinuousMotion.current)
+    val trigger = with(LocalDensity.current) { 82.dp.toPx() }
+    val gesture = remember(scopeKey, trigger, scope) {
+        RefreshGesture(scope, trigger, { motion.value }) { latest.value() }
     }
-    LaunchedEffect(manual, busy) {
-        if (manual && !busy) {
-            connection.settling?.cancel()
-            if (motion) Animatable(pull.floatValue).animateTo(0f, tween(115)) { pull.floatValue = value }
-            pull.floatValue = 0f
-            manual = false
-        }
-    }
-    Box(Modifier.fillMaxSize().nestedScroll(connection).semantics {
-        customActions = listOf(CustomAccessibilityAction(tr(R.string.wb_refresh_tasks)) {
-            if (!inFlight.value) latest.value()
-            true
-        })
+    DisposableEffect(gesture) { onDispose(gesture::dispose) }
+    val armed by remember(gesture) { derivedStateOf { gesture.progress >= 1f } }
+    val syncing = gesture.syncing
+    val angle = if (syncing && motion.value) rememberRingPhase() else null
+    val label = tr(when {
+        syncing -> R.string.wb_syncing
+        armed -> R.string.wb_release_refresh
+        else -> R.string.wb_pull_refresh
+    })
+    Box(Modifier.fillMaxSize().nestedScroll(gesture).semantics {
+        if (!syncing) customActions = listOf(CustomAccessibilityAction(actionLabel, gesture::start))
     }) {
         content()
-        // A Surface consumes pointer hits even at alpha zero. At rest this translated
-        // layer sits over the status filter, so draw the badge without an input node.
-        Row(Modifier.align(Alignment.TopCenter).clearAndSetSemantics { }.graphicsLayer {
-            val progress = (pull.floatValue / trigger).coerceIn(0f, 1f)
+        Row(Modifier.align(Alignment.TopCenter).clearAndSetSemantics {
+            if (syncing || armed) {
+                liveRegion = LiveRegionMode.Polite
+                stateDescription = label
+            }
+        }.graphicsLayer {
+            val progress = gesture.progress
             alpha = (progress * 2).coerceAtMost(1f)
             translationY = -size.height + (size.height + 8.dp.toPx()) * (progress * 1.5f).coerceAtMost(1f)
         }.background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape)
             .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Icon(if (manual) Icons.Rounded.Sync else Icons.Rounded.ArrowDownward, null,
+            Icon(if (syncing) Icons.Rounded.Sync else Icons.Rounded.ArrowDownward, null,
                 Modifier.size(15.dp).graphicsLayer {
-                    rotationZ = if (manual) 0f else 180f * (pull.floatValue / trigger).coerceAtMost(1f)
+                    rotationZ = if (syncing) (angle?.value ?: 0f) * 2f else 180f * gesture.progress
                 })
-            Text(if (manual) tr(R.string.wb_syncing) else if (armed) tr(R.string.wb_release_refresh) else tr(R.string.wb_pull_refresh),
-                style = MaterialTheme.typography.labelMedium)
+            Text(label, style = MaterialTheme.typography.labelMedium)
         }
     }
 }

@@ -21,7 +21,12 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
+import dev.armyja.cindylite.tasks.InvalidAttachment
 import dev.armyja.cindylite.tasks.TaskAttachment
+import dev.armyja.cindylite.tasks.attachmentOversizeMessage
+import dev.armyja.cindylite.tasks.attachmentPickCount
+import dev.armyja.cindylite.tasks.collectAttachmentBatch
+import dev.armyja.cindylite.tasks.fitAttachmentBatch
 import dev.armyja.cindylite.tasks.readPictureBounds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -37,61 +42,111 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 
+private class PendingPick(
+    val slots: Int,
+    val bytes: Int,
+    var reading: Boolean = false
+)
+
 @Composable
-fun rememberAttachmentPicker(
+fun rememberAttachmentsPicker(
     maxBytes: Int,
-    onPicked: (TaskAttachment) -> Unit,
+    maxCount: Int,
+    onPicked: (List<TaskAttachment>) -> Unit,
     onError: (String) -> Unit,
-    allowVideo: Boolean = false
-): (Boolean) -> Unit {
+    allowVideo: Boolean = false,
+    scopeKey: Any? = null
+): (Boolean) -> Unit = key(scopeKey) {
+    // Scope both registry keys and the read job to the original conversation.
     val resolver = LocalContext.current.applicationContext.contentResolver
     val scope = rememberCoroutineScope()
-    val remaining by rememberUpdatedState(maxBytes.coerceIn(0, TaskAttachment.MAX_BYTES))
+    val remainingBytes by rememberUpdatedState(maxBytes.coerceIn(0, TaskAttachment.MAX_BYTES))
+    val remainingSlots by rememberUpdatedState(attachmentPickCount(maxCount))
     val picked by rememberUpdatedState(onPicked)
     val report by rememberUpdatedState(onError)
-    var busy by remember { mutableStateOf(false) }
-    fun handle(uri: Uri?, media: Boolean) {
-        if (uri == null) {
-            busy = false
+    var pending by remember { mutableStateOf<PendingPick?>(null) }
+
+    fun handleBatch(uris: List<Uri>, media: Boolean) {
+        val pick = pending ?: return
+        if (pick.reading) return
+        if (uris.isEmpty()) {
+            pending = null
             return
         }
-        busy = true
-        val limit = remaining
+        val slots = minOf(pick.slots, remainingSlots)
+        val bytes = minOf(pick.bytes, remainingBytes)
+        if (slots <= 0) {
+            pending = null
+            report(tr(R.string.lite_too_many_files))
+            return
+        }
+        if (bytes <= 0) {
+            pending = null
+            report(oversizeMessage(0))
+            return
+        }
+        pick.reading = true
         scope.launch {
-            val attachment = try {
-                withContext(Dispatchers.IO) { readAttachment(resolver, uri, media, limit, allowVideo) }
+            val batch = try {
+                withContext(Dispatchers.IO) {
+                    collectAttachmentBatch(
+                        keys = uris,
+                        remainingSlots = slots,
+                        remainingBytes = bytes
+                    ) { uri, limit ->
+                        readAttachment(resolver, uri, media, limit, allowVideo)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: InvalidAttachment) {
-                report(e.reason)
-                return@launch
             } catch (_: Exception) {
-                report(tr(R.string.wb_file_read_failed))
+                currentCoroutineContext().ensureActive()
+                if (pending === pick) report(tr(R.string.wb_file_read_failed))
                 return@launch
             } finally {
-                busy = false
+                if (pending === pick) pending = null
             }
-            if (attachment.bytes.size > remaining) report(oversizeMessage(remaining))
-            else picked(attachment)
+            currentCoroutineContext().ensureActive()
+            val final = fitAttachmentBatch(
+                incoming = batch.accepted,
+                remainingSlots = minOf(slots, remainingSlots),
+                remainingBytes = minOf(bytes, remainingBytes),
+                priorError = batch.error
+            )
+            if (final.accepted.isNotEmpty()) picked(final.accepted)
+            final.error?.let(report)
         }
     }
-    val documents = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { handle(it, false) }
-    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { handle(it, true) }
-    return { media ->
+
+    val documents = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        handleBatch(listOfNotNull(it), false)
+    }
+    val singlePhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) {
+        handleBatch(listOfNotNull(it), true)
+    }
+    val multiple = remember { ActivityResultContracts.PickMultipleVisualMedia(TaskAttachment.MAX_COUNT) }
+    val multiPhotos = rememberLauncherForActivityResult(multiple) {
+        handleBatch(it, true)
+    }
+    return@key { media: Boolean ->
         when {
-            busy -> report(tr(R.string.wb_file_busy))
-            remaining == 0 -> report(oversizeMessage(remaining))
+            pending != null -> report(tr(R.string.wb_file_busy))
+            remainingSlots <= 0 -> report(tr(R.string.lite_too_many_files))
+            remainingBytes <= 0 -> report(oversizeMessage(0))
             else -> {
-                busy = true
+                val pick = PendingPick(remainingSlots, remainingBytes)
+                pending = pick
                 try {
                     if (media) {
-                        // The AndroidX contract falls back to OpenDocument on older systems.
                         val type = if (allowVideo) ActivityResultContracts.PickVisualMedia.ImageAndVideo
                             else ActivityResultContracts.PickVisualMedia.ImageOnly
-                        photos.launch(PickVisualMediaRequest(type))
+                        if (pick.slots > 1) {
+                            multiPhotos.launch(PickVisualMediaRequest.Builder().setMediaType(type)
+                                .setMaxItems(pick.slots).setOrderedSelection(true).build())
+                        } else singlePhoto.launch(PickVisualMediaRequest(type))
                     } else documents.launch(arrayOf("*/*"))
                 } catch (_: RuntimeException) {
-                    busy = false
+                    if (pending === pick) pending = null
                     report(tr(R.string.wb_file_picker_failed))
                 }
             }
@@ -244,18 +299,7 @@ fun rememberTaskCamera(
     }
 }
 
-private class InvalidAttachment(val reason: String) : IOException(reason)
-
-private fun oversizeMessage(limit: Int): String {
-    if (limit <= 0) return tr(R.string.wb_attachment_limit)
-    val size = when {
-        limit % 1048576 == 0 -> (limit / 1048576).toString() + " MiB"
-        limit >= 1024 -> (limit / 1024).toString() + " KiB"
-        limit == 1 -> tr(R.string.wb_byte, limit)
-        else -> tr(R.string.wb_bytes, limit)
-    }
-    return tr(R.string.wb_file_too_large, size)
-}
+private fun oversizeMessage(limit: Int): String = attachmentOversizeMessage(limit)
 
 private val unsafeNameChars = Regex("""[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>:"/\\|?*]""")
 private val mediaType = Regex("""[a-z0-9][a-z0-9.+_-]{0,63}/[a-z0-9][a-z0-9.+_-]{0,127}""")

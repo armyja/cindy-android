@@ -2,6 +2,9 @@ package dev.armyja.cindylite.tasks
 
 import androidx.annotation.StringRes
 import dev.armyja.cindylite.R
+import dev.armyja.cindylite.agentnet.enrollmentRevoked
+import dev.armyja.cindylite.net.LinkError
+import dev.armyja.cindylite.net.LoginRequired
 import dev.armyja.cindylite.tr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -12,6 +15,15 @@ import java.io.IOException
 
 /** A Worker preview failure that is safe to show directly in the UI. */
 class WorkerIssue(@StringRes val reason: Int) : IOException(tr(reason))
+
+internal fun Exception.invalidatesWorkerHistory(): Boolean =
+    this is LoginRequired || enrollmentRevoked() || (this is LinkError && code in revokedCodes) ||
+        (this is WorkerIssue && reason != R.string.worker_load_error)
+
+private fun workerReadFailure(error: Exception): Nothing {
+    if (error.invalidatesWorkerHistory()) throw error
+    throw WorkerIssue(R.string.worker_load_error)
+}
 
 /** How a verified team member relates to the Lead's computer and the open Worker preview. */
 sealed interface WorkerTarget {
@@ -52,8 +64,8 @@ class WorkerApi(private val leadRpc: TaskRpc) {
         throw e
     } catch (e: WorkerIssue) {
         throw e
-    } catch (_: Exception) {
-        throw WorkerIssue(R.string.worker_load_error)
+    } catch (e: Exception) {
+        workerReadFailure(e)
     }
 
     private fun invalid(): Nothing = throw WorkerIssue(R.string.worker_changed)
@@ -134,8 +146,8 @@ class WorkerApi(private val leadRpc: TaskRpc) {
             throw e
         } catch (e: WorkerIssue) {
             throw e
-        } catch (_: Exception) {
-            throw WorkerIssue(R.string.worker_load_error)
+        } catch (e: Exception) {
+            workerReadFailure(e)
         }
         return (team.opt("leadSessionId") as? String)?.takeIf { it.isNotBlank() }
             ?: throw WorkerIssue(R.string.worker_unsupported)
@@ -162,8 +174,8 @@ class WorkerApi(private val leadRpc: TaskRpc) {
             throw e
         } catch (e: WorkerIssue) {
             throw e
-        } catch (_: Exception) {
-            throw WorkerIssue(R.string.worker_load_error)
+        } catch (e: Exception) {
+            workerReadFailure(e)
         }
         if (row.string("id") != targetId) throw WorkerIssue(R.string.worker_changed)
         if (row.string("status") != "active") throw WorkerIssue(R.string.worker_changed)
@@ -271,5 +283,8 @@ data class WorkerPreview(
     val subscribed: Boolean = false,
     val executionModel: String? = null,
     val executionEffort: String? = null,
-    val executionProvider: String? = null
+    val executionProvider: String? = null,
+    val failedBefore: String? = null,
+    // Text-only fallback is never part of the authoritative page or cursor.
+    val failurePreview: List<Message> = emptyList()
 )

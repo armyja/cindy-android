@@ -2,6 +2,7 @@ package dev.armyja.cindylite.tasks
 
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
+import dev.armyja.cindylite.trCount
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -50,7 +51,7 @@ internal suspend fun TaskRpc.suggestTaskTitle(task: Task): String {
 
 internal suspend fun TaskRpc.renameTask(task: Task, draft: String): String {
     val title = draft.trim()
-    if (!title.isTaskTitle()) throw TaskTitleIssue(tr(R.string.task_title_invalid, TASK_TITLE_LIMIT))
+    if (!title.isTaskTitle()) throw TaskTitleIssue(trCount(R.plurals.task_title_invalid, TASK_TITLE_LIMIT))
     // patch-meta has no compare-and-set field. Check immediately before the single write.
     checkTitle(task)
     if (title == task.title) return title

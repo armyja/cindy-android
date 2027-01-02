@@ -1,0 +1,8 @@
+<resources>
+    <string name="history_index">Conversation index</string>
+    <string name="history_index_local">Loaded messages only</string>
+    <string name="history_index_loading">Loading conversation index…</string>
+    <string name="history_work_count">Tool calls · %1$d</string>
+    <string name="history_work_loading">Loading activity…</string>
+    <string name="history_work_empty">No visible activity</string>
+</resources>

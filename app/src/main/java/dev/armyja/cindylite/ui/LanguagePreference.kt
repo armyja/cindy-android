@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.armyja.cindylite.R
@@ -31,6 +32,7 @@ internal fun LanguagePreference() {
     val colors = MaterialTheme.colorScheme
     var showing by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { showing = true }
+        .semantics(mergeDescendants = true) {}
         .heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Rounded.Language, null, Modifier.size(21.dp), tint = colors.onSurfaceVariant)

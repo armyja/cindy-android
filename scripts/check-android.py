@@ -1,5 +1,5 @@
 """Check the actual release build, offline fixtures and deterministic performance tests."""
-from collections import Counter
+import argparse
 import os
 from pathlib import Path
 import re
@@ -7,6 +7,9 @@ import subprocess
 import sys
 from xml.etree import ElementTree
 from zipfile import ZipFile
+
+from android_lint import verify_detector_tests, verify_lint
+from junit_gate import GateError, verify_junit_gate
 
 os.chdir(Path(__file__).resolve().parents[1])
 build = Path("app/build")
@@ -21,6 +24,18 @@ def require(ok, reason):
 # from source below, so ordinary test classes do not need to be listed twice.
 required = {
     "dev.armyja.cindylite.ForegroundSyncTest",
+    "dev.armyja.cindylite.QuestionStateTest",
+    "dev.armyja.cindylite.WorkerInteractionsTest",
+    "dev.armyja.cindylite.tasks.ConfirmationInteractionsTest",
+    "dev.armyja.cindylite.tasks.TaskPermissionsEvidenceTest",
+    "dev.armyja.cindylite.ui.PermissionPromptTest",
+    "dev.armyja.cindylite.tasks.TaskPermissionsTest",
+    "dev.armyja.cindylite.tasks.TaskQuestionsTest",
+    "dev.armyja.cindylite.tasks.PlanReviewTest",
+    "dev.armyja.cindylite.tasks.SetupInteractionsTest",
+    "dev.armyja.cindylite.tasks.PluginPageTest",
+    "dev.armyja.cindylite.ui.PluginPageBridgeTest",
+    "dev.armyja.cindylite.ui.PluginWebDocumentTest",
     "dev.armyja.cindylite.LocalizationTest",
     "dev.armyja.cindylite.agentnet.AgentTunnelNativeTest",
     "dev.armyja.cindylite.agentnet.AgentRelayPoolTest",
@@ -36,25 +51,50 @@ required = {
     "dev.armyja.cindylite.im.ChatPollingTest",
     "dev.armyja.cindylite.im.CompanionStreamTest",
     "dev.armyja.cindylite.im.GroupStateTest",
+    "dev.armyja.cindylite.im.ChatAvatarsTest",
+    "dev.armyja.cindylite.im.RoomHistoryTest",
+    "dev.armyja.cindylite.ui.BuddyAvatarTest",
     "dev.armyja.cindylite.im.GroupTopicsTest",
+    "dev.armyja.cindylite.tasks.AnswerMediaTest",
+    "dev.armyja.cindylite.tasks.AnswerMediaAccessTest",
+    "dev.armyja.cindylite.tasks.AnswerClipReadTest",
     "dev.armyja.cindylite.tasks.AutomationTriggerTest",
     "dev.armyja.cindylite.tasks.BoardRefreshTest",
     "dev.armyja.cindylite.tasks.BuddyRosterTest",
     "dev.armyja.cindylite.tasks.BuddyUnreadTest",
     "dev.armyja.cindylite.tasks.CardSegmentsTest",
+    "dev.armyja.cindylite.tasks.ChatPathsTest",
+    "dev.armyja.cindylite.tasks.ComputerFilesTest",
+    "dev.armyja.cindylite.tasks.ComputerBinaryTest",
     "dev.armyja.cindylite.tasks.CommandSummaryTest",
     "dev.armyja.cindylite.tasks.ToolLabelsTest",
+    "dev.armyja.cindylite.tasks.WorkLabelsTest",
     "dev.armyja.cindylite.tasks.DeliveredFileReadTest",
+    "dev.armyja.cindylite.tasks.MessageAttachmentsTest",
     "dev.armyja.cindylite.tasks.DeliveredFilesTest",
     "dev.armyja.cindylite.tasks.OrcaMessageSourceTest",
     "dev.armyja.cindylite.tasks.OrcaQueueTest",
     "dev.armyja.cindylite.tasks.PreviewDiskTest",
+    "dev.armyja.cindylite.ui.AnswerMediaNodeTest",
+    "dev.armyja.cindylite.ui.AnswerSvgTest",
     "dev.armyja.cindylite.ui.ShareFilesTest",
     "dev.armyja.cindylite.tasks.SearchContextTest",
+    "dev.armyja.cindylite.tasks.HistoryViewTest",
+    "dev.armyja.cindylite.tasks.WorkContinuationTest",
+    "dev.armyja.cindylite.tasks.OpeningHistoryTest",
+    "dev.armyja.cindylite.ui.TimelineOpeningTest",
+    "dev.armyja.cindylite.ui.WorkPageCacheTest",
+    "dev.armyja.cindylite.tasks.HistoryIndexTest",
+    "dev.armyja.cindylite.tasks.TaskPreviewsTest",
+    "dev.armyja.cindylite.tasks.PreviewTextTest",
+    "dev.armyja.cindylite.im.ChatPreviewsTest",
+    "dev.armyja.cindylite.ui.HistoryPagingTest",
+    "dev.armyja.cindylite.ui.GroupCreationTest",
     "dev.armyja.cindylite.tasks.TaskContentSearchTest",
     "dev.armyja.cindylite.tasks.TeamActionsTest",
     "dev.armyja.cindylite.tasks.TeamApiTest",
     "dev.armyja.cindylite.tasks.TeamPluginTest",
+    "dev.armyja.cindylite.tasks.BoardSyncFaultTest",
     "dev.armyja.cindylite.tasks.WorkerApiTest",
     "dev.armyja.cindylite.tasks.WorkerInterventionTest",
     "dev.armyja.cindylite.ui.BoardSearchRowsTest",
@@ -63,6 +103,8 @@ required = {
     "dev.armyja.cindylite.ui.DeliveryStageTest",
     "dev.armyja.cindylite.ui.HomeAccountTest",
     "dev.armyja.cindylite.ui.MessageSlicesTest",
+    "dev.armyja.cindylite.ui.MessageSpacingTest",
+    "dev.armyja.cindylite.ui.HistoryWorkTimingTest",
     "dev.armyja.cindylite.ui.OwnMessageMenuTest",
     "dev.armyja.cindylite.ui.ReplyFoldTest",
     "dev.armyja.cindylite.ui.StreamPacerTest",
@@ -81,68 +123,29 @@ required = {
 test_source_root = Path("app/src/test/java")
 
 
-def discover_test_suites(source_root):
-    """One *Test.kt with @Test declares one same-named test class; helpers are allowed."""
-    suites = set()
-    problems = []
-    for source in sorted(source_root.rglob("*.kt")):
-        body = source.read_text(encoding="utf-8")
-        if not re.search(r"(?m)^\s*@Test\b", body):
-            continue
-        if not source.name.endswith("Test.kt"):
-            problems.append(f"{source}: contains @Test but filename must end with Test.kt; "
-                            "rename it to <ClassName>Test.kt matching its test class")
-            continue
-        package = re.search(r"(?m)^\s*package\s+([A-Za-z_][A-Za-z0-9_.]*)\s*$", body)
-        if package is None:
-            problems.append(f"{source}: add a package declaration so its full class name matches JUnit XML")
-            continue
-        test_class = rf"(?m)^(?:public |internal |private |open |abstract |data |sealed )*class\s+{re.escape(source.stem)}\b"
-        if re.search(test_class, body) is None:
-            problems.append(f"{source}: expected one top-level test class named {source.stem} "
-                            "matching the filename; keep helper classes separate in the same file")
-            continue
-        suites.add(f"{package.group(1)}.{source.stem}")
-    return suites, problems
-
-
 def verify_test_suites(report_dir, source_root, required_suites):
-    suites = set()
-    total = 0
-    for report in sorted(report_dir.glob("TEST-*.xml")):
-        suite = ElementTree.parse(report).getroot()
-        name = suite.attrib.get("name")
-        require(bool(name), f"Missing testsuite name: {report}")
-        require(all(int(suite.get(k, "0")) == 0 for k in ("skipped", "failures", "errors")),
-                f"Test failed or skipped: {name}")
-        count = int(suite.attrib.get("tests", "0"))
-        if count:
-            suites.add(name)
-            total += count
-    source_suites, problems = discover_test_suites(source_root)
-    require(not problems, "Test source convention errors (one *Test.kt per same-named test class):\n"
-            + "\n".join(problems))
-    missing_keys = sorted(required_suites - source_suites)
-    require(not missing_keys, f"Key suites missing from test sources: {missing_keys}")
-    missing_keys = sorted(required_suites - suites)
-    require(not missing_keys, f"Missing key suites: {missing_keys}")
-    missing = sorted(source_suites - suites)
-    require(not missing, f"Test classes did not run: {missing}")
-    return total, suites
+    try:
+        return verify_junit_gate(report_dir, source_root, required_suites)
+    except GateError as error:
+        raise SystemExit(str(error)) from error
 
 
 def self_test():
-    """Offline gate regression: missing, skipped, failed, same short name and helper cases."""
+    """Offline gate regression: suites, methods, duplicates, XML integrity and Kotlin syntax."""
     import tempfile
 
-    def suite(name, tests=1, skipped=0, failures=0, errors=0):
-        return (f'<testsuite name="{name}" tests="{tests}" skipped="{skipped}" '
-                f'failures="{failures}" errors="{errors}"/>')
+    def suite(name, methods=("works",), tests=None, skipped=0, failures=0, errors=0, classname=None):
+        count = len(methods) if tests is None else tests
+        cls = name if classname is None else classname
+        body = "".join(f'<testcase name="{m}" classname="{cls}" time="0.01"/>' for m in methods)
+        return (f'<testsuite name="{name}" tests="{count}" skipped="{skipped}" '
+                f'failures="{failures}" errors="{errors}">{body}</testsuite>')
 
     def check(case, sources, reports, required_suites=(), expected=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source_root = root / "app/src/test/java"
+            source_root.mkdir(parents=True)
             report_dir = root / "build/test-results/testDebugUnitTest"
             report_dir.mkdir(parents=True)
             for relative, body in sources.items():
@@ -162,7 +165,7 @@ def self_test():
 
     test_body = """package pkg
 class FooTest {
-    @Test fun works() {}
+    @Test fun works() { assert(true) }
 }
 private class Helper {
     fun support() {}
@@ -176,41 +179,66 @@ private class Helper {
           [suite("pkg.FooTest", skipped=1)], ["pkg.FooTest"], "failed or skipped")
     check("failed", {"pkg/FooTest.kt": test_body},
           [suite("pkg.FooTest", failures=1)], ["pkg.FooTest"], "failed or skipped")
-    duplicate = {"a/SameTest.kt": test_body.replace("FooTest", "SameTest"),
-                 "b/SameTest.kt": test_body.replace("FooTest", "SameTest").replace("package pkg", "package other")}
+    duplicate = {"pkg/SameTest.kt": test_body.replace("FooTest", "SameTest"),
+                 "other/SameTest.kt": test_body.replace("FooTest", "SameTest").replace("package pkg", "package other")}
     check("same-name-partial", duplicate, [suite("pkg.SameTest")],
           [], "other.SameTest")
     check("same-name-both", duplicate,
           [suite("pkg.SameTest"), suite("other.SameTest")], [])
     check("bad-filename", {"pkg/FooCases.kt": test_body.replace("FooTest", "FooCasesTest")},
           [suite("pkg.FooCasesTest")], [], "filename must end with Test.kt")
-    check("bad-class", {"pkg/FooTest.kt": "package pkg\nclass OtherTest {\n    @Test fun works() {}\n}\n"},
+    check("bad-class", {"pkg/FooTest.kt": "package pkg\nclass OtherTest {\n    @Test fun works() { assert(true) }\n}\n"},
           [suite("pkg.FooTest")], [], "expected one top-level test class named FooTest")
     check("missing-key", {}, [], ["pkg.KeyTest"], "Key suites missing from test sources")
+    two_methods = "package pkg\nclass FooTest {\n    @Test fun first() { assert(true) }\n    @Test fun second() { assert(true) }\n}\n"
+    check("two-declared-one-reported", {"pkg/FooTest.kt": two_methods},
+          [suite("pkg.FooTest", methods=("first",))], [], "pkg.FooTest.second")
+    check("empty-test-body", {"pkg/FooTest.kt": "package pkg\nclass FooTest {\n    @Test fun empty() {}\n}\n"},
+          [suite("pkg.FooTest", methods=("empty",))], [], "empty test body")
+    check("ignored-test", {"pkg/FooTest.kt": "package pkg\nclass FooTest {\n    @Ignore @Test fun skipped() { assert(true) }\n}\n"},
+          [suite("pkg.FooTest", methods=("skipped",))], [], "@Ignore is not allowed")
+    check("fq-junit-test", {"pkg/FooTest.kt": "package pkg\nclass FooTest {\n    @org.junit.Test fun fq() { assert(true) }\n}\n"},
+          [suite("pkg.FooTest", methods=("fq",))], [])
+    check("fake-annotation", {"pkg/FooTest.kt": "package pkg\nclass FooTest {\n    @FakeTest fun fake() { assert(true) }\n}\n"},
+          [suite("pkg.FooTest", methods=("fake",))], [], "unsupported test annotation")
+    check("duplicate-xml-suite", {"pkg/FooTest.kt": test_body},
+          [suite("pkg.FooTest"), suite("pkg.FooTest")], [], "Duplicate testsuite")
+    check("duplicate-xml-method", {"pkg/FooTest.kt": test_body},
+          [suite("pkg.FooTest", methods=("works", "works"))], [], "Duplicate testcase method")
+    check("count-mismatch", {"pkg/FooTest.kt": test_body},
+          [suite("pkg.FooTest", methods=("works",), tests=2)], [], "count mismatch")
+    check("wrong-testcase-classname", {"pkg/FooTest.kt": test_body},
+          [suite("pkg.FooTest", classname="other.FooTest")], [], "classname mismatch")
+    check("stale-xml-suite", {"pkg/FooTest.kt": test_body},
+          [suite("pkg.FooTest"), suite("pkg.OldTest")], [], "Stale or unexpected test suites")
+    check("wrong-package", {"wrong/FooTest.kt": test_body},
+          [suite("pkg.FooTest")], [], "does not match directory path")
     print("gate self-test passed: missing, skipped, failed, duplicate short names, helper and convention cases")
 
 
-if "--self-test" in sys.argv:
+variants = ("release", "preview", "benchmark")
+parser = argparse.ArgumentParser(description=__doc__)
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--self-test", action="store_true")
+mode.add_argument("--only", choices=("lint", "tests", *variants),
+                  help="Validate a single CI job. Without this option every gate is required.")
+options = parser.parse_args()
+if options.self_test:
     self_test()
     sys.exit(0)
 
-
-# Ratchet existing lint debt by issue category. SDK repository metadata for newer
-# dependencies varies by date and runner, so version suggestions remain advisory.
-limits = dict(PluralsCandidate=20, VectorPath=17, UseKtx=11, UnusedAttribute=1,
-              AppBundleLocaleChanges=1, DiscouragedApi=1, ChromeOsAbiSupport=1,
-              ObsoleteSdkInt=1, IconLocation=1)
-issues = ElementTree.parse(build / "reports/lint-results-release.xml").getroot()
-counts = Counter()
-for issue in issues.findall("issue"):
-    code = issue.get("id")
-    require(issue.get("severity") not in ("Error", "Fatal"), f"Lint error: {code}")
-    if issue.get("severity") == "Warning" and code != "GradleDependency":
-        counts[code] += 1
-for code, count in counts.items():
-    require(count <= limits.get(code, 0), f"New lint warnings for {code}: {count} > {limits.get(code, 0)}")
-
-total, suites = verify_test_suites(build / "test-results/testDebugUnitTest", test_source_root, required)
+if options.only in (None, "lint"):
+    try:
+        reviewed = verify_lint(build / "reports/lint-results-release.xml")
+        detectors = verify_detector_tests(Path("lint-rules/build/test-results/test"))
+    except ValueError as error:
+        sys.exit(str(error))
+    print(f"Lint passed with {reviewed} reviewed warnings and {detectors} detector tests")
+if options.only in (None, "tests"):
+    total, suites = verify_test_suites(build / "test-results/testDebugUnitTest", test_source_root, required)
+    print(f"{total} tests, {len(suites)} suites passed")
+if options.only in ("lint", "tests"):
+    sys.exit(0)
 
 expected_main_permissions = {
     "android.permission.INTERNET",
@@ -238,7 +266,23 @@ require(len(update_providers) == 1 and update_providers[0].get(android + "name")
 update_paths = ElementTree.parse("app/src/release/res/xml/update_paths.xml").getroot()
 require([(p.tag, p.get("path")) for p in update_paths] == [("cache-path", "lite-updates/")],
         "Only expose the update cache to the installer")
-providers = ElementTree.fromstring(main_manifest).findall("application/provider")
+application = ElementTree.fromstring(main_manifest).find("application")
+require(application is not None and application.get(android + "allowBackup") == "false"
+        and application.get(android + "fullBackupContent") == "false"
+        and application.get(android + "usesCleartextTraffic") == "false"
+        and application.get(android + "networkSecurityConfig") is None,
+        "Check backup and cleartext traffic policy")
+providers = application.findall("provider")
+require(len(providers) == 2 and all(p.get(android + "exported") == "false" for p in providers),
+        "Unexpected or exported file provider")
+camera = [p for p in providers if p.get(android + "name") == ".ui.TaskCameraProvider"]
+require(len(camera) == 1 and camera[0].get(android + "grantUriPermissions") == "true"
+        and camera[0].get(android + "authorities") == "${applicationId}.task.camera"
+        and [node.get(android + "resource") for node in camera[0].findall("meta-data")]
+        == ["@xml/camera_paths"], "Camera requires a private, dedicated FileProvider")
+camera_paths = ElementTree.parse("app/src/main/res/xml/camera_paths.xml").getroot()
+require([(p.tag, p.get("path")) for p in camera_paths] == [("cache-path", "task-camera/")],
+        "Only expose the camera cache")
 sharing = [p for p in providers if p.get(android + "name") == ".ui.OutgoingProvider"]
 require(len(sharing) == 1 and sharing[0].get(android + "exported") == "false"
         and sharing[0].get(android + "grantUriPermissions") == "true"
@@ -260,7 +304,7 @@ require(re.search(r'<service[^>]*android:name="dev\.armyja\.cindylite\.notify\.N
         "Benchmark manifest must remove NoticeService")
 
 aapt = Path(os.environ["ANDROID_HOME"]) / "build-tools/35.0.0/aapt"
-for variant in ("release", "preview", "benchmark"):
+for variant in variants if options.only is None else (options.only,):
     apk, = (build / f"outputs/apk/{variant}").glob("*.apk")
     package = "dev.armyja.cindylite" + ("" if variant == "release" else "." + variant)
     permissions = subprocess.check_output([aapt, "dump", "permissions", apk], text=True)
@@ -271,12 +315,15 @@ for variant in ("release", "preview", "benchmark"):
     if variant == "release":
         expected = expected | {install_permission}
     require(declared == expected, f"Check {variant} permissions: {sorted(declared ^ expected)}")
-    # ARM64 only. Current compressed APKs are about 6 MiB, including the native tunnel.
+    # ARM64 only, including the native tunnel.
     require(apk.stat().st_size <= 8 * 1024 * 1024, f"{variant} exceeds 8 MiB")
     with ZipFile(apk) as archive:
         for name in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
             require(archive.read(f"assets/{name}") == Path(name).read_bytes(), f"{variant}: {name}")
-        if variant != "benchmark":
-            require("lib/arm64-v8a/liblite_agentnet.so" in archive.namelist(), "Missing native library")
+        native = "arm64-v8a/liblite_agentnet.so"
+        expected_bytes = (build / "generated/agentnet/jniLibs" / native).read_bytes()
+        require(expected_bytes and archive.read("lib/" + native) == expected_bytes,
+                f"{variant}: wrong AgentNet binary")
     print(f"{variant}: {apk.stat().st_size} bytes")
-print(f"{total} tests, {len(suites)} suites, lint and package checks passed")
+if options.only is None:
+    print(f"{total} tests, {len(suites)} suites, lint and package checks passed")

@@ -16,7 +16,8 @@ data class ToolCall(
     val input: String?,
     val inputPartial: Boolean = false,
     val result: ToolResult? = null,
-    val mcpToolName: String? = null
+    val mcpToolName: String? = null,
+    val toolSummary: String? = if (inputPartial) null else extractToolSummary(name, input)
 ) {
     override fun toString() = "ToolCall(redacted)"
 }
@@ -39,19 +40,23 @@ private fun Any?.body() = if (this == null || this === JSONObject.NULL) null els
 internal fun JSONObject.toolCall(preview: Boolean = true): ToolCall? {
     if (string("role") != "tool_use" || !topLevel()) return null
     val fields = optJSONObject("content") ?: return null
-    val input = fields.opt("input").body()
+    val rawInput = fields.opt("input")
+    val input = rawInput.body()
     val limit = if (preview) 4096 else 512 * 1024
     val mcpToolName = fields.string("mcpToolName")
+    val name = fields.string("toolName") ?: mcpToolName ?: return null
+    val remotePartial = isRemoteInputPartial(this, fields)
+    val partial = remotePartial || (input?.length ?: 0) > limit
+    val summary = if (remotePartial) null else extractToolSummary(name, rawInput)
     return ToolCall(
-        string("id") ?: return null, useId(), fields.string("toolName") ?: mcpToolName ?: return null,
-        input?.take(limit), truncated() || fields.optBoolean("mobilePayloadProjected") ||
-            optJSONObject("mobileToolInputProjection")?.optBoolean("projected") == true ||
-            (input?.length ?: 0) > limit,
-        mcpToolName = mcpToolName
+        string("id") ?: return null, useId(), name,
+        input?.take(limit), partial,
+        mcpToolName = mcpToolName,
+        toolSummary = summary
     )
 }
 
-private fun JSONObject.toolResult(preview: Boolean = true): ToolResult? {
+internal fun JSONObject.toolResult(preview: Boolean = true): ToolResult? {
     if (string("role") != "tool_result" || !topLevel()) return null
     val meta = optJSONObject("agentMeta")
     val text = opt("content").body()
@@ -67,7 +72,7 @@ private fun JSONObject.toolResult(preview: Boolean = true): ToolResult? {
 }
 
 /** Results may arrive out of order. Only legacy pairs with neither ID use immediate adjacency. */
-internal fun visibleMessages(rows: List<JSONObject>): List<Message> {
+internal fun visibleMessages(rows: List<JSONObject>, decode: (JSONObject) -> Message? = { it.message() }): List<Message> {
     val owner = mutableMapOf<String, Int>()
     val results = mutableMapOf<Int, JSONObject>()
     val ambiguous = hashSetOf<String>()
@@ -80,7 +85,7 @@ internal fun visibleMessages(rows: List<JSONObject>): List<Message> {
         }
     }
     return rows.mapIndexedNotNull { index, row ->
-        val message = row.message() ?: return@mapIndexedNotNull null
+        val message = decode(row) ?: return@mapIndexedNotNull null
         val call = message.tool ?: return@mapIndexedNotNull message
         val output = if (call.useId != null) results[index]
             else rows.getOrNull(index + 1)?.takeIf { it.useId() == null }
@@ -90,6 +95,8 @@ internal fun visibleMessages(rows: List<JSONObject>): List<Message> {
         val files = if (result == null || result.failed == true || call.useId in ambiguous) emptyList()
             else deliveredFiles(row, output)
         message.copy(tool = call.copy(result = result), taskImages = images, deliveredFiles = files,
+            attachments = if (result != null && result.failed != true && call.useId !in ambiguous)
+                generatedVideos(output.opt("content")) else emptyList(),
             pictureSizes = pictureSizes(output?.opt("content"), images, tool = true))
     }.distinctBy { it.id }
 }

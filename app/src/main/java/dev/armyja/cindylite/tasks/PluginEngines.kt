@@ -66,6 +66,7 @@ internal fun pluginOptions(
         val title = if (brand == "antigravity" && name.equals("Google Gemini", true)) "Antigravity" else name
         val customIcon = if (brand == "antigravity" || brand == "google") null else engine.string("iconDataUrl")
         val icon = providerIconInfo(provider, title, brand, customIcon)
+        val favoriteSource = catalogFavoriteSource(provider, engine)
         val disabled = engine.optJSONArray("disabledModels")?.objects().orEmpty()
             .mapNotNull { it.string("id") }.toSet()
         val offered = engine.optJSONArray("models")
@@ -86,7 +87,8 @@ internal fun pluginOptions(
                    unavailable: String? = issue) = ModelOption(
             id, label, efforts, preferred?.takeIf { it in efforts }.orEmpty(),
             providerId = provider, providerName = title, current = active && task?.model == id,
-            agent = "acp", unavailable = unavailable, providerIcon = icon
+            agent = "acp", unavailable = unavailable, providerIcon = icon,
+            favoriteSource = favoriteSource
         )
         val start = size
         if (canDefault && standalone && models.none { it.string("id") == "default" }) {

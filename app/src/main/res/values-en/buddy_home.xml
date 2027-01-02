@@ -1,0 +1,19 @@
+<resources>
+    <string name="buddy_home_drafts">Save or discard changes and finish any pending messages or attachments first.</string>
+    <string name="buddy_home_no_hosts">No other computers are available.</string>
+    <string name="buddy_home_confirm">Move %1$s from %2$s to %3$s? The new computer will handle future messages.</string>
+    <string name="buddy_home_older">The destination may not support all projects and skills.</string>
+    <string name="buddy_home_project">The move may affect projects and automations. Check the destination before continuing.</string>
+    <string name="buddy_home_moving">Moving to %1$s. This can take a few minutes.</string>
+    <string name="buddy_home_busy">The buddy is working. You can wait for the current task to finish before switching.</string>
+    <string name="buddy_home_stop">Stop and switch</string>
+    <string name="buddy_home_interrupt">This will interrupt the current task. Switch to %1$s now?</string>
+    <string name="buddy_home_changed">The current or destination computer changed. Reopen buddy settings to check.</string>
+    <string name="buddy_home_unsupported">The computer version does not support this move.</string>
+    <string name="buddy_home_failed">Could not load available computers.</string>
+    <string name="buddy_home_rejected">The computer declined the move. Check the buddy status.</string>
+    <string name="buddy_home_unknown">The move to %1$s is unconfirmed. Checking the status will not repeat the move.</string>
+    <string name="buddy_home_switch">Switch</string>
+    <string name="buddy_home_wait">Wait and switch</string>
+    <string name="buddy_home_verify">Check status</string>
+</resources>

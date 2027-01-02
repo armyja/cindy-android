@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
+import dev.armyja.cindylite.trCount
 import dev.armyja.cindylite.net.LinkError
 import dev.armyja.cindylite.net.LoginRequired
 import dev.armyja.cindylite.tasks.TASK_TITLE_LIMIT
@@ -145,7 +146,7 @@ internal fun TaskTitleDialog(task: Task, rpc: TaskRpc, onSaved: (String) -> Unit
                             }) { Text(tr(R.string.chat_title_keep)) }
                         }
                     } else {
-                        val error = problem ?: if (invalid) tr(R.string.chat_title_invalid, TASK_TITLE_LIMIT) else null
+                        val error = problem ?: if (invalid) trCount(R.plurals.chat_title_invalid, TASK_TITLE_LIMIT) else null
                         Text(error ?: tr(R.string.chat_title_hint),
                             style = MaterialTheme.typography.bodySmall,
                             color = if (error == null) colors.onSurfaceVariant else colors.error)

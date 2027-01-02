@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tf_button_open">Filter tasks</string>
+    <string name="tf_button_active">Filter active</string>
+    <string name="tf_title">Filter tasks</string>
+    <string name="tf_reset">Reset</string>
+    <string name="tf_views_section">Views</string>
+    <string name="tf_temporary_filter">Temporary filter</string>
+    <string name="tf_views_unavailable">Saved views are unavailable right now. Temporary filters still work.</string>
+    <string name="tf_views_empty">No saved views yet</string>
+    <string name="tf_view_count">%1$d/%2$d</string>
+    <plurals name="tf_view_limit_hint">
+        <item quantity="one">Limit of %1$d view reached. Delete it before saving another.</item>
+        <item quantity="other">Limit of %1$d views reached. Delete one before saving another.</item>
+    </plurals>
+    <string name="tf_delete_view_cd">Delete view %1$s</string>
+    <string name="tf_delete_view_title">Delete view</string>
+    <string name="tf_delete_view_message">Delete view \"%1$s\"? This cannot be undone.</string>
+    <string name="tf_delete_confirm">Delete</string>
+    <string name="tf_delete_failed">Could not delete view. Try again.</string>
+    <string name="tf_save_view">Save view</string>
+    <string name="tf_save_view_title">Save as view</string>
+    <string name="tf_view_name_label">View name</string>
+    <string name="tf_view_name_empty">Enter a view name</string>
+    <plurals name="tf_view_name_too_long">
+        <item quantity="one">Name must be %1$d character or fewer</item>
+        <item quantity="other">Name must be %1$d characters or fewer</item>
+    </plurals>
+    <string name="tf_view_name_invalid">Name cannot contain line breaks or control characters</string>
+    <string name="tf_view_name_duplicate">A view with this name already exists</string>
+    <string name="tf_save_confirm">Save and apply</string>
+    <string name="tf_save_failed">Could not save view. Try again.</string>
+    <string name="tf_views_changed">Saved views changed. Review the latest list and try again.</string>
+    <plurals name="tf_view_too_many_projects">
+        <item quantity="one">More than %1$d project selected. Apply temporarily instead of saving.</item>
+        <item quantity="other">More than %1$d projects selected. Apply temporarily instead of saving.</item>
+    </plurals>
+    <string name="tf_view_invalid_project_path">A selected project path cannot be saved as a view. Apply temporarily instead.</string>
+    <string name="tf_status_section">Status</string>
+    <string name="tf_status_default_hint">Excludes archived by default</string>
+    <string name="tf_pinned_only">Pinned only</string>
+    <string name="tf_projects_section">Projects</string>
+    <string name="tf_select_projects">Select</string>
+    <string name="tf_project_search_hint">Search project name or path</string>
+    <string name="tf_project_missing">Not in current list</string>
+    <string name="tf_project_clear_selected">Clear selected</string>
+    <string name="tf_projects_empty">No matching projects</string>
+    <string name="tf_done">Done</string>
+    <string name="tf_time_section">Time</string>
+    <string name="tf_time_any">Any time</string>
+    <string name="tf_time_custom_days">Last N days</string>
+    <string name="tf_time_custom_range">Custom dates</string>
+    <string name="tf_days_label">Days (incl. today)</string>
+    <string name="tf_days_invalid">Enter a whole number from 1 to %1$d</string>
+    <string name="tf_date_start">Start date</string>
+    <string name="tf_date_end">End date</string>
+    <string name="tf_date_pick">Pick date</string>
+    <string name="tf_date_incomplete">Select both start and end dates</string>
+    <string name="tf_date_order_invalid">End date cannot be earlier than start date</string>
+    <string name="tf_sort_section">Sort</string>
+    <string name="tf_sort_newest">Recently updated</string>
+    <string name="tf_sort_oldest">Oldest updated</string>
+    <string name="tf_apply">Apply</string>
+    <string name="tf_clear">Clear</string>
+    <string name="tf_edit_filter_cd">Edit active filter</string>
+    <string name="tf_remove_project_cd">Remove project %1$s</string>
+    <string name="tf_confirm">OK</string>
+    <plurals name="tf_project_count">
+        <item quantity="one">%1$d project</item>
+        <item quantity="other">%1$d projects</item>
+    </plurals>
+    <plurals name="tf_days_summary">
+        <item quantity="one">Last %1$d day</item>
+        <item quantity="other">Last %1$d days</item>
+    </plurals>
+</resources>

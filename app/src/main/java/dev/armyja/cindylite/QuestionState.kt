@@ -5,18 +5,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.armyja.cindylite.tasks.*
 import kotlinx.coroutines.*
+import org.json.JSONObject
 
 /** Owned by a single open task. Incoming events invalidate reads, never become write credentials. */
 internal class QuestionState(
     private val scope: CoroutineScope,
     private val id: String,
     rpc: TaskRpc,
-    deviceId: String? = null,
+    private val deviceId: String? = null,
     private val current: () -> Boolean
 ) {
+    val sessionId get() = id
     private var closed = false
-    private val api = TaskQuestions(rpc) { !closed && current() }
+    private val api = TaskQuestions(rpc, deviceId) { !closed && current() }
     private val permissions = TaskPermissions(rpc, deviceId) { !closed && current() }
+    private val confirmations = ConfirmationInteractions(rpc, deviceId) { !closed && current() }
     private val reviews = PlanReviews(rpc, deviceId) { !closed && current() }
     private val setups = SetupInteractions(rpc, deviceId) { !closed && current() }
     var plan by mutableStateOf<PlanReview?>(null)
@@ -25,6 +28,11 @@ internal class QuestionState(
         private set
     private var approvals = emptyList<TaskPermission>()
     var permission by mutableStateOf<TaskPermission?>(null)
+        private set
+    private var confirmationsQueue = emptyList<PendingConfirmation>()
+    var confirmation by mutableStateOf<PendingConfirmation?>(null)
+        private set
+    var confirmationError by mutableStateOf<String?>(null)
         private set
     var setup by mutableStateOf<SetupInfo?>(null)
         private set
@@ -48,6 +56,9 @@ internal class QuestionState(
     var error by mutableStateOf<String?>(null)
         private set
 
+    val hasPending get() = permission != null || plan != null || pending != null ||
+        confirmation != null || setup != null
+
     fun close() {
         closed = true
         read?.cancel()
@@ -56,6 +67,12 @@ internal class QuestionState(
         pending = null
         approvals = emptyList()
         permission = null
+        confirmationsQueue = emptyList()
+        confirmation = null
+        confirmationError = null
+        confirmations.invalidate()
+        desktopOnly = false
+        desktopTitle = null
         setup = null
         setupError = null
         setups.invalidate()
@@ -78,6 +95,12 @@ internal class QuestionState(
             permission = approvals.firstOrNull()
             permissionError = null
         }
+        confirmations.invalidate(id)
+        confirmationsQueue = confirmationsQueue.filterNot { it.requestId == id }
+        if (confirmation?.requestId == id) {
+            confirmation = confirmationsQueue.firstOrNull()
+            confirmationError = null
+        }
         setups.invalidate(id)
         if (setup?.requestId == id) {
             setup = null
@@ -87,13 +110,16 @@ internal class QuestionState(
         desktopTitle = null
     }
 
-    suspend fun decide(request: TaskPermission, allow: Boolean): Boolean {
+    suspend fun decide(request: TaskPermission, allow: Boolean): Boolean =
+        decide(request, if (allow) PermissionChoice.ONCE else PermissionChoice.DENY)
+
+    suspend fun decide(request: TaskPermission, choice: PermissionChoice): Boolean {
         if (closed || !current() || request !== permission || submitting) return false
         submitting = true
         permissionError = null
         revision++
         try {
-            permissions.decide(request, allow)
+            permissions.decide(request, choice)
             if (!current() || closed) return false
             retireInteraction(request.requestId)
             return true
@@ -101,6 +127,29 @@ internal class QuestionState(
             currentCoroutineContext().ensureActive()
             if (!closed && current() && request === permission) {
                 permissionError = (e as? PermissionIssue)?.message ?: tr(R.string.permission_api_unconfirmed)
+            }
+            return false
+        } finally {
+            submitting = false
+            refresh()
+        }
+    }
+
+    suspend fun confirm(request: PendingConfirmation, decision: ConfirmationDecision): Boolean {
+        if (closed || !current() || request !== confirmation || submitting ||
+            permission != null || plan != null || pending != null) return false
+        submitting = true
+        confirmationError = null
+        revision++
+        try {
+            confirmations.decide(request, decision)
+            if (closed || !current()) return false
+            retireInteraction(request.requestId)
+            return true
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (!closed && current() && request === confirmation) {
+                confirmationError = (e as? ConfirmationIssue)?.message ?: tr(R.string.permission_api_unconfirmed)
             }
             return false
         } finally {
@@ -140,7 +189,7 @@ internal class QuestionState(
 
     suspend fun actOnSetup(request: SetupInfo, action: SetupDecision): Boolean {
         if (closed || !current() || request !== setup || submitting || action !in request.decisions ||
-            permission != null || plan != null || pending != null) return false
+            permission != null || plan != null || pending != null || confirmation != null) return false
         if (request.expiresAt?.let { it <= System.currentTimeMillis() } == true) {
             invalidate()
             return false
@@ -185,7 +234,30 @@ internal class QuestionState(
         pending = next
     }
 
+    /** A push is only a hint from the owning transport. Never render or resolve its payload. */
+    fun onInteractionEvent(channel: String, payload: Any?): Boolean {
+        if (closed || !current()) return false
+        val event = payload as? JSONObject ?: return false
+        if (event.string("sessionId") != id || !event.interactionScope(id, deviceId)) return false
+        val request = event.optJSONObject("request")
+        if (request != null && !request.interactionScope(id, deviceId)) return false
+        if (request?.optJSONObject("metadata")?.interactionScope(id, deviceId) == false) return false
+        when (channel) {
+            "maker:interaction-request" -> invalidate()
+            "maker:interaction-dismissed" -> {
+                val outer = event.string("requestId")
+                val inner = request?.string("requestId")
+                // A conflicting hint can trigger a fresh read but cannot retire a card.
+                val removed = if (outer != null && inner != null && outer != inner) null else outer ?: inner
+                invalidate(removed?.takeIf { it.length <= 512 })
+            }
+            else -> if (event.string("phase") == "needs-interaction") invalidate() else return false
+        }
+        return true
+    }
+
     fun invalidate(dismissedId: String? = null) {
+        if (closed) return
         revision++
         if (!dismissedId.isNullOrBlank()) {
             retireInteraction(dismissedId)
@@ -212,6 +284,11 @@ internal class QuestionState(
                             val nextPlan = plans.firstOrNull { it === plan } ?: plans.firstOrNull()
                             if (nextPlan !== plan && nextPlan != null) planError = null
                             plan = nextPlan
+                            confirmationsQueue = confirmations.snapshot(id, raw).filterNot { it.requestId in dismissed }
+                            val nextConfirmation = confirmationsQueue.firstOrNull { it === confirmation }
+                                ?: confirmationsQueue.firstOrNull()
+                            if (nextConfirmation !== confirmation) confirmationError = null
+                            confirmation = nextConfirmation
                             applySetups(setups.snapshot(id, raw).filterNot { it.requestId in dismissed })
                         }
                     }
@@ -220,7 +297,7 @@ internal class QuestionState(
                         apply(items)
                         desktopTitle = snapshot?.let { raw ->
                             desktopRequestTitle(id, raw, dismissed + queue.map { it.requestId } +
-                                listOfNotNull(plan?.requestId, setup?.requestId))
+                                confirmationsQueue.map { it.requestId } + listOfNotNull(plan?.requestId, setup?.requestId))
                         }
                         desktopOnly = permissions.hasUnsupported || desktopTitle != null
                     }

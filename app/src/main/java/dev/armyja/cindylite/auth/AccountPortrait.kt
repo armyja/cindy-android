@@ -23,7 +23,7 @@ internal fun publicAvatarUrl(value: String?): HttpUrl? {
     return value.toHttpUrlOrNull()?.takeIf { it.toString() == value }
 }
 
-/** Google profile pictures are accepted only from the user's own membership, never from chat. */
+/** Only an authenticated membership can supply the account portrait. Chat avatars use an isolated policy. */
 internal fun accountAvatarUrl(value: String?): HttpUrl? {
     if (value == null || value.length !in 1..1024) return null
     if (!googlePortrait.matches(value)) return publicAvatarUrl(value)

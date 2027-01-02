@@ -1,4 +1,3 @@
 <resources>
-    <string name="plugin_document_dynamic">This page needs scripts or live data. Open it in Cindy on your computer.</string>
     <string name="plugin_document_missing">The system WebView is unavailable on this device.</string>
 </resources>

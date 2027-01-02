@@ -31,12 +31,12 @@ internal data class SearchScope(
 // Keep a short-lived memory cache across the trip into a result and back.
 // A different identity, transport, device set or archive filter always gets a fresh session.
 internal class SearchStore {
-    private var last: Pair<SearchScope, Boolean>? = null
+    private var last: Pair<SearchScope, BoardSource>? = null
     private var session: BoardSearchSession? = null
 
-    fun find(scope: SearchScope, archived: Boolean) = session?.takeIf { last == (scope to archived) }
-    fun retain(scope: SearchScope, archived: Boolean, value: BoardSearchSession) {
-        last = scope to archived
+    fun find(scope: SearchScope, source: BoardSource) = session?.takeIf { last == (scope to source) }
+    fun retain(scope: SearchScope, source: BoardSource, value: BoardSearchSession) {
+        last = scope to source
         session = value
     }
     fun clear() { last = null; session = null }
@@ -44,7 +44,7 @@ internal class SearchStore {
 
 // Owned by one open search on one account and one device selection. The short cache only
 // contains completed searches. Nothing here belongs in saved state, the board cache or logs.
-internal class BoardSearchSession(private val now: () -> Long = { android.os.SystemClock.elapsedRealtime() }) {
+internal class BoardSearchSession(private val source: BoardSource = BoardSource.LIVE, private val now: () -> Long = { android.os.SystemClock.elapsedRealtime() }) {
     private val cache = LinkedHashMap<String, Pair<Long, BoardSearchState>>()
     private val slots = Semaphore(2)
 
@@ -54,7 +54,7 @@ internal class BoardSearchSession(private val now: () -> Long = { android.os.Sys
 
     suspend fun search(
         keyword: String, computers: List<Computer>, publish: (BoardSearchState) -> Unit,
-        read: suspend (Computer) -> List<BoardSearchHit>
+        read: suspend (Computer, Boolean) -> List<BoardSearchHit>
     ) {
         if (keyword.length !in 1..512 || computers.isEmpty()) {
             publish(BoardSearchState(incomplete = keyword.isNotBlank()))
@@ -65,11 +65,17 @@ internal class BoardSearchSession(private val now: () -> Long = { android.os.Sys
         delay(350)
         val hits = mutableListOf<BoardSearchHit>()
         var failed = false
-        var pending = computers.size
+        // Share one debounce, concurrency limit and progress count across both indexes.
+        val indexes = when (source) {
+            BoardSource.LIVE -> listOf(false)
+            BoardSource.ARCHIVED -> listOf(true)
+            BoardSource.BOTH -> listOf(false, true)
+        }
+        var pending = computers.size * indexes.size
         coroutineScope {
-            for (pc in computers) launch {
+            for (archived in indexes) for (pc in computers) launch {
                 val rows = try {
-                    slots.withPermit { withTimeoutOrNull(15_000) { read(pc) } }
+                    slots.withPermit { withTimeoutOrNull(15_000) { read(pc, archived) } }
                 } catch (_: Exception) {
                     ensureActive()
                     null
@@ -88,7 +94,7 @@ internal class BoardSearchSession(private val now: () -> Long = { android.os.Sys
 }
 
 @Composable
-internal fun rememberBoardSearch(vm: LiteModel, query: String, archived: Boolean): BoardSearchState {
+internal fun rememberBoardSearch(vm: LiteModel, query: String, source: BoardSource): BoardSearchState {
     val term = query.trim()
     if (term.isEmpty()) {
         SideEffect { vm.searchStore.clear() }
@@ -96,12 +102,12 @@ internal fun rememberBoardSearch(vm: LiteModel, query: String, archived: Boolean
     }
     val scope = vm.searchScope ?: return BoardSearchState(incomplete = true)
     val owner = LocalLifecycleOwner.current
-    val session = remember(vm, scope, archived) { vm.searchStore.find(scope, archived) ?: BoardSearchSession() }
-    SideEffect { vm.searchStore.retain(scope, archived, session) }
+    val session = remember(vm, scope, source) { vm.searchStore.find(scope, source) ?: BoardSearchSession(source) }
+    SideEffect { vm.searchStore.retain(scope, source, session) }
     var state by remember(session, term) { mutableStateOf(session.cached(term) ?: BoardSearchState(pending = true)) }
     LaunchedEffect(session, term, owner) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            session.search(term, scope.desktops, { state = it }) { pc ->
+            session.search(term, scope.desktops, { state = it }) { pc, archived ->
                 vm.searchComputer(scope, pc, term, archived)
             }
         }

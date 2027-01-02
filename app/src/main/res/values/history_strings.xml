@@ -1,0 +1,8 @@
+<resources>
+    <string name="history_index">对话索引</string>
+    <string name="history_index_local">仅已加载的对话</string>
+    <string name="history_index_loading">读取对话索引…</string>
+    <string name="history_work_count">工具调用 %1$d 次</string>
+    <string name="history_work_loading">读取工作记录…</string>
+    <string name="history_work_empty">没有可展示的工作记录</string>
+</resources>

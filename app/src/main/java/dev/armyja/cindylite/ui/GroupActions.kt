@@ -14,6 +14,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -31,8 +35,16 @@ import dev.armyja.cindylite.tr
 @Composable
 internal fun RoomHeader(state: Conversations, back: () -> Unit, refresh: () -> Unit) {
     val room = state.target ?: return
+    if (room.group != null) androidx.lifecycle.compose.LifecycleStartEffect(state, room.key) {
+        state.ensureMembers()
+        onStopOrDispose { }
+    }
     state.thread?.let {
         GroupThreadHeader(it, back, state)
+        return
+    }
+    if (room.actor != null) {
+        BuddyRoomHeader(state, back)
         return
     }
     var browsing by remember(room.key) { mutableStateOf(false) }
@@ -105,34 +117,38 @@ internal fun groupMessageActions(
 }
 
 @Composable
-internal fun GroupActionMenu(line: ChatLine, actions: Map<Int, () -> Unit>, open: () -> Unit) {
+internal fun GroupReplyCount(line: ChatLine, actions: Map<Int, () -> Unit>) {
     val colors = MaterialTheme.colorScheme
     val thread = actions[R.string.group_thread]
     if (thread != null && line.replyCount > 0) {
+        // The last CJK glyph has less side bearing than the monospaced clock.
         Text(replyCount(line.replyCount), Modifier.clickable(role = Role.Button, onClick = thread)
-            .padding(horizontal = 5.dp), style = MaterialTheme.typography.labelSmall, color = colors.primary)
-    }
-    MessageMoreButton(open)
-}
-
-@Composable
-internal fun MessageMoreButton(open: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Box(Modifier.size(36.dp, 22.dp).clickable(role = Role.Button, onClick = open),
-        contentAlignment = Alignment.Center) {
-        Icon(Icons.Rounded.MoreHoriz, tr(R.string.group_actions), Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+            .padding(start = messageHeaderGap, end = 1.dp), style = MaterialTheme.typography.labelSmall, color = colors.primary,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
-internal fun GroupQuote(author: String, excerpt: String, modifier: Modifier = Modifier) {
+internal fun GroupQuote(author: String, excerpt: String, modifier: Modifier = Modifier, deleted: Boolean = false) {
     val colors = MaterialTheme.colorScheme
-    Row(modifier.padding(vertical = 2.dp).height(IntrinsicSize.Min)
-        .background(colors.surfaceContainer, RoundedCornerShape(6.dp)),
-        verticalAlignment = Alignment.CenterVertically) {
-        Spacer(Modifier.width(3.dp).fillMaxHeight().background(colors.primary))
-        Text(tr(R.string.group_panel_line, author, excerpt), Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+    val original = tr(R.string.group_panel_line, author, excerpt)
+    val style = MaterialTheme.typography.bodySmall
+    // Measure the snapshot only for confirmed tombstones. Never put the original
+    // text in selection or accessibility semantics after removal.
+    val reserved = if (deleted) {
+        val measurer = rememberTextMeasurer()
+        Modifier.layout { measurable, constraints ->
+            val height = measurer.measure(original, style, TextOverflow.Ellipsis, maxLines = 2,
+                constraints = constraints).size.height
+            val label = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
+            layout(label.width, height) { label.placeRelative(0, 0) }
+        }
+    } else Modifier
+    Box(modifier.padding(vertical = 2.dp).background(colors.surfaceContainer, RoundedCornerShape(6.dp))
+        .drawBehind { drawRect(colors.primary, size = Size(3.dp.toPx(), size.height)) }.padding(start = 3.dp)) {
+        Text(if (deleted) tr(R.string.group_quote_deleted) else original,
+            Modifier.padding(horizontal = 8.dp, vertical = 4.dp).then(reserved),
+            style = style, maxLines = if (deleted) 1 else 2, overflow = TextOverflow.Ellipsis,
             color = colors.onSurfaceVariant)
     }
 }

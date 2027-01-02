@@ -182,6 +182,32 @@ class TaskApiTest : LocalizedTest() {
         assertFalse(second.hasOlder)
     }
 
+    @Test fun olderPagesUseSmallerLimitsAndTheSameCursorForOversizedTools() = runBlocking {
+        val limits = mutableListOf<Int>()
+        val api = TaskApi { _, args ->
+            val request = args.getJSONObject(1)
+            limits += request.getInt("limit")
+            assertEquals("opaque", request.getString("before"))
+            if (limits.last() > 1) throw LinkError("PAYLOAD_TOO_LARGE")
+            JSONArray().put(JSONObject().put("sessionId", "s").put("id", "next")
+                .put("role", "assistant").put("content", "ok"))
+        }
+        val page = api.history("s", "opaque")
+        assertEquals("next", page.before)
+        assertEquals("ok", page.messages.single().text)
+        assertEquals(listOf(20, 10, 5, 1), limits)
+    }
+
+    @Test fun prependingDoesNotOverwriteNewerLocalCorrectionsOrDuplicateIds() {
+        val current = listOf(Message("new", "assistant", "updated", 5))
+        val stale = current.first().copy(text = "older text")
+        val old = Message("old", "user", "hello", 1)
+        assertSame(current, prependHistory(listOf(stale), current))
+        val merged = prependHistory(listOf(old, old, stale), current)
+        assertEquals(listOf(old, current.first()), merged)
+        assertSame(current.first(), merged.last())
+    }
+
     @Test fun payloadTooLargeOnlyRetriesBoundedReads() = runBlocking {
         val limits = mutableListOf<Int>()
         val api = TaskApi { _, args ->

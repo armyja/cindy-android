@@ -30,9 +30,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.armyja.cindylite.LiteModel
-import dev.armyja.cindylite.Page
 import dev.armyja.cindylite.R
-import dev.armyja.cindylite.Tab
 import dev.armyja.cindylite.im.CHAT_MARKDOWN
 import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.*
@@ -93,7 +91,7 @@ private data class PluginRead<T>(val value: T? = null, val failure: String? = nu
     val loading get() = value == null && failure == null
 }
 
-// For read-only resources only. Opening a plugin has a separate, single-use confirmation below.
+// Static metadata and instructions may reload when the screen returns.
 @Composable
 private fun <T : Any> pluginRead(
     vm: LiteModel, pc: Computer, plugin: InstalledPlugin, revision: Int, load: suspend (TaskRpc) -> T
@@ -123,8 +121,9 @@ internal fun InstalledPluginPage(vm: LiteModel, pc: Computer, plugin: InstalledP
     val read = pluginRead(vm, pc, plugin, revision) { it.pluginPage(pc, plugin) }
     val page = read.value
     var manual by remember(page) { mutableStateOf(false) }
-    var confirm by remember(page) { mutableStateOf<PluginSurface?>(null) }
-    var preview by remember(page) { mutableStateOf<PluginSurface?>(null) }
+    var opened by remember(page) { mutableStateOf<PluginSurface?>(null) }
+    val bound = remember(vm, vm.account, vm.encrypted, pc.id, plugin.instanceKey) { vm.pluginPageBinding(pc) }
+    val drafts = remember(bound, page?.revision) { mutableMapOf<PluginSurface, PluginDrafts>() }
     val scroll = rememberLazyListState()
     var showTools by remember { mutableStateOf(false) }
     var showPermissions by remember { mutableStateOf(false) }
@@ -133,7 +132,7 @@ internal fun InstalledPluginPage(vm: LiteModel, pc: Computer, plugin: InstalledP
     val back: () -> Unit = {
         when {
             manual -> manual = false
-            preview != null -> preview = null
+            opened != null -> opened = null
             else -> close()
         }
     }
@@ -143,24 +142,24 @@ internal fun InstalledPluginPage(vm: LiteModel, pc: Computer, plugin: InstalledP
         return
     }
     val targets = pluginSurfaces(plugin, page)
-    confirm?.takeIf { it in targets }?.let { surface ->
-        LiteAlertDialog(onDismissRequest = { confirm = null },
-            title = { Text(tr(R.string.plugin_page_confirm_title, tr(surface.label))) },
-            text = { Text(tr(R.string.plugin_page_confirm, computerName, plugin.name)) },
-            confirmButton = {
-                TextButton({
-                    if (confirm == surface) {
-                        confirm = null
-                        preview = surface
-                    }
-                }) { Text(tr(R.string.plugin_page_preview)) }
-            },
-            dismissButton = { TextButton({ confirm = null }) { Text(tr(R.string.wb_cancel)) } })
-    }
-    val surface = preview
+    val surface = opened
     if (page != null && surface != null && surface in targets) {
         PageArrival(forward = true) {
-            PluginPreviewPage(vm, pc, plugin, page, surface, back) { preview == surface }
+            key(bound, page.revision, surface) {
+                val current = { opened == surface && bound() }
+                PluginSurfaceScreen(
+                    heading = tr(surface.label),
+                    source = tr(R.string.plugin_page_source, plugin.name, computerName),
+                    drafts = drafts.getOrPut(surface) { PluginDrafts() },
+                    current = current,
+                    exit = back,
+                    openTask = { id -> vm.openPluginTask(pc, id, current) }
+                ) { active, use ->
+                    vm.readProfileDevice(pc) { rpc ->
+                        rpc.withPluginPage(pc, plugin, page, surface.id, active, use)
+                    }
+                }
+            }
         }
         return
     }
@@ -184,9 +183,8 @@ internal fun InstalledPluginPage(vm: LiteModel, pc: Computer, plugin: InstalledP
                         PluginSurface.MAIN -> Icons.Rounded.Web
                         PluginSurface.SETTINGS -> Icons.Rounded.Settings
                     }
-                    PluginLink(icon, tr(target.label)) { confirm = target }
+                    PluginLink(icon, tr(target.label)) { opened = target }
                 }
-                item("note") { PreviewNote() }
             } else if (page != null && plugin.enabled && plugin.approved) {
                 item("unavailable") {
                     Text(tr(R.string.plugin_page_unavailable), Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -208,37 +206,38 @@ internal fun InstalledPluginPage(vm: LiteModel, pc: Computer, plugin: InstalledP
 private fun PluginIdentity(plugin: InstalledPlugin, page: PluginPage?) {
     Surface(shape = pluginShape) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PluginIcon(plugin, 44.dp)
-                Column(Modifier.weight(1f)) {
-                    Text(plugin.name, Modifier.semantics { heading() }, style = pluginType.titleMedium,
-                        maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    Text(listOfNotNull(tr(R.string.plugin_list_version) + " " + (page?.version ?: plugin.version),
-                        if (plugin.builtin) tr(R.string.plugin_list_builtin) else null).joinToString(" · "),
-                        style = pluginType.bodySmall, color = pluginColors.onSurfaceVariant)
+            Description(page?.description ?: plugin.description) { fold ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PluginIcon(plugin, 44.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(plugin.name, Modifier.semantics { heading() }, style = pluginType.titleMedium,
+                            maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text(listOfNotNull(tr(R.string.plugin_list_version) + " " + (page?.version ?: plugin.version),
+                            if (plugin.builtin) tr(R.string.plugin_list_builtin) else null).joinToString(" · "),
+                            style = pluginType.bodySmall, color = pluginColors.onSurfaceVariant)
+                    }
+                    fold()
+                    PluginState(plugin.enabled)
                 }
-                PluginState(plugin.enabled)
+                if (!plugin.approved) Text(tr(R.string.plugin_list_pending), color = pluginColors.tertiary,
+                    style = pluginType.bodyMedium)
             }
-            if (!plugin.approved) Text(tr(R.string.plugin_list_pending), color = pluginColors.tertiary,
-                style = pluginType.bodyMedium)
-            (page?.description ?: plugin.description)?.let { Description(it) }
         }
     }
 }
 
 @Composable
-private fun Description(value: String) {
+private fun Description(value: String?, header: @Composable (@Composable () -> Unit) -> Unit) {
     var expanded by remember(value) { mutableStateOf(false) }
     var overflow by remember(value) { mutableStateOf(false) }
-    val expand = tr(if (expanded) R.string.wb_collapse else R.string.wb_expand)
-    Column(Modifier.fillMaxWidth().then(if (overflow) Modifier.clickable(role = Role.Button, onClickLabel = expand) {
-        expanded = !expanded
-    } else Modifier)) {
-        Text(value, style = pluginType.bodyMedium, color = pluginColors.onSurfaceVariant,
-            maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,
-            onTextLayout = { if (!expanded) overflow = it.hasVisualOverflow })
-        if (overflow) Text(expand, color = pluginColors.primary, style = pluginType.labelMedium)
-    }
+    val toggle = { expanded = !expanded }
+    header { if (overflow) InlineFold(expanded, toggle) }
+    if (value.isNullOrBlank()) return
+    val tap = if (overflow) Modifier.clickable(role = Role.Button,
+        onClickLabel = foldLabel(expanded), onClick = toggle) else Modifier
+    Text(value, Modifier.fillMaxWidth().then(tap), style = pluginType.bodyMedium, color = pluginColors.onSurfaceVariant,
+        maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,
+        onTextLayout = { if (!expanded) overflow = it.hasVisualOverflow })
 }
 
 @Composable
@@ -264,7 +263,7 @@ private fun LazyListScope.pluginFacts(
             verticalAlignment = Alignment.CenterVertically) {
             Text(tr(title, facts.size), Modifier.weight(1f).semantics { heading() },
                 style = pluginType.titleSmall, color = pluginColors.onSurfaceVariant)
-            if (collapsible) TextButton(toggle) { Text(tr(if (expanded) R.string.wb_collapse else R.string.wb_expand)) }
+            if (collapsible) InlineFold(expanded, toggle)
         }
     }
     items(if (collapsible && !expanded) 3 else facts.size, key = { "$group/$it" }) { index ->
@@ -272,8 +271,12 @@ private fun LazyListScope.pluginFacts(
         Surface(shape = pluginShape) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                SelectionContainer { Text(fact.title, style = pluginType.titleSmall) }
-                if (fact.description.isNotBlank()) Description(fact.description)
+                Description(fact.description) { fold ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        SelectionContainer(Modifier.weight(1f)) { Text(fact.title, style = pluginType.titleSmall) }
+                        fold()
+                    }
+                }
             }
         }
     }
@@ -335,68 +338,6 @@ private fun PluginManual(vm: LiteModel, pc: Computer, plugin: InstalledPlugin, b
             read.failure != null -> Issue(read.failure, refresh)
             read.value.isNullOrEmpty() -> Issue(tr(R.string.plugin_page_manual_missing), refresh)
             else -> DocumentBody(read.value)
-        }
-    }
-}
-
-@Composable
-private fun PreviewNote() {
-    Text(tr(R.string.plugin_page_note), Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-        color = pluginColors.onSurfaceVariant, style = pluginType.bodySmall)
-}
-
-@Composable
-private fun PluginPreviewPage(
-    vm: LiteModel, pc: Computer, plugin: InstalledPlugin, page: PluginPage,
-    surface: PluginSurface, back: () -> Unit, visible: () -> Boolean
-) {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var request by remember { mutableStateOf(PluginRead<PluginBundle>()) }
-    // The explicit confirmation is consumed once. Returning from the background or a
-    // failed load cannot start the desktop plugin a second time.
-    LaunchedEffect(Unit) {
-        val account = vm.account
-        val encrypted = vm.encrypted
-        if (!visible() || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            request = PluginRead(failure = tr(R.string.plugin_page_interrupted))
-            return@LaunchedEffect
-        }
-        var consumed = false
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            if (consumed) return@repeatOnLifecycle
-            consumed = true
-            try {
-                val bundle = vm.readProfileDevice(pc) { rpc ->
-                    rpc.pluginDocument(pc, plugin, page, surface.id, current = {
-                        isActive && visible() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-                            vm.account == account && vm.encrypted == encrypted &&
-                            vm.page == Page.TASKS && vm.tab == Tab.PROFILE &&
-                            vm.computers.any { it.id == pc.id && it.enabled && it.online }
-                    })
-                }
-                ensureActive()
-                if (visible()) request = PluginRead(bundle)
-            } catch (e: CancellationException) {
-                request = PluginRead(failure = tr(R.string.plugin_page_interrupted))
-                throw e
-            } catch (e: Exception) {
-                ensureActive()
-                request = PluginRead(failure = pluginReadMessage(e))
-            }
-        }
-    }
-    Column(Modifier.fillMaxSize()) {
-        Header(tr(surface.label), plugin.name, back)
-        PreviewNote()
-        val result = request
-        when {
-            result.value != null -> PluginDocument(result.value, Modifier.fillMaxWidth().weight(1f))
-            result.failure != null -> Column(Modifier.fillMaxWidth().padding(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(result.failure, color = pluginColors.error, style = pluginType.bodyMedium)
-                TextButton(back) { Text(tr(R.string.plugin_page_return)) }
-            }
-            else -> LoadingNote(R.string.plugin_page_opening)
         }
     }
 }

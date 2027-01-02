@@ -7,14 +7,26 @@ plugins {
 android {
     namespace = "dev.armyja.cindylite"
     compileSdk = 36
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = true
+        xmlReport = true
+        error += setOf("NewApi", "MissingPermission", "UnsafeImplicitIntentLaunch",
+            "JavascriptInterface", "SetJavaScriptEnabled", "WebViewClientOnReceivedSslError",
+            "MutableImplicitPendingIntent", "Wakelock", "WakelockTimeout")
+    }
+    bundle.language.enableSplit = false
+    // Match locales_config.xml. Keep the default resources and the library translations
+    // used by the app's Chinese and English UI in the single, sideloadable APK.
+    androidResources.localeFilters += setOf("zh", "zh-rCN", "en")
     sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("generated/agentnet/jniLibs"))
 
     defaultConfig {
         applicationId = "dev.armyja.cindylite"
         minSdk = 28
         targetSdk = 36
-        versionCode = 31
-        versionName = "0.4.24"
+        versionCode = 32
+        versionName = "0.4.25"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -60,6 +72,8 @@ android {
 kotlin { jvmToolchain(17) }
 
 dependencies {
+    implementation(project(":core"))
+    lintChecks(project(":lint-rules"))
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")

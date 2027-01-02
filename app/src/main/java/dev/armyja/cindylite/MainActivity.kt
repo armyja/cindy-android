@@ -1,9 +1,9 @@
 package dev.armyja.cindylite
 
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.activity.compose.*
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.core.net.toUri
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import dev.armyja.cindylite.auth.awaitEmailCaptcha
@@ -42,10 +43,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            LiteTheme(vm.dark, vm.animate, vm.fontStep) {
-                val darkMode = vm.dark
-                LaunchedEffect(darkMode) {
-                    val style = if (darkMode) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)
+            val dark = resolveDarkTheme(vm.themeMode, isSystemInDarkTheme())
+            LiteTheme(dark, vm.animate, vm.fontStep) {
+                LaunchedEffect(dark) {
+                    val style = if (dark) SystemBarStyle.dark(0) else SystemBarStyle.light(0, 0)
                     enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
                 }
                 val scope = rememberCoroutineScope()
@@ -75,7 +76,7 @@ class MainActivity : ComponentActivity() {
                                                 vm.busy, vm.loginError, vm.sentTo,
                                                 onGoogle = {
                                                     vm.google { url ->
-                                                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                                        startActivity(Intent(Intent.ACTION_VIEW, url.toUri())
                                                             .addCategory(Intent.CATEGORY_BROWSABLE))
                                                     }
                                                 },
@@ -97,7 +98,7 @@ class MainActivity : ComponentActivity() {
                                         Page.CREATE -> PageArrival(forward = true) { Column { CreateTask(vm) } }
                                         Page.CHAT -> vm.selected?.let { task ->
                                             ChatArrival(vm.visit) {
-                                                ChatScreen(task, vm.messages, vm.reply.timeline, vm.draft, vm.connected && !vm.verifyingLink, vm.sending,
+                                                ChatScreen(task, vm.displayedMessages, vm.reply.timeline, vm.draft, vm.connected && !vm.verifyingLink, vm.sending,
                                                     vm.loading, vm.hasOlder, vm::editDraft, back, vm::refresh,
                                                     { vm.refreshHistory(older = true) }, vm::send, vm::stop,
                                                     vm.computer?.name.orEmpty(), readOnly = vm.readingBuddy || task.archived,

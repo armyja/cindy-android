@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="buddy_chain_follow_default">Follow current default model chain</string>
+    <string name="buddy_chain_primary">Primary model</string>
+    <string name="buddy_chain_backup">Backup model %1$d</string>
+    <string name="buddy_chain_replace">Replace</string>
+    <string name="buddy_chain_remove">Remove</string>
+    <string name="buddy_chain_add_primary">Choose model</string>
+    <string name="buddy_chain_add_backup">Add backup model</string>
+    <string name="buddy_chain_loading">Loading available models…</string>
+    <string name="buddy_chain_load_failed">Could not load available models. Check the computer connection and try again.</string>
+    <string name="buddy_chain_retry">Retry</string>
+    <string name="buddy_chain_unsupported">This model chain contains an unsupported configuration. It is kept as-is and cannot be edited here.</string>
+    <string name="buddy_chain_create_single">A new buddy can use only one custom model.</string>
+    <string name="buddy_chain_empty">No model selected. Choose a model first.</string>
+    <string name="buddy_chain_missing">This computer does not list this model; it will be kept when saving.</string>
+    <string name="buddy_chain_max">You can set up to 5 candidate models.</string>
+    <string name="buddy_chain_pick_title">Choose model</string>
+    <string name="buddy_chain_search_label">Search models</string>
+    <string name="buddy_chain_search_placeholder">Search by name, provider, or engine</string>
+    <string name="buddy_chain_no_match">No matching models. Adjust your search.</string>
+    <string name="buddy_chain_clear_search">Clear search</string>
+</resources>

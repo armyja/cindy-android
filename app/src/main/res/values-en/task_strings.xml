@@ -130,7 +130,10 @@
     <string name="task_untitled">Untitled task</string>
 
     <string name="task_title_suggestion_failed">The computer did not suggest a usable title. Enter one or try again later.</string>
-    <string name="task_title_invalid">Enter a single-line title of 1 to %1$d characters.</string>
+    <plurals name="task_title_invalid">
+        <item quantity="one">Enter a single-line title of %1$d character.</item>
+        <item quantity="other">Enter a single-line title of 1 to %1$d characters.</item>
+    </plurals>
     <string name="task_title_unconfirmed">Could not verify that the title was saved. Refresh the task to check.</string>
 
     <string name="task_team_limit">The team reached the member limit set on the computer.</string>

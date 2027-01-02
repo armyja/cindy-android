@@ -11,6 +11,12 @@ import dev.armyja.cindylite.tasks.availableDesktops
 
 internal fun boardTaskKey(computer: String, task: String) = "task/${computer.length}/$computer/$task"
 
+internal fun combineBoardRows(active: List<BoardEntry>, archived: List<BoardEntry>): List<BoardEntry> = when {
+    archived.isEmpty() -> active
+    active.isEmpty() -> archived
+    else -> (active + archived).distinctBy { it.key }
+}
+
 /** Keep the order of local matches when body hits arrive. A hit may add a task outside the
  * loaded page, but never overrides local flags, alert state, or the selected computer. */
 internal fun boardSearchRows(
@@ -18,7 +24,7 @@ internal fun boardSearchRows(
     query: String,
     hits: List<BoardSearchHit>,
     computers: List<Computer>,
-    archived: Boolean,
+    source: BoardSource,
     buddies: Map<Computer, List<Buddy>> = emptyMap()
 ): List<BoardEntry> {
     val term = query.trim()
@@ -31,14 +37,17 @@ internal fun boardSearchRows(
     val body = linkedMapOf<String, BoardSearchHit>()
     for (hit in hits) {
         val pc = devices[hit.computer.id] ?: continue
-        if (hit.task.archived != archived || hit.task.id.isBlank()) continue
+        if (hit.task.id.isBlank() || !(if (hit.task.archived) source.archive else source.live)) continue
         val key = boardTaskKey(pc.id, hit.task.id)
-        if (key !in privateRooms) body.putIfAbsent(key, hit.copy(computer = pc))
+        if (key in privateRooms) continue
+        // A just-restored live row wins over its stale archived index entry, regardless of arrival order.
+        if (key !in body || body[key]?.task?.archived == true && !hit.task.archived)
+            body[key] = hit.copy(computer = pc)
     }
     val matches = ArrayList<BoardEntry>()
     val contentOnly = ArrayList<BoardEntry>()
     for (entry in entries) {
-        val hit = body.remove(entry.key)
+        val hit = body.remove(entry.key)?.takeIf { it.task.archived == entry.task.archived }
         val local = entry.matchesText(term)
         if (hit == null && !local) continue
         val row = if (hit == null) entry else entry.copy(hit = hit.copy(task = entry.task))

@@ -13,39 +13,71 @@ private val summaries = Collections.synchronizedMap(object : LinkedHashMap<Cache
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheId, String>) = size > 128
 })
 
-internal fun ToolCall.commandSummary(): String? {
-    val raw = input?.takeIf { !inputPartial && it.length in 1..4096 } ?: return null
-    val key = uiLanguageTag() to ByteBuffer.wrap(MessageDigest.getInstance("SHA-256").digest(raw.toByteArray()))
-    val title = summaries[key] ?: summarize(raw).orEmpty().also { summaries[key] = it }
+internal fun ToolCall.commandSummary(): String? =
+    input?.let { commandSummaryFromRawInput(it, inputPartial) }
+
+private fun cachedSummary(tag: Char, raw: String, compute: () -> String?): String? {
+    val digest = MessageDigest.getInstance("SHA-256").apply {
+        update(tag.code.toByte())
+        update(raw.toByteArray())
+    }.digest()
+    val key = uiLanguageTag() to ByteBuffer.wrap(digest)
+    val title = summaries[key] ?: compute().orEmpty().also { summaries[key] = it }
     return title.ifEmpty { null }
+}
+
+internal fun commandSummaryFromRawInput(raw: String, partial: Boolean = false): String? {
+    if (partial || raw.length !in 1..4096) return null
+    return cachedSummary('r', raw) { summarize(raw) }
+}
+
+internal fun commandSummaryFromCommand(command: String): String? {
+    val trimmed = command.trim()
+    if (trimmed.length !in 1..4096 || trimmed.first() in "{[" ||
+        isTruncatedSummaryText(trimmed) || '\u0000' in trimmed
+    ) return null
+    return cachedSummary('c', command) { summarizeInput(CommandInput(text = command)) }
 }
 
 private val privateData = Regex(
     """password|passwd|passphrase|secret|credential|authorization|bearer\b|cookie|(?:access|auth|refresh|session)[_-]?token|""" +
-        """(?:^|\W)(?:--?(?:user|token|header|auth)|token|id_rsa|id_ed25519)\b|(?:api|private)[_-]?key|""" +
-        """(?:^|[\s/'"\\])\.env\b|\.(?:pem|key|p12|pfx|jks|keystore)\b|(?:^|\W)(?:sk-|gh[pousr]_|github_pat_|AKIA)|""" +
+        """(?:^|\W)(?:--?(?:user|token|header|auth)|-u\s+\S+:|token|id_rsa|id_ed25519|id_dsa|id_ecdsa)\b|(?:api|private)[_-]?key|""" +
+        """(?:^|[\s/'"\\])\.(?:env|ssh|aws|gnupg|netrc)\b|\.(?:pem|key|p12|pfx|jks|keystore)\b|(?:^|\W)(?:sk-|gh[pousr]_|github_pat_|AKIA)|""" +
         """[\w.+-]{1,64}@[\w.-]+|[a-f\d]{20,}|[a-z\d_-]{32,}|(?:https?|ssh)://\S*[?@#]""",
     RegexOption.IGNORE_CASE
 )
+internal fun isSensitiveSummaryText(text: String): Boolean = privateData.containsMatchIn(text)
+internal fun isTruncatedSummaryText(text: String): Boolean =
+    text.trimEnd().let { it.endsWith('…') || it.endsWith("...") }
+internal fun capSummary(label: String): String =
+    if (label.codePointCount(0, label.length) <= 30) label
+    else label.take(label.offsetByCodePoints(0, 29)) + "…"
+
 private val skip = setOf("source", ".", "export", "cd", "set", "unset", "pushd", "popd", "mkdir", "true", "echo", "pwd")
 private val reads = setOf("cat", "head", "tail", "less", "more", "sed", "bat", "get-content")
 private val searches = setOf("rg", "grep", "egrep", "fgrep", "select-string")
+internal fun isSkipCommand(head: String): Boolean = head in skip
+internal fun isReadCommand(head: String): Boolean = head in reads
+internal fun isSearchCommand(head: String): Boolean = head in searches
+internal fun commandParts(command: String): List<List<String>>? = CommandInput(text = command).segments()
+internal fun gitSubcommand(args: List<String>): String? {
+    var i = 0
+    while (i < args.size && args[i].startsWith('-')) i += if (args[i] in gitValue) 2 else 1
+    return args.getOrNull(i)
+}
 private val gitCommands = setOf("status", "diff", "log", "show", "branch", "fetch", "pull", "push", "add", "commit",
     "checkout", "switch", "restore", "blame", "ls-files", "rev-parse", "grep", "merge", "rebase", "clone", "tag", "stash")
 private val gitValue = setOf("-C", "-c", "--git-dir", "--work-tree", "--namespace")
 private val buildTask = Regex("""(?::[\w-]+:)?(?:assemble|test|lint|check|build|install|compile|clean)[A-Za-z]*""")
 private val simpleName = Regex("""[\p{L}\p{N}_][\p{L}\p{N}._+ -]{0,43}""")
+internal fun commandLeaf(path: String): String? = leaf(path)
 private fun leaf(path: String): String? {
     if (path.any { it in "?@#=$" || it.isISOControl() } || "://" in path) return null
     return path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').takeIf(simpleName::matches)
 }
 
 private fun action(head: String, args: List<String>): String? = when (head) {
-    "git" -> {
-        var i = 0
-        while (i < args.size && args[i].startsWith('-')) i += if (args[i] in gitValue) 2 else 1
-        args.getOrNull(i)?.takeIf { it in gitCommands }?.let { "git $it" } ?: "git"
-    }
+    "git" -> gitSubcommand(args)?.takeIf { it in gitCommands }?.let { "git $it" } ?: "git"
     in reads -> args.lastOrNull()?.takeIf { it.any(Char::isLetter) && !it.startsWith('-') }
         ?.let(::leaf)?.let { tr(R.string.command_view, it) }
     "ls", "dir", "get-childitem" -> tr(R.string.tool_dir)
@@ -77,6 +109,7 @@ private val word = Regex("""[\p{L}_][\p{L}\p{N}_]*""")
 private val stop = setOf("true", "false", "while", "and", "or")
 
 // User patterns are data, never regular expressions to run on the phone.
+internal fun searchTags(pattern: String): List<String> = tags(pattern)
 private fun tags(pattern: String): List<String> {
     val words = word.findAll(noise.replace(pattern, " ")).map { it.value }
         .filter { it.length in 2..31 && it.lowercase() !in stop }
@@ -152,6 +185,10 @@ private fun search(head: String, args: List<String>): Search? {
 
 private fun summarize(raw: String): String? {
     val request = commandInput(raw) ?: return null
+    return summarizeInput(request)
+}
+
+private fun summarizeInput(request: CommandInput): String? {
     if (request.text?.let(privateData::containsMatchIn) == true || request.argv?.any(privateData::containsMatchIn) == true) return null
     val parts = request.segments() ?: return null
     val labels = mutableListOf<String>()
@@ -180,6 +217,5 @@ private fun summarize(raw: String): String? {
     }
     flush()
     val label = labels.joinToString(" · ").ifEmpty { return null }
-    return if (label.codePointCount(0, label.length) <= 30) label
-        else label.take(label.offsetByCodePoints(0, 29)) + "…"
+    return capSummary(label)
 }

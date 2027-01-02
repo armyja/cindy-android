@@ -20,9 +20,22 @@ private val blockedKeys = setOf("__proto__", "prototype", "constructor")
 private val containers = setOf("stack", "row", "grid", "group", "form", "details", "tabs", "repeat")
 private val textNodes = setOf("heading", "text", "markdown", "math", "code", "diagram")
 private val inputs = setOf("input", "range", "select", "check", "details", "tabs", "annotate")
-private val kinds = containers + textNodes + inputs + setOf(
-    "chart", "stat", "badge", "button", "divider", "icon", "svg", "image", "video", "audio", "table", "steps",
-)
+// The parser and the exhaustive Compose renderer share a single vocabulary.
+internal enum class AnswerKind(val wire: String) {
+    GROUP("group"), STACK("stack"), FORM("form"), ROW("row"),
+    GRID("grid"), DIVIDER("divider"), TEXT("text"), HEADING("heading"),
+    MARKDOWN("markdown"), MATH("math"), DIAGRAM("diagram"), CODE("code"),
+    STAT("stat"), BADGE("badge"), ICON("icon"), REPEAT("repeat"),
+    DETAILS("details"), TABS("tabs"), STEPS("steps"), TABLE("table"),
+    CHART("chart"), CHECK("check"), SELECT("select"), RANGE("range"),
+    INPUT("input"), IMAGE("image"), VIDEO("video"), AUDIO("audio"),
+    SVG("svg"), ANNOTATE("annotate"), BUTTON("button");
+
+    companion object {
+        private val lookup = entries.associateBy { it.wire }
+        fun from(value: String) = lookup[value]
+    }
+}
 
 private fun safePath(path: String) = path.length in 1..256 && path.split('.').all {
     it.isNotBlank() && it !in blockedKeys
@@ -35,7 +48,11 @@ private fun scalar(value: Any?) = when (value) {
     else -> false
 }
 
-internal class AnswerCard(val roots: List<AnswerNode>, val incomplete: Boolean) {
+internal class AnswerCard(
+    val roots: List<AnswerNode>,
+    val incomplete: Boolean,
+    internal val source: String? = null
+) {
     private val formulas = mutableMapOf<String, Any>()
     val defaults: Map<String, Any> = buildMap {
         fun visit(node: AnswerNode) {
@@ -90,13 +107,14 @@ internal class CardStreamParser {
             for (line in jsonLines.substring(prefix.length, end).lineSequence()) {
                 if (line.isBlank()) continue
                 require(line.length <= MAX_TEXT + 1024)
-                val operation = CardJson(line).operation()
+                val operation = BoundedJson(line, maxDepth = 40, maxItems = 16_384,
+                    maxString = MAX_TEXT, blockedKeys = blockedKeys).readObject()
                 require(operation.whole("seq") == ++sequence)
                 if (sequence == 1 || operation.has("version")) require(operation.whole("version") == 1)
                 tree.apply(operation)
             }
             prefix = jsonLines.substring(0, end)
-            if (sequence == 0) null else AnswerCard(tree.roots.map { it.freeze() }, streaming)
+            if (sequence == 0) null else AnswerCard(tree.roots.map { it.freeze() }, streaming, source = prefix)
         } catch (_: Exception) {
             reset()
             null
@@ -215,7 +233,7 @@ private class CardTree {
     private fun create(id: String, op: JSONObject, parent: Draft?, inline: Boolean = false) {
         require(index.size < MAX_NODES && id !in index && id !in blockedKeys && nodeName.matches(id))
         val kind = op.get("kind") as String
-        require(kind in kinds)
+        require(AnswerKind.from(kind) != null)
         val props = properties(op, kind)
         if (inline && !op.has("props") && op.has("text")) props.put("text", op.get("text") as String)
         val node = Draft(id, kind, props)
@@ -256,108 +274,6 @@ private class CardTree {
         node.children.forEach(::remove)
     }
 }
-
-/** Android's JSONTokener accepts comments, unquoted keys and trailing input. Require unambiguous JSON. */
-private class CardJson(private val source: String) {
-    private var pos = 0
-    private var items = 0
-
-    fun operation(): JSONObject {
-        val result = value(0) as JSONObject
-        skip()
-        require(pos == source.length)
-        return result
-    }
-
-    private fun skip() {
-        while (pos < source.length && source[pos] in " \r\t\n") pos++
-    }
-
-    private fun consume(c: Char): Boolean {
-        skip()
-        if (source.getOrNull(pos) != c) return false
-        pos++
-        return true
-    }
-
-    private fun value(depth: Int): Any {
-        require(depth <= 40 && ++items <= 16_384)
-        skip()
-        return when (source[pos]) {
-            '{' -> {
-                pos++
-                val obj = JSONObject()
-                if (!consume('}')) {
-                    do {
-                        val name = string()
-                        require(name !in blockedKeys && !obj.has(name) && consume(':'))
-                        obj.put(name, value(depth + 1))
-                    } while (consume(','))
-                    require(consume('}'))
-                }
-                obj
-            }
-            '[' -> {
-                pos++
-                val array = JSONArray()
-                if (!consume(']')) {
-                    do { array.put(value(depth + 1)) } while (consume(','))
-                    require(consume(']'))
-                }
-                array
-            }
-            '"' -> string()
-            else -> {
-                val first = pos
-                while (pos < source.length && source[pos] !in " \r\t\n,]}") pos++
-                when (val token = source.substring(first, pos)) {
-                    "true" -> true
-                    "false" -> false
-                    "null" -> JSONObject.NULL
-                    else -> {
-                        require(token.length <= 80 && decimal.matches(token))
-                        token.toIntOrNull() ?: token.toLongOrNull() ?: token.toDouble().also { require(it.isFinite()) }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun string(): String {
-        require(consume('"'))
-        val value = StringBuilder()
-        while (pos < source.length) {
-            val ch = source[pos++]
-            require(ch >= ' ')
-            if (ch == '"') return value.toString().also { require(it.length <= MAX_TEXT) }
-            if (ch != '\\') value.append(ch)
-            else value.append(when (val escaped = source[pos++]) {
-                '"', '\\', '/' -> escaped
-                'b' -> '\b'
-                'f' -> '\u000c'
-                'n' -> '\n'
-                'r' -> '\r'
-                't' -> '\t'
-                'u' -> {
-                    var unit = 0
-                    repeat(4) {
-                        val digit = source[pos++]
-                        require(digit.code < 128)
-                        unit = unit * 16 + digit.digitToInt(16)
-                    }
-                    unit.toChar()
-                }
-                else -> error("escape")
-            })
-        }
-        error("string")
-    }
-
-    private companion object {
-        val decimal = Regex("""-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?""")
-    }
-}
-
 
 private class Formula(
     private val state: Map<String, Any>,

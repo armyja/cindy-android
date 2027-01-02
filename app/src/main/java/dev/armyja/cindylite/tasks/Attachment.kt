@@ -44,15 +44,20 @@ private val textFiles = setOf(".txt", ".md", ".csv", ".json", ".xml", ".yaml", "
     ".kt", ".kts", ".java", ".swift", ".js", ".ts", ".tsx", ".py", ".go", ".rs", ".sh",
     ".html", ".css", ".c", ".cpp", ".h", ".sql", ".diff", ".patch")
 
+internal fun validateAttachmentFile(file: TaskAttachment): String? {
+    if (file.bytes.isEmpty()) return tr(R.string.task_attachment_empty)
+    val name = file.name.trim()
+    val valid = name.isNotEmpty() && name != "." && name != ".." &&
+        name.none { it == '/' || it == '\\' || it == ':' || it.isISOControl() } &&
+        name.toByteArray().size <= TaskAttachment.MAX_NAME_BYTES
+    return if (valid) null else tr(R.string.task_attachment_name_invalid)
+}
+
 internal fun validateAttachments(files: List<TaskAttachment>) {
     require(files.size <= TaskAttachment.MAX_COUNT) { tr(R.string.task_attachment_count) }
     require(files.sumOf { it.bytes.size.toLong() } <= TaskAttachment.MAX_BYTES) { tr(R.string.task_attachment_total_size) }
     for (file in files) {
-        val name = file.name.trim()
-        require(file.bytes.isNotEmpty()) { tr(R.string.task_attachment_empty) }
-        require(name.isNotEmpty() && name != "." && name != ".." &&
-            name.none { it == '/' || it == '\\' || it == ':' || it.isISOControl() } &&
-            name.toByteArray().size <= TaskAttachment.MAX_NAME_BYTES) { tr(R.string.task_attachment_name_invalid) }
+        validateAttachmentFile(file)?.let { throw IllegalArgumentException(it) }
     }
 }
 
@@ -92,7 +97,7 @@ internal suspend fun TaskRpc.enqueueAttachments(
                     .put("originalName", descriptor.getString("name"))
                     .put("mimeType", descriptor.getString("mimeType")))
             } else {
-                documents.put(ref.put("name", descriptor.getString("name"))
+                documents.put(ref.put("name", descriptor.getString("name")).put("mimeType", descriptor.getString("mimeType"))
                     .put("path", descriptor.getString("path")))
             }
         }

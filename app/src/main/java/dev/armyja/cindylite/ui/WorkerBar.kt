@@ -49,7 +49,9 @@ import dev.armyja.cindylite.tasks.TeamApi
 import dev.armyja.cindylite.tasks.WorkerMember
 import dev.armyja.cindylite.tasks.WorkerPreview
 import dev.armyja.cindylite.tasks.WorkerTarget
+import dev.armyja.cindylite.tasks.executionSessionId
 import dev.armyja.cindylite.tasks.resolveOrcaSenders
+import dev.armyja.cindylite.tasks.visibleWorkerHistory
 import dev.armyja.cindylite.tr
 
 internal data class WorkerBarSummary(
@@ -285,9 +287,10 @@ internal fun WorkerPreviewScreen(
     val table = remember(workers, preview.worker.id) {
         workers.ifEmpty { listOf(preview.worker) }
     }
-    val messages = remember(preview.messages, table, preview.worker.id) {
+    val messages = remember(preview.messages, preview.failurePreview, preview.issue, preview.suspended,
+        preview.loading, table, preview.worker.id, preview.liveId, preview.live.isNotEmpty()) {
         val ownName = workerDisplayName(preview.worker)
-        resolveOrcaSenders(preview.messages, table).map { row ->
+        resolveOrcaSenders(preview.visibleWorkerHistory(), table).map { row ->
             when (row.role) {
                 "assistant" -> if (row.author.isNullOrBlank()) row.copy(author = ownName) else row
                 "lead" -> if (row.author.isNullOrBlank()) row.copy(author = tr(R.string.orca_sender_lead)) else row
@@ -296,9 +299,10 @@ internal fun WorkerPreviewScreen(
             }
         }
     }
+    val composerFocus = remember(preview.worker.id) { ComposerFocus() }
     CompositionLocalProvider(LocalChatVisit provides null) {
         Column(
-            Modifier.fillMaxSize().background(colors.background)
+            Modifier.fillMaxSize().background(colors.background).composerPane(composerFocus)
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) {
@@ -341,7 +345,7 @@ internal fun WorkerPreviewScreen(
             }
             HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.55f))
             val issue = preview.issue
-            if (issue != null && preview.messages.isEmpty()) {
+            if (issue != null && messages.isEmpty()) {
                 Column(
                     Modifier.fillMaxWidth().weight(1f).padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -370,7 +374,11 @@ internal fun WorkerPreviewScreen(
                     liveCard = null,
                     liveMessageId = preview.liveId,
                     stateKey = preview.leadSessionId + "/" + preview.worker.id,
-                    workers = table
+                    workers = table,
+                    workerTimeline = true,
+                    olderFailed = preview.cursor != null && preview.cursor == preview.failedBefore,
+                    workReader = controller?.historyWorkReader(preview.token),
+                    workerToken = preview.token
                 )
                 if (issue != null) {
                     Row(
@@ -385,9 +393,24 @@ internal fun WorkerPreviewScreen(
                     }
                 }
             }
+            if (controller != null && issue == null && preview.connected && !preview.suspended) {
+                val state = controller.workerQuestions
+                val session = preview.target.executionSessionId()
+                val host = when (val target = preview.target) {
+                    is WorkerTarget.Local -> controller.computer
+                    is WorkerTarget.Remote -> controller.computers.singleOrNull { it.id == target.deviceId && it.online }
+                    is WorkerTarget.Unavailable -> null
+                }
+                if (state != null && session != null && host != null && host.enabled) {
+                    SessionInteractions(
+                        state, session, host.name, controller.connected && !controller.sending,
+                        allowSetup = true
+                    ) { action -> controller.submitInteraction(state, action) }
+                }
+            }
             WorkerStrip(
                 label = tr(R.string.worker_bar_worker),
-                description = tr(R.string.worker_bar_worker) + " · " + if (preview.loading) {
+                description = tr(R.string.worker_bar_worker) + " · " + if (preview.loading && preview.messages.isEmpty()) {
                     tr(R.string.worker_loading)
                 } else {
                     workerStatusText(preview.worker.status)
@@ -395,7 +418,7 @@ internal fun WorkerPreviewScreen(
                 onClick = onBack,
                 modifier = Modifier.padding(start = 10.dp, top = 4.dp, bottom = 6.dp)
             )
-            if (controller != null) WorkerIntervention(controller, preview)
+            if (controller != null) Column(Modifier.composerEditor(composerFocus)) { WorkerIntervention(controller, preview) }
         }
     }
 }

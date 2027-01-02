@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="am_invalid_source">Invalid media source</string>
+    <string name="am_external_unsupported">External links cannot be loaded directly</string>
+    <string name="am_unavailable">Connect your computer to view this media</string>
+    <string name="am_load_failed">Could not load</string>
+    <string name="am_annotate_readonly">Annotations are view-only</string>
+</resources>

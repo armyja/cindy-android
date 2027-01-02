@@ -19,7 +19,9 @@ data class TeamModel(
     internal val defaultEffort: String = "",
     internal val efforts: List<String> = emptyList(),
     internal val effort: String? = null,
-    internal val providerIcon: ProviderIconInfo = providerIconInfo(providerId, providerName)
+    internal val providerIcon: ProviderIconInfo = providerIconInfo(providerId, providerName),
+    val favoriteSource: FavoriteSource? = null,
+    val favoriteFast: FavoriteFast? = null
 )
 
 internal val teamDeviceId = Regex("[A-Za-z0-9_.:-]{1,128}")
@@ -70,6 +72,7 @@ internal suspend fun readTeamModelsForDevice(rpc: TaskRpc, deviceId: String): Li
                 provider.optBoolean("subscriptionPoolAlias") || id.startsWith("acp-plugin:")) continue
             val name = provider.string("name") ?: provider.string("displayName") ?: id
             val icon = providerIconInfo(id, name, provider.string("logoKind"), provider.string("customIcon"))
+            val favoriteSource = catalogFavoriteSource(id, provider)
             val routes = provider.optJSONObject("routing") ?: continue
             val declared = provider.optJSONArray("agents")
             for (agent in agents) {
@@ -88,7 +91,7 @@ internal suspend fun readTeamModelsForDevice(rpc: TaskRpc, deviceId: String): Li
                     choices.add(TeamModel(agent, id, name, model,
                         entry.string("name") ?: entry.string("displayName") ?: model, deviceId,
                         defaultEffort = entry.string("defaultEffort")?.takeIf { it in levels }.orEmpty(),
-                        efforts = levels, providerIcon = icon))
+                        efforts = levels, providerIcon = icon, favoriteSource = favoriteSource))
                 }
             }
         }
@@ -114,7 +117,8 @@ private suspend fun TaskRpc.pluginTeamModels(deviceId: String, agents: List<Stri
         TeamModel(
             agent = "acp", providerId = option.providerId, providerName = option.providerName,
             model = option.model, label = option.label, deviceId = deviceId,
-            defaultEffort = option.defaultEffort, efforts = option.efforts, providerIcon = option.providerIcon
+            defaultEffort = option.defaultEffort, efforts = option.efforts, providerIcon = option.providerIcon,
+            favoriteSource = option.favoriteSource, favoriteFast = option.favoriteFast
         )
     }
     if (candidates.isEmpty()) return emptyList()

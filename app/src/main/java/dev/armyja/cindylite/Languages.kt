@@ -7,17 +7,26 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
 import android.os.LocaleList
+import androidx.annotation.PluralsRes
 import androidx.annotation.StringRes
+import androidx.core.content.edit
 import org.xmlpull.v1.XmlPullParser
 import java.util.Locale
 
-internal class Catalogue(val tag: String, val text: (Int, Array<out Any?>) -> String)
+internal class Catalogue(
+    val tag: String,
+    val text: (Int, Array<out Any?>) -> String,
+    val quantity: (Int, Int, Array<out Any?>) -> String
+)
 
 // Background operations such as link and sign-in failures have no Compose scope.
 // Publish the language and the resolver together, without retaining an Activity.
 @Volatile internal lateinit var catalogue: Catalogue
 
 internal fun tr(@StringRes id: Int, vararg args: Any?): String = catalogue.text(id, args)
+// The quantity selects the plural and is always the first formatting argument.
+internal fun trCount(@PluralsRes id: Int, count: Int, vararg args: Any?): String =
+    catalogue.quantity(id, count, args)
 internal fun uiLanguageTag() = catalogue.tag
 
 internal fun Context.appLanguage(): String = if (Build.VERSION.SDK_INT >= 33) {
@@ -40,7 +49,7 @@ internal fun Activity.selectLanguage(tag: String) {
     if (Build.VERSION.SDK_INT >= 33) {
         getSystemService(LocaleManager::class.java).applicationLocales = LocaleList.forLanguageTags(tag)
     } else {
-        getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putString("language", tag).apply()
+        getSharedPreferences("settings", Context.MODE_PRIVATE).edit { putString("language", tag) }
         (application as LiteApplication).reload()
         recreate()
     }
@@ -78,8 +87,8 @@ class LiteApplication : Application() {
                 ?: supported.firstOrNull { Locale.forLanguageTag(it).language == locale.language }
         } ?: supported.first()
         val strings = forLanguage(tag).resources
-        catalogue = Catalogue(tag) { id, args ->
+        catalogue = Catalogue(tag, text = { id, args ->
             if (args.isEmpty()) strings.getString(id) else strings.getString(id, *args)
-        }
+        }, quantity = { id, count, args -> strings.getQuantityString(id, count, count, *args) })
     }
 }

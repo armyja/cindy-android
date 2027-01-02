@@ -1,8 +1,11 @@
 package dev.armyja.cindylite.benchmark
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import dev.armyja.cindylite.ui.BoardRefresh
+import dev.armyja.cindylite.ui.LocalContinuousMotion
+import dev.armyja.cindylite.ui.ListTransition
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -79,8 +82,10 @@ internal fun OfflineRoster() {
     }
     var people by remember { mutableStateOf(true) }
     var groups by remember { mutableStateOf(true) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    val motion = LocalContinuousMotion.current
+    var refreshes by remember { mutableIntStateOf(0) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("离线伙伴未读样例", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = {
                 cloudRead = false
@@ -88,42 +93,68 @@ internal fun OfflineRoster() {
                 note = "已重置离线样例"
             }) { Text("重置样例") }
         }
-        Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(note, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
-        ListSectionHeader("伙伴", rows.size, !people, false) { people = !people }
-        if (people) rows.forEachIndexed { index, row ->
-            RosterRow(index, rows.size, row.title, row.detail, false, row.unread, row.avatar,
-                stamp = dates.stamp(morning.takeIf { row.messageAt != null }, day),
-                onLongClick = { note = "Long press " + row.title }) {
-                when {
-                    row.actor != null -> {
-                        if (!cloudRead) {
-                            cloudRead = true
-                            note = "已模拟云端确认已读：${row.title}（本地旧主聊游标同步抑制）"
-                        } else note = "${row.title} 已是已读状态"
+        BoardRefresh(onRefresh = {
+            refreshes++
+            kotlinx.coroutines.delay(2000)
+            note = "已刷新 $refreshes 次"
+        }) {
+            LazyColumn(Modifier.fillMaxSize(), overscrollEffect = null) {
+                item(key = "section/buddies") {
+                    ListTransition(motion) {
+                        ListSectionHeader("伙伴", rows.size, !people, motion) { people = !people }
                     }
-                    row.buddy?.id == "offline-topic" -> {
-                        if (!topicRead) {
-                            topicRead = true
-                            note = "已模拟话题已读：${row.title}"
-                        } else note = "${row.title} 已是已读状态"
+                }
+                if (people) itemsIndexed(rows, key = { _, row -> row.key }) { index, row ->
+                    ListTransition(motion) {
+                        RosterRow(index, rows.size, row.title, row.detail, false, row.unread, row.avatar,
+                            stamp = dates.stamp(morning.takeIf { row.messageAt != null }, day),
+                            onLongClick = { note = "Long press " + row.title }) {
+                            when {
+                                row.actor != null -> {
+                                    if (!cloudRead) {
+                                        cloudRead = true
+                                        note = "已模拟云端确认已读：${row.title}（本地旧主聊游标同步抑制）"
+                                    } else note = "${row.title} 已是已读状态"
+                                }
+                                row.buddy?.id == "offline-topic" -> {
+                                    if (!topicRead) {
+                                        topicRead = true
+                                        note = "已模拟话题已读：${row.title}"
+                                    } else note = "${row.title} 已是已读状态"
+                                }
+                                row.buddy?.id == "offline-reader" -> {
+                                    note = "任务未读留在任务页，不点亮伙伴主行或伙伴 Tab"
+                                }
+                                row.unread -> {
+                                    note = "该伙伴仍有未读消息"
+                                }
+                                else -> note = "${row.title} 已是已读状态"
+                            }
+                        }
                     }
-                    row.buddy?.id == "offline-reader" -> {
-                        note = "任务未读留在任务页，不点亮伙伴主行或伙伴 Tab"
+                }
+                item(key = "section/groups") {
+                    ListTransition(motion) {
+                        ListSectionHeader("群聊", 2, !groups, motion) { groups = !groups }
                     }
-                    row.unread -> {
-                        note = "该伙伴仍有未读消息"
+                }
+                if (groups) {
+                    item(key = "group/1") {
+                        ListTransition(motion) {
+                            RosterRow(0, 2, "设计讨论", "下一版改动已确认", true, true,
+                                stamp = dates.stamp(morning.minusDays(1), day)) { note = "Group" }
+                        }
                     }
-                    else -> note = "${row.title} 已是已读状态"
+                    item(key = "group/2") {
+                        ListTransition(motion) {
+                            RosterRow(1, 2, "名字很长的测试群聊用于检查年份时间还有未读点的位置", "已归档", true, false,
+                                stamp = dates.stamp(morning.minusYears(1), day)) { note = "Older" }
+                        }
+                    }
                 }
             }
-        }
-        ListSectionHeader("群聊", 2, !groups, false) { groups = !groups }
-        if (groups) {
-            RosterRow(0, 2, "设计讨论", "下一版改动已确认", true, true,
-                stamp = dates.stamp(morning.minusDays(1), day)) { note = "Group" }
-            RosterRow(1, 2, "名字很长的测试群聊用于检查年份时间还有未读点的位置", "已归档", true, false,
-                stamp = dates.stamp(morning.minusYears(1), day)) { note = "Older" }
         }
     }
 }

@@ -176,7 +176,7 @@ internal object BoardArchive {
                 .put("dir", task.workingDir?.takeIf { it.length <= 1024 })
                 .put("agent", task.agent.take(64)).put("model", task.model.take(256))
                 .put("updated", task.updatedAt).put("running", task.running)
-                .put("preview", line(task.preview, 180))
+                .put("preview", if (task.transientToolPreview) "" else line(task.preview, 180))
                 .put("provider", task.providerId?.takeIf(::validId)).put("effort", task.effort?.take(64))
                 .put("input", task.needsInput).put("done", task.completed)
                 .put("buddy", task.buddyId?.takeIf(::validId)).put("name", task.buddyName?.let { line(it, 80) })
@@ -209,7 +209,7 @@ internal object BoardArchive {
             if (validId(id)) runBudget.read(it)?.let { runs -> unread[id] = runs }
             Task(id = id, title = it.getString("title"), workingDir = it.string("dir"),
                 agent = it.getString("agent"), model = it.getString("model"), updatedAt = it.getLong("updated"),
-                running = it.getBoolean("running"), preview = it.getString("preview"),
+                running = it.getBoolean("running"), preview = previewLine(it.getString("preview")),
                 providerId = it.string("provider"), effort = it.string("effort"),
                 needsInput = it.getBoolean("input"), completed = it.getBoolean("done"),
                 buddyId = it.string("buddy"), buddyName = it.string("name"), pinnedAt = it.millis("pinned"),

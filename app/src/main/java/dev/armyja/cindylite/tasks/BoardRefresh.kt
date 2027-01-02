@@ -36,6 +36,29 @@ internal class BoardRefreshWindow {
     fun expired(now: Long) = full?.let { now - it >= 60_000L } == true
 }
 
+internal fun archiveReadAllowed(
+    expectedOwner: String,
+    currentOwner: String?,
+    expectedProtocol: Boolean,
+    currentProtocol: Boolean,
+    expectedGeneration: Long,
+    currentGeneration: Long,
+    expectedScope: String,
+    currentScope: String,
+    onTasksTab: Boolean,
+    sourceWantsArchive: Boolean,
+    hasTarget: Boolean,
+    signingOut: Boolean
+): Boolean =
+    !signingOut &&
+        onTasksTab &&
+        sourceWantsArchive &&
+        hasTarget &&
+        currentOwner == expectedOwner &&
+        currentProtocol == expectedProtocol &&
+        currentGeneration == expectedGeneration &&
+        currentScope == expectedScope
+
 internal data class BoardFailure(val computer: Computer, val fault: BoardFault)
 
 internal fun List<BoardFailure>.summary(cached: List<BoardSnapshot>): String =
@@ -131,6 +154,7 @@ internal suspend fun WorkspaceApi.enrichBoard(
     sessions: List<Task>,
     known: List<Buddy>,
     previous: BoardSnapshot? = null,
+    onAlerts: (TaskAlerts) -> Unit = {},
     onRoster: (List<Buddy>) -> Unit
 ): BoardSnapshot = coroutineScope {
     val alerts = async { boardAlerts(sessions, known, previous) }
@@ -144,7 +168,7 @@ internal suspend fun WorkspaceApi.enrichBoard(
     }
     currentCoroutineContext().ensureActive()
     val people = refreshed?.also(onRoster) ?: known
-    val pending = alerts.await()
+    val pending = alerts.await().also(onAlerts)
     val rows = attribute(sessions + pending.extraTasks, people)
     BoardSnapshot(pc, rows, pending.items, pending.incomplete, pending.unreadRuns).withoutPrivateRooms(people)
 }

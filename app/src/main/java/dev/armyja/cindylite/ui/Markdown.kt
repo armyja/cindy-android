@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
@@ -24,8 +25,8 @@ import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.TaskReference
-import dev.armyja.cindylite.tasks.computerPath
-import dev.armyja.cindylite.tasks.computerLinkPath
+import dev.armyja.cindylite.tasks.PathSpans
+import dev.armyja.cindylite.tasks.chatPath
 import dev.armyja.cindylite.tasks.parseTaskReference
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -43,10 +44,18 @@ internal sealed interface Block {
 private val rule = Regex(":?-+:?")
 private val bullet = Regex("""^(\s*)[-*+]\s+(.*)$""")
 private const val taskPrefix = """(?:cindy|xdt-maker)://session/"""
-private const val computerPrefix = """(?:/|~[\\/]|[A-Za-z]:[\\/]|file:///)"""
 private const val webPrefix = """(?i:https?://|www\.)"""
-// Possessive runs keep an unfinished streaming link linear in the length of its target.
-private const val webTarget = """$webPrefix[^\s()<>]++(?:\([^\s()<>]*+\)[^\s()<>]*+)*+"""
+// Consume the entire link before validating its destination. Keep rejected labels and
+// targets out of the bare-path scanner. The buddy token has its own label escaping.
+private const val linkTitle = """(?:"(?:[^"\\\r\n]++|\\.)*+"|'(?:[^'\\\r\n]++|\\.)*+'|\([^()\r\n]*+\))"""
+private const val plainTarget = """(?:[^()<> \t\r\n]++|\([^()\r\n]*+\)|[ \t]++(?!["']))++"""
+private const val markdownLink =
+    """\[([^\[\]\r\n]++)]\([ \t]*+((?!cindy://bot/)(?:<[^<>\r\n]++>|$plainTarget)(?:[ \t]++$linkTitle)?+)[ \t]*+\)"""
+private val trailingTitle = Regex("""(?<=\S)[ \t]++$linkTitle$""")
+// An unfinished destination at the stream tail may display its label, never a clickable prefix.
+private val pendingPath = Regex(
+    """\[([^\[\]\r\n]++)]\([ \t]*+<?(?:(?i:file://)|xdt-file://|(?:~|\.{0,2}|[A-Za-z]:)[\\/])[^\[\])\r\n]*+$"""
+)
 // Consume code as a unit before looking for a closing emphasis marker. Operators
 // and underscores inside a literal are data. Possessive runs avoid backtracking
 // through a partially streamed line when the closing delimiter is still missing.
@@ -55,7 +64,7 @@ private const val starBody = """(?:$codeToken|[^*`\n]++|`)++"""
 private const val strikeBody = """(?:$codeToken|[^~`\n]++|`)++"""
 private const val underscoreBody = """(?:$codeToken|[^_`\n]++|`)++"""
 private const val basicPattern =
-    """\*\*($starBody)\*\*|($codeToken)|\[([^\]\n]+)]\(($webTarget|<$webPrefix[^\s<>]++>|$taskPrefix[^\s)]+|$computerPrefix[^\s)]*|<$computerPrefix[^<>\r\n]*>)\)""" +
+    """\*\*($starBody)\*\*|($codeToken)|$markdownLink""" +
         """|~~($strikeBody)~~|(?<!\*)\*($starBody)\*(?!\*)|__($underscoreBody)__""" +
         """|(?<![A-Za-z0-9._~:/?=&@#%+\\-])($taskPrefix[A-Za-z0-9._~:/?=&@#%+!;,-]+)"""
 private val basicTokens = Regex(basicPattern)
@@ -113,26 +122,46 @@ internal fun MatchResult.webLink(): WebLink? {
     return WebLink(label, parsed.toString(), if (bare == null) "" else raw.substring(label.length))
 }
 
-internal fun folderDestination(value: String): String? =
-    if (value.startsWith('<') && value.endsWith('>')) computerPath(value.substring(1, value.lastIndex))
-    else computerLinkPath(value)
+private fun String.pathDestination(): String {
+    val value = trim(' ', '\t')
+    val title = when (value.lastOrNull()) {
+        '"', '\'', ')' -> trailingTitle.find(value)
+        else -> null
+    }
+    val target = if (title == null) value else value.take(title.range.first)
+    return target.removeSurrounding("<", ">").trim(' ', '\t')
+}
+
+internal fun folderDestination(value: String): String? {
+    val target = value.pathDestination()
+    // A private room can open an explicit local path, never a task's delivery reference.
+    return if (target.startsWith("xdt-file:")) null else chatPath(target, null)
+}
 
 private fun String.hasMessageLink() = "](" in this || mayHaveWebLink()
 
 @Composable
 internal fun userBody(value: String, startsInCode: Boolean = false): AnnotatedString {
     val links = value.hasMessageLink()
+    val row = LocalPathRow.current
     if (links || '`' in value) {
         val body = styledText(value, insideCell = !links, startsInCode = startsInCode)
-        if (body.hasLinkAnnotations(0, body.length) || "](cindy://bot/" in value ||
+        if (row != null || "](" in value || body.hasLinkAnnotations(0, body.length) ||
             body.spanStyles.any { it.item.fontFamily == FontFamily.Monospace }) return body
     }
-    return remember(value) { AnnotatedString(value) }
+    if (row?.scope?.checks != null && !startsInCode) {
+        return remember(value, row.scope.workdir) {
+            val paths = PathSpans(row.scope.workdir)
+            paths.prose(value, 0, value.length, 0)
+            PathText(AnnotatedString(value), paths.spans)
+        }.linked()
+    }
+    return groupMentionText(remember(value) { AnnotatedString(value) })
 }
 
-/** Keep a short unfinished span in the mutable tail of a streamed message.
- * A frozen fragment cannot acquire its closing marker from the next fragment.
- * Scan at most one chunk and never reduce its size by more than half. */
+/** A frozen fragment cannot acquire its closing marker from the next fragment.
+ * Keep short spans in the mutable tail. For a long link look ahead by at most one
+ * destination and a short label, including one excess character for rejection. */
 internal fun inlineBoundary(text: String, start: Int, end: Int): Int {
     if (end >= text.length || text[end] == '\n' || end <= start + 1) return end
     var i = end
@@ -140,6 +169,7 @@ internal fun inlineBoundary(text: String, start: Int, end: Int): Int {
     var strong = -1
     var code = -1
     var ticks = 0
+    var bracket = -1
     while (i < end) {
         val c = text[i]
         if (c == '`') {
@@ -153,9 +183,23 @@ internal fun inlineBoundary(text: String, start: Int, end: Int): Int {
             if (strong == -1) strong = i
             else if (text[strong] == c && i + 1 < end) strong = -1
             i += 2
-        } else i++
+        } else {
+            if (code == -1 && c == '[') bracket = i
+            i++
+        }
     }
     val floor = start + (end - start) / 2
+    if (bracket >= 0 && strong !in floor until bracket) {
+        val limit = bracket + minOf(text.length - bracket, MAX_WEB_URL + 513)
+        val candidate = text.substring(bracket, limit)
+        val token = inlineTokens.matchAt(candidate, 0)
+        if (token != null && token.range.last >= end - bracket) return bracket + token.range.last + 1
+        if (token == null && limit == text.length && '\n' !in candidate) {
+            val close = candidate.indexOf(']')
+            if ((close == -1 || close == candidate.lastIndex) && candidate.length <= 512 ||
+                close > 0 && candidate.getOrNull(close + 1) == '(' && candidate.indexOf(')', close + 2) < 0) return limit
+        }
+    }
     return when {
         strong >= floor -> strong
         code >= floor -> code
@@ -273,12 +317,13 @@ internal fun inlineCodeStyle(foreground: Color) = SpanStyle(
 )
 
 internal fun AnnotatedString.Builder.appendMarkdownLine(
-    line: String, code: SpanStyle, appendLink: (MatchResult) -> Unit
+    line: String, code: SpanStyle, paths: PathSpans? = null, appendLink: (MatchResult) -> Unit
 ) {
     fun spans(text: String, depth: Int) {
         val tokens = if (text.mayHaveWebLink()) inlineTokens else basicTokens
         var cursor = 0
         for (match in tokens.findAll(text)) {
+            paths?.prose(text, cursor, match.range.first, length)
             append(text, cursor, match.range.first)
             val groups = match.groups
             val literal = groups[2]?.value
@@ -286,6 +331,7 @@ internal fun AnnotatedString.Builder.appendMarkdownLine(
             when {
                 literal != null -> withStyle(code) {
                     val ticks = if (literal.startsWith("``")) 2 else 1
+                    paths?.add(length, length + literal.length - ticks * 2, literal.substring(ticks, literal.length - ticks))
                     append(literal, ticks, literal.length - ticks)
                 }
                 content != null -> {
@@ -297,7 +343,10 @@ internal fun AnnotatedString.Builder.appendMarkdownLine(
                     val body = content.value
                     withStyle(style) {
                         if (depth < 3 && ('`' in body || body.hasMessageLink())) spans(body, depth + 1)
-                        else append(body)
+                        else {
+                            paths?.prose(body, 0, body.length, length)
+                            append(body)
+                        }
                     }
                 }
                 groups.size > 10 && groups[10] != null -> withStyle(SpanStyle(fontWeight = FontWeight.Medium)) {
@@ -308,9 +357,24 @@ internal fun AnnotatedString.Builder.appendMarkdownLine(
             }
             cursor = match.range.last + 1
         }
-        append(text, cursor, text.length)
+        val pending = if (text.indexOf("](", cursor) >= 0) pendingPath.find(text, cursor) else null
+        val end = pending?.range?.first ?: text.length
+        paths?.prose(text, cursor, end, length)
+        append(text, cursor, end)
+        if (pending != null) append(pending.groupValues[1])
     }
     spans(line, 0)
+}
+
+/** Verification only adds an interaction to this range. Its text never changes. */
+internal fun AnnotatedString.Builder.appendPathLink(
+    paths: PathSpans?, label: String, destination: String,
+    roomLink: ((String) -> LinkAnnotation.Clickable)? = null
+) {
+    val start = length
+    append(label)
+    if (paths != null) paths.add(start, length, destination.pathDestination())
+    else if (roomLink != null) folderDestination(destination)?.let { addLink(roomLink(it), start, length) }
 }
 
 @Composable
@@ -321,10 +385,18 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
     val jump = rememberUpdatedState(LocalTaskJump.current)
     val openFolder = rememberUpdatedState(LocalOpenFolder.current)
     val folders = openFolder.value != null
-    return remember(value, insideCell, colors, uri, ctx, startsInCode, folders, LocalConfiguration.current.locales) {
-        buildAnnotatedString {
+    val row = LocalPathRow.current
+    val task = LocalTaskPaths.current != null
+    val styled = remember(value, insideCell, colors, uri, ctx, startsInCode, folders, LocalConfiguration.current.locales,
+        row?.scope, task) {
+        val paths = row?.takeIf { it.scope.checks != null }?.let { PathSpans(it.scope.workdir) }
+        val result = buildAnnotatedString {
             val link = TextLinkStyles(SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline))
             val code = inlineCodeStyle(colors.onSurfaceVariant)
+            // Even when there is no row verifier, a task must never use the private-room shortcut.
+            val roomLink: ((String) -> LinkAnnotation.Clickable)? = if (task || !folders) null else { path ->
+                LinkAnnotation.Clickable("folder", link) { openFolder.value?.invoke(path) }
+            }
             fun messageLink(match: MatchResult) {
                 val groups = match.groups
                 val bare = groups[8]?.value
@@ -342,11 +414,7 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
                     }
                     groups.size > 9 && groups[9] != null -> append(match.value)
                     destination != null && !destination.startsWith("cindy:") && !destination.startsWith("xdt-maker:") -> {
-                        val path = if (folders) folderDestination(destination) else null
-                        if (path == null) append(match.value)
-                        else withLink(LinkAnnotation.Clickable("folder", link) { openFolder.value?.invoke(path) }) {
-                            append(groups[3]!!.value)
-                        }
+                        appendPathLink(paths, groups[3]!!.value, destination, roomLink)
                     }
                     bare != null || destination != null -> {
                         val url = bare?.trimEnd('.', ',', ';', ':', '!', '?') ?: destination.orEmpty()
@@ -395,11 +463,13 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
                         }
                     }
                 }
-                appendMarkdownLine(line, code, ::messageLink)
+                appendMarkdownLine(line, code, paths, ::messageLink)
                 if (heading || quote) pop()
             }
         }
+        PathText(result, paths?.spans.orEmpty())
     }
+    return groupMentionText(styled.linked())
 }
 
 // Compose expands a link to the minimum button height by default. In a paragraph that
@@ -423,9 +493,9 @@ internal fun InlineLinkTargets(value: AnnotatedString, content: @Composable () -
 internal fun CellMarkdown(value: String, align: TextAlign, header: Boolean) {
     val content = if (LocalCardPlainText.current) AnnotatedString(value) else styledText(value, true)
     InlineLinkTargets(content) {
-        Text(content, Modifier.fillMaxWidth(), textAlign = align,
+        MessageText(content, Modifier.fillMaxWidth(), style = LocalTextStyle.current.copy(textAlign = align,
             fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
-            fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurface)
+            fontSize = 13.sp, lineHeight = 18.sp), color = MaterialTheme.colorScheme.onSurface)
     }
 }
 
@@ -439,35 +509,173 @@ internal fun ReplyPreview(source: String) {
         null -> AnnotatedString(source)
     }
     InlineLinkTargets(preview) {
-        Text(preview, color = MaterialTheme.colorScheme.onSurface, fontSize = 15.sp,
-            lineHeight = 22.sp, letterSpacing = 0.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        MessageText(preview, color = MaterialTheme.colorScheme.onSurface, style = MarkdownBodyTextStyle,
+            maxLines = 3, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Keep streaming, preview and persisted paragraphs on the same metrics at fractional densities. */
+internal val MarkdownBodyTextStyle = TextStyle(
+    fontSize = 15.sp,
+    lineHeight = 22.sp,
+    letterSpacing = 0.sp,
+    fontWeight = FontWeight.Normal,
+    fontStyle = FontStyle.Normal
+)
+
+/** Shared vertical gap between Markdown blocks; never applied above the first block. */
+internal val MarkdownBlockSpacing = 5.dp
+
+@Composable
+private fun MarkdownCodeBlock(value: String, lang: String, maxLines: Int = Int.MAX_VALUE) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth()
+        .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp)).padding(10.dp)) {
+        if (lang.isNotBlank()) Text(lang, color = colors.primary, style = MaterialTheme.typography.labelSmall)
+        Text(value, Modifier.horizontalScroll(rememberScrollState()),
+            fontFamily = FontFamily.Monospace,
+            fontSize = 13.sp, lineHeight = 19.sp, color = colors.onSurface,
+            maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+// Give completed paragraphs a skippable boundary. Growing the last block should
+// not rebuild link handlers and text styles for each earlier block in the chunk.
+@Composable
+private fun CompletedParagraph(value: String, error: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val paragraph = styledText(value, false)
+    InlineLinkTargets(paragraph) {
+        MessageText(paragraph, style = MarkdownBodyTextStyle.copy(
+            color = if (error) colors.error else colors.onSurface
+        ))
     }
 }
 
 @Composable
 internal fun MarkdownBody(source: String, startsInCode: Boolean, error: Boolean, motion: ProseMotion? = null) {
     val blocks = remember(source, startsInCode) { markdownBlocks(source, startsInCode) }
-    val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MarkdownBlockSpacing)) {
         for (block in blocks) when (block) {
             is Block.Prose -> {
-                val paragraph = styledText(block.value, false)
                 if (motion != null && !error && block === blocks.last()) key(block.offset) {
-                    SmoothProse(paragraph, motion)
-                } else InlineLinkTargets(paragraph) {
-                    Text(paragraph, color = if (error) colors.error else colors.onSurface,
-                        fontSize = 15.sp, lineHeight = 22.sp, letterSpacing = 0.sp)
-                }
+                    SmoothProse(styledText(block.value, false), motion)
+                } else CompletedParagraph(block.value, error)
             }
             is Block.Grid -> Box {
                 MarkdownTable(block.columns, block.rows, block.align)
             }
-            is Block.Code -> Column(Modifier.fillMaxWidth()
-                .background(colors.surfaceContainerHigh, RoundedCornerShape(12.dp)).padding(10.dp)) {
-                if (block.lang.isNotBlank()) Text(block.lang, color = colors.primary, style = MaterialTheme.typography.labelSmall)
-                Text(block.value, Modifier.horizontalScroll(rememberScrollState()),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp, lineHeight = 19.sp, color = colors.onSurface)
+            is Block.Code -> MarkdownCodeBlock(block.value, block.lang)
+        }
+    }
+}
+
+private sealed interface PreviewPrepared {
+    data class Prose(val text: AnnotatedString) : PreviewPrepared
+    data class Code(val value: String, val lang: String) : PreviewPrepared
+    data class Grid(val columns: List<String>, val rows: List<List<String>>, val align: List<TextAlign>) : PreviewPrepared
+}
+
+private sealed interface PreviewShown {
+    data class Prose(val text: AnnotatedString, val maxLines: Int) : PreviewShown
+    data class Code(val value: String, val lang: String, val maxLines: Int) : PreviewShown
+    data class Grid(val columns: List<String>, val rows: List<List<String>>, val align: List<TextAlign>) : PreviewShown
+}
+
+private data class PreviewPlan(val shown: List<PreviewShown>, val overflow: Boolean)
+
+private fun previewPlan(
+    blocks: List<PreviewPrepared>,
+    measurer: TextMeasurer,
+    constraints: Constraints,
+    maxLines: Int,
+    truncated: Boolean
+): PreviewPlan {
+    var remaining = maxLines.coerceAtLeast(1)
+    var overflow = truncated
+    val shown = ArrayList<PreviewShown>(blocks.size)
+    for (block in blocks) {
+        if (remaining <= 0) {
+            overflow = true
+            break
+        }
+        when (block) {
+            is PreviewPrepared.Prose -> {
+                val layout = measurer.measure(
+                    text = block.text,
+                    style = MarkdownBodyTextStyle,
+                    overflow = TextOverflow.Ellipsis,
+                    maxLines = remaining,
+                    constraints = constraints
+                )
+                val lines = layout.lineCount.coerceAtLeast(1)
+                val allowed = minOf(remaining, lines)
+                shown += PreviewShown.Prose(block.text, allowed)
+                remaining -= allowed
+                if (layout.hasVisualOverflow) {
+                    overflow = true
+                    remaining = 0
+                }
+            }
+            is PreviewPrepared.Code -> {
+                val lines = block.value.lines().size.coerceAtLeast(1)
+                val allowed = minOf(remaining, lines)
+                shown += PreviewShown.Code(block.value, block.lang, allowed)
+                remaining -= allowed
+                if (lines > allowed) overflow = true
+            }
+            is PreviewPrepared.Grid -> {
+                val headerLines = 1
+                val allowedRows = minOf(block.rows.size, (remaining - headerLines).coerceAtLeast(0))
+                shown += PreviewShown.Grid(block.columns, block.rows.take(allowedRows), block.align)
+                remaining -= headerLines + allowedRows
+                if (allowedRows < block.rows.size) overflow = true
+            }
+        }
+    }
+    return PreviewPlan(shown, overflow)
+}
+
+/**
+ * Collapsed Markdown preview using the exact paragraph block model and inline spans as
+ * [MarkdownBody], but parsing only a bounded leading slice and measuring/composing only the
+ * blocks needed for [maxLines]. Links, selection and body tap handling remain in the caller.
+ */
+@Composable
+internal fun MarkdownPreviewBody(
+    source: String,
+    startsInCode: Boolean,
+    maxLines: Int,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    onOverflowChange: (Boolean) -> Unit
+) {
+    val slice = remember(source, startsInCode) { markdownPreviewSlice(source, startsInCode) }
+    val blocks = remember(slice, startsInCode) { markdownBlocks(slice.text, startsInCode) }
+    val measurer = rememberTextMeasurer()
+    val prepared = ArrayList<PreviewPrepared>(blocks.size)
+    for (block in blocks) {
+        when (block) {
+            is Block.Prose -> prepared += PreviewPrepared.Prose(styledText(block.value, false))
+            is Block.Code -> prepared += PreviewPrepared.Code(block.value, block.lang)
+            is Block.Grid -> prepared += PreviewPrepared.Grid(block.columns, block.rows, block.align)
+        }
+    }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val widthPx = constraints.maxWidth
+        val measureConstraints = if (constraints.hasBoundedWidth) Constraints(maxWidth = widthPx) else Constraints()
+        val plan = remember(prepared, measurer, measureConstraints, maxLines, slice.truncated) {
+            previewPlan(prepared, measurer, measureConstraints, maxLines, slice.truncated)
+        }
+        SideEffect { onOverflowChange(plan.overflow) }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MarkdownBlockSpacing)) {
+            for (item in plan.shown) when (item) {
+                is PreviewShown.Prose -> InlineLinkTargets(item.text) {
+                    Text(item.text, style = MarkdownBodyTextStyle.copy(color = color),
+                        maxLines = item.maxLines, overflow = TextOverflow.Ellipsis)
+                }
+                is PreviewShown.Code -> MarkdownCodeBlock(item.value, item.lang, item.maxLines)
+                is PreviewShown.Grid -> MarkdownTable(item.columns, item.rows, item.align)
             }
         }
     }

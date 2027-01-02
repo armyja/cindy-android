@@ -20,6 +20,7 @@ internal suspend fun TaskRpc.markTaskRead(
     sessionId: String,
     phase: String,
     completionToken: String? = null,
+    confirmRevision: (() -> Boolean)? = null,
     current: () -> Boolean,
 ): Boolean {
     if (!sessionId.validReceiptKey(512) || phase != "completed" && phase != "error") return false
@@ -29,19 +30,25 @@ internal suspend fun TaskRpc.markTaskRead(
         if (!completionToken.validReceiptKey(128)) return false
         args.put(completionToken)
     }
-    return sendReadReceipt("notification:clear-session-attention", args, current)
+    // Only a receipt for a specific revision can outlive the visible message.
+    val confirm = if (phase == "completed" && completionToken != null) confirmRevision else null
+    return sendReadReceipt("notification:clear-session-attention", args, current, confirm ?: current)
 }
 
-internal suspend fun TaskRpc.markScheduleRunRead(runId: String, current: () -> Boolean): Boolean {
+internal suspend fun TaskRpc.markScheduleRunRead(
+    runId: String, confirmRun: (() -> Boolean)? = null, current: () -> Boolean
+): Boolean {
     if (!runId.validReceiptKey(256)) return false
-    return sendReadReceipt("maker:schedule:mark-run-read", JSONArray().put(runId), current)
+    return sendReadReceipt("maker:schedule:mark-run-read", JSONArray().put(runId), current, confirmRun ?: current)
 }
 
 /** Both methods return void, even for a superseded revision. The next activity snapshot wins. */
-private suspend fun TaskRpc.sendReadReceipt(channel: String, args: JSONArray, current: () -> Boolean): Boolean {
+private suspend fun TaskRpc.sendReadReceipt(
+    channel: String, args: JSONArray, current: () -> Boolean, confirm: () -> Boolean
+): Boolean {
     currentCoroutineContext().ensureActive()
     if (!current()) return false
     val receipt = invoke(channel, args)
     currentCoroutineContext().ensureActive()
-    return current() && (receipt == null || receipt === JSONObject.NULL || receipt === Unit)
+    return confirm() && (receipt == null || receipt === JSONObject.NULL || receipt === Unit)
 }

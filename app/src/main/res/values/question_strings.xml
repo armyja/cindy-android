@@ -17,9 +17,15 @@
     <string name="question_note">补充说明（可选）</string>
     <string name="question_answer">你的回答</string>
     <string name="question_other">或自行作答</string>
-    <string name="question_length">回答长度需为 %1$d 至 %2$d 个字符</string>
-    <string name="question_min">至少输入 %1$d 个字符</string>
-    <string name="question_max">最多输入 %1$d 个字符</string>
+    <plurals name="question_length">
+        <item quantity="other">回答长度需为 %2$d 至 %1$d 个字符</item>
+    </plurals>
+    <plurals name="question_min">
+        <item quantity="other">至少输入 %1$d 个字符</item>
+    </plurals>
+    <plurals name="question_max">
+        <item quantity="other">最多输入 %1$d 个字符</item>
+    </plurals>
     <string name="question_invalid">请检查回答内容或长度</string>
     <string name="question_privacy">请勿填写密码、密钥或验证码。</string>
 </resources>
