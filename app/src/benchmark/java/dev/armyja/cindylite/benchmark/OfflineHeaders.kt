@@ -62,8 +62,8 @@ internal fun CheckHeaderPositions(sample: List<Part>, setExpanded: (Map<String, 
     val root = LocalView.current as? RootForTest
     val maxNameGap = with(LocalDensity.current) { 10.dp.roundToPx() }
     val cardInset = with(LocalDensity.current) { 8.dp.roundToPx() }
-    val menuWidth = with(LocalDensity.current) { 18.dp.roundToPx() }
-    LaunchedEffect(root, sample, maxNameGap, cardInset, menuWidth) {
+    val dotInset = with(LocalDensity.current) { 3.dp.roundToPx() }
+    LaunchedEffect(root, sample, maxNameGap, cardInset, dotInset) {
         val clock = Regex("""\p{Nd}{2}:\p{Nd}{2}""")
         val ids = sample.filter { it.automation != null || it.dispatch != null || it.fold != null }
             .filter { it.fullText.contains('\n') }.associate { it.key.substringBeforeLast('/') to true }
@@ -104,8 +104,8 @@ internal fun CheckHeaderPositions(sample: List<Part>, setExpanded: (Map<String, 
                     row.role == "user" && row.automation == null -> {
                         if (row.ownTaskInput) {
                             withMenu += time.x
-                            ok = ok && menu != null && edge != null && abs(edge - menu.x - menuWidth / 3) <= 1 &&
-                                abs(edge - time.right - menuWidth) <= 1
+                            ok = ok && menu != null && edge != null && abs(edge - menu.right) <= 1 &&
+                                abs(menu.left - time.right - dotInset) <= 1 && abs(menu.width / 6 - dotInset) <= 1
                         } else {
                             right += time.x
                             ok = ok && menu == null && edge != null && abs(edge - time.right) <= 1

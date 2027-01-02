@@ -1310,7 +1310,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                 val headerAction: (@Composable () -> Unit)? = when {
                     groupLine != null && menu != null -> { {
                         GroupReplyCount(groupLine, actions)
-                        MessageMoreButton(user, menu::open)
+                        MessageMoreButton(menu::open)
                     } }
                     liveCopy == null && part.hasOwnMenu(room?.target?.actor != null,
                         room == null && taskActionsEnabled) -> {

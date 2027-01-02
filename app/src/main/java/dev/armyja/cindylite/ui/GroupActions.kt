@@ -121,21 +121,10 @@ internal fun GroupReplyCount(line: ChatLine, actions: Map<Int, () -> Unit>) {
     val colors = MaterialTheme.colorScheme
     val thread = actions[R.string.group_thread]
     if (thread != null && line.replyCount > 0) {
+        // The last CJK glyph has less side bearing than the monospaced clock.
         Text(replyCount(line.replyCount), Modifier.clickable(role = Role.Button, onClick = thread)
-            .padding(horizontal = 5.dp), style = MaterialTheme.typography.labelSmall, color = colors.primary,
+            .padding(start = messageHeaderGap, end = 1.dp), style = MaterialTheme.typography.labelSmall, color = colors.primary,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-internal fun MessageMoreButton(outgoing: Boolean, open: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    // MoreHoriz uses the middle 16 of its 24 viewport units. At 18dp the
-    // outer dot ends 3dp inside the vector. Align the ink with the bubble.
-    val icon = if (outgoing) Modifier.offset(x = 3.dp) else Modifier
-    Box(Modifier.size(if (outgoing) 18.dp else 36.dp, 22.dp).clickable(role = Role.Button, onClick = open),
-        contentAlignment = Alignment.Center) {
-        Icon(Icons.Rounded.MoreHoriz, tr(R.string.group_actions), icon.size(18.dp), tint = colors.onSurfaceVariant)
     }
 }
 

@@ -2,6 +2,9 @@ package dev.armyja.cindylite.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,6 +25,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private val messageTime = DateTimeFormatter.ofPattern("HH:mm")
+internal val messageHeaderGap = 6.dp
 
 internal enum class MessageHeaderKind { INCOMING, OUTGOING, CARD }
 
@@ -53,9 +57,20 @@ private fun MessageTime(createdAt: Long, outgoing: Boolean = false) {
     // Alignment signals ownership visually. Keep the author accessible to screen readers.
     val clock = if (outgoing) Modifier.semantics { contentDescription = "${tr(R.string.chat_me)} $stamp" }
         else Modifier
-    Text(stamp, Modifier.padding(start = if (outgoing) 5.dp else 6.dp).then(clock),
+    Text(stamp, Modifier.padding(start = if (outgoing) 5.dp else messageHeaderGap).then(clock),
         fontSize = 11.sp, lineHeight = 16.sp,
         fontFamily = FontFamily.Monospace, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+internal fun MessageMoreButton(open: () -> Unit) {
+    // The 18dp MoreHoriz glyph has 3dp of space on both sides. Count it
+    // toward the leading gap and keep it at the rounded end of the bubble.
+    Box(Modifier.height(22.dp).clickable(role = Role.Button, onClick = open)
+        .padding(start = messageHeaderGap - 3.dp), contentAlignment = Alignment.Center) {
+        Icon(Icons.Rounded.MoreHoriz, tr(R.string.group_actions), Modifier.size(18.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 /** Incoming times follow the author. Outgoing times and card times hug their own

@@ -78,7 +78,7 @@ internal class OwnMessageActions(
 internal fun OwnMessageDropdown(row: String, client: String, actions: () -> OwnMessageActions) {
     var expanded by remember(row, client) { mutableStateOf(false) }
     Box {
-        MessageMoreButton(outgoing = true) { expanded = true }
+        MessageMoreButton { expanded = true }
         if (!expanded) return@Box
         val context = LocalContext.current
         val items = actions()
