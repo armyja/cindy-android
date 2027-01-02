@@ -13,6 +13,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownTest {
+    @Test fun unavailableOrRejectedPathTargetsRemainReadable() {
+        fun render(paths: PathSpans?, value: String) = buildAnnotatedString {
+            append("see ")
+            appendPathLink(paths, "link", value, "[link]($value)")
+        }.text
+        assertEquals("see [link](</demo/>)", render(null, "</demo/>"))
+        assertEquals("see [link](manual.pdf)", render(null, "manual.pdf"))
+        assertEquals("see [link](v1.2)", render(PathSpans("/demo"), "v1.2"))
+        val paths = PathSpans("/demo")
+        assertEquals("see link", render(paths, "manual.pdf"))
+        assertEquals("/demo/manual.pdf", paths.spans.single().path)
+        assertEquals(4, paths.spans.single().start)
+        repeat(15) { render(paths, "manual.pdf") }
+        assertEquals("see [link](extra.pdf)", render(paths, "extra.pdf"))
+    }
+
     @Test fun touchSelectionRemovesOnlyThePathClickInterceptorAndKeepsOffsets() {
         val style = SpanStyle(textDecoration = TextDecoration.Underline)
         val web = LinkAnnotation.Url("https://example.org")

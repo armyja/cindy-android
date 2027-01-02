@@ -331,6 +331,15 @@ internal fun AnnotatedString.Builder.appendMarkdownLine(
     spans(line, 0)
 }
 
+/** A streamed or unsupported row has no verifier. Keep its original destination
+ * readable and selectable until the stable row can actually own a path span. */
+internal fun AnnotatedString.Builder.appendPathLink(
+    paths: PathSpans?, label: String, destination: String, original: String
+) {
+    val accepted = paths?.add(length, length + label.length, destination.removeSurrounding("<", ">"))
+    append(if (accepted == true) label else original)
+}
+
 @Composable
 private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean = false): AnnotatedString {
     val colors = MaterialTheme.colorScheme
@@ -343,7 +352,7 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
     val task = LocalTaskPaths.current != null
     val styled = remember(value, insideCell, colors, uri, ctx, startsInCode, folders, LocalConfiguration.current.locales,
         row?.scope, task) {
-        val paths = row?.let { PathSpans(it.scope.workdir) }
+        val paths = row?.takeIf { it.scope.checks != null }?.let { PathSpans(it.scope.workdir) }
         val result = buildAnnotatedString {
             val link = TextLinkStyles(SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline))
             val code = inlineCodeStyle(colors.onSurfaceVariant)
@@ -366,9 +375,7 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
                     destination != null && !destination.startsWith("cindy:") && !destination.startsWith("xdt-maker:") -> {
                         val path = if (!task && folders) folderDestination(destination) else null
                         if (task) {
-                            val label = groups[3]!!.value
-                            paths?.add(length, length + label.length, destination.removeSurrounding("<", ">"))
-                            append(label)
+                            appendPathLink(paths, groups[3]!!.value, destination, match.value)
                         } else if (path == null) append(match.value)
                         else withLink(LinkAnnotation.Clickable("folder", link) { openFolder.value?.invoke(path) }) {
                             append(groups[3]!!.value)

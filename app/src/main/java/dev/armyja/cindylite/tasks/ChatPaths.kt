@@ -158,28 +158,37 @@ internal class PathChecks(
     private class Verdict(val exists: Boolean, val until: Long)
     private val cache = LinkedHashMap<String, Verdict>(128, .75f, true)
     private val permits = Semaphore(2)
-    private val locks = Array(16) { Mutex() }
+    private class Gate(val lock: Mutex = Mutex(), var users: Int = 0)
+    private val pending = mutableMapOf<String, Gate>()
 
     fun cached(path: String): Boolean? = cache[path]?.takeIf { now() < it.until && current() }?.exists
 
     suspend fun check(path: String, visible: () -> Boolean = { true }): Boolean {
         if (!current() || !visible()) return false
         cached(path)?.let { return it }
-        return locks[path.hashCode() and 15].withLock {
-            cached(path) ?: permits.withPermit {
-                if (!current() || !visible()) return@withPermit false
-                val exists = try {
-                    withTimeoutOrNull(3_000) { stat(path) } == true
-                } catch (_: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    false
-                }
-                currentCoroutineContext().ensureActive()
-                if (!current()) return@withPermit false
-                cache[path] = Verdict(exists, now() + if (exists) 60_000 else 10_000)
-                if (cache.size > 128) cache.remove(cache.keys.first())
-                exists
+        val gate = pending.getOrPut(path) { Gate() }
+        gate.users++
+        try {
+            return gate.lock.withLock {
+                cached(path) ?: permits.withPermit { verify(path, visible) }
             }
+        } finally {
+            if (--gate.users == 0) pending.remove(path)
         }
+    }
+
+    private suspend fun verify(path: String, visible: () -> Boolean): Boolean {
+        if (!current() || !visible()) return false
+        val exists = try {
+            withTimeoutOrNull(3_000) { stat(path) } == true
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            false
+        }
+        currentCoroutineContext().ensureActive()
+        if (!current()) return false
+        cache[path] = Verdict(exists, now() + if (exists) 60_000 else 10_000)
+        if (cache.size > 128) cache.remove(cache.keys.first())
+        return exists
     }
 }

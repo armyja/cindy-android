@@ -8,6 +8,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ChatPathsTest : LocalizedTest() {
+    @Test fun collidingPathsDoNotBlockOneAnotherAndDuplicatesStillShareARead() = runTest {
+        val slow = "/Aa.kt"
+        val fast = "/BB.kt"
+        assertEquals(slow.hashCode(), fast.hashCode())
+        val visited = mutableListOf<String>()
+        val first = CompletableDeferred<Unit>()
+        val checks = PathChecks({ true }, { path ->
+            visited.add(path)
+            if (path == slow) first.await()
+            true
+        })
+        val jobs = List(5) { async { checks.check(slow) } }
+        testScheduler.runCurrent()
+        assertTrue(withTimeout(100) { checks.check(fast) })
+        first.complete(Unit)
+        assertTrue(jobs.awaitAll().all { it })
+        assertEquals(listOf(slow, fast), visited)
+    }
+
     @Test fun remoteSyntaxAndAnchorsAreNormalizedWithoutPhoneFileApis() {
         val cases = mapOf(
             "/demo/a.mp4" to "/demo/a.mp4",
