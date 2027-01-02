@@ -504,21 +504,28 @@ private fun MarkdownCodeBlock(value: String, lang: String, maxLines: Int = Int.M
     }
 }
 
+// Give completed paragraphs a skippable boundary. Growing the last block should
+// not rebuild link handlers and text styles for each earlier block in the chunk.
+@Composable
+private fun CompletedParagraph(value: String, error: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val paragraph = styledText(value, false)
+    InlineLinkTargets(paragraph) {
+        MessageText(paragraph, style = MarkdownBodyTextStyle.copy(
+            color = if (error) colors.error else colors.onSurface
+        ))
+    }
+}
+
 @Composable
 internal fun MarkdownBody(source: String, startsInCode: Boolean, error: Boolean, motion: ProseMotion? = null) {
     val blocks = remember(source, startsInCode) { markdownBlocks(source, startsInCode) }
-    val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MarkdownBlockSpacing)) {
         for (block in blocks) when (block) {
             is Block.Prose -> {
-                val paragraph = styledText(block.value, false)
                 if (motion != null && !error && block === blocks.last()) key(block.offset) {
-                    SmoothProse(paragraph, motion)
-                } else InlineLinkTargets(paragraph) {
-                    MessageText(paragraph, style = MarkdownBodyTextStyle.copy(
-                        color = if (error) colors.error else colors.onSurface
-                    ))
-                }
+                    SmoothProse(styledText(block.value, false), motion)
+                } else CompletedParagraph(block.value, error)
             }
             is Block.Grid -> Box {
                 MarkdownTable(block.columns, block.rows, block.align)

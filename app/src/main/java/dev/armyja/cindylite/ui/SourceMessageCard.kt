@@ -36,7 +36,7 @@ internal fun SourceMessageCard(
     modifier: Modifier = Modifier,
     searchRevealed: Boolean = false,
     unavailable: Boolean = false,
-    trailing: @Composable () -> Unit = {},
+    trailing: (@Composable () -> Unit)? = null,
     title: @Composable RowScope.(String) -> Unit
 ) {
     val context = LocalContext.current

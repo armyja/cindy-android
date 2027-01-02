@@ -49,28 +49,34 @@ internal fun InlineFold(
 internal fun MessageHeader(
     createdAt: Long,
     expanded: Boolean?,
-    onToggle: () -> Unit,
+    onToggle: (() -> Unit)?,
     modifier: Modifier = Modifier,
     outgoing: Boolean = false,
-    action: @Composable () -> Unit = {},
+    action: (@Composable () -> Unit)? = null,
     title: @Composable RowScope.() -> Unit
 ) {
     // Allow for CJK fallback glyphs when a live reply replaces the Latin author.
     val line = with(LocalDensity.current) { 18.sp.toDp() }
-    Row(modifier.fillMaxWidth().heightIn(min = line), verticalAlignment = Alignment.CenterVertically) {
+    val header = modifier.fillMaxWidth().heightIn(min = line)
+    if (!outgoing && createdAt <= 0 && expanded == null && action == null) {
+        Row(header, verticalAlignment = Alignment.CenterVertically, content = title)
+        return
+    }
+    Row(header, verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start) {
-            if (outgoing && expanded != null) InlineFold(expanded, onToggle)
+            if (outgoing && expanded != null && onToggle != null) InlineFold(expanded, onToggle)
             title()
-            if (!outgoing && expanded != null) InlineFold(expanded, onToggle)
+            if (!outgoing && expanded != null && onToggle != null) InlineFold(expanded, onToggle)
         }
         if (createdAt > 0) {
             val stamp = remember(createdAt) {
                 Instant.ofEpochMilli(createdAt).atZone(ZoneId.systemDefault()).format(messageTime)
             }
-            Text(stamp, Modifier.padding(start = 6.dp), fontSize = 11.sp, lineHeight = 16.sp,
+            Text(stamp, Modifier.padding(start = 6.dp, end = if (action == null) messageActionWidth else 0.dp),
+                fontSize = 11.sp, lineHeight = 16.sp,
                 fontFamily = FontFamily.Monospace, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Box(Modifier.width(messageActionWidth), contentAlignment = Alignment.Center) { action() }
+        if (action != null) Box(Modifier.width(messageActionWidth), contentAlignment = Alignment.Center) { action() }
     }
 }

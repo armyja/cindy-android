@@ -1305,15 +1305,18 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                 }
             }
             if (part.first) {
-                MessageHeader(part.createdAt, part.fold?.open, { onReplyToggle?.invoke(part) },
-                    outgoing = user, action = {
-                        if (groupLine != null && menu != null) {
-                            MessageMoreButton(menu::open)
-                        } else if (liveCopy == null && part.hasOwnMenu(room?.target?.actor != null,
-                                room == null && controller != null)) {
-                            OwnMessageMenu(part, room, controller, ::snapshot, showSelection)
-                        }
-                    }) {
+                // Keep the changing body out of the header's captures during streaming.
+                val headerAction: (@Composable () -> Unit)? = when {
+                    groupLine != null && menu != null -> { { MessageMoreButton(menu::open) } }
+                    liveCopy == null && part.hasOwnMenu(room?.target?.actor != null,
+                        room == null && controller != null) -> {
+                        { OwnMessageMenu(part, room, controller, ::snapshot, showSelection) }
+                    }
+                    else -> null
+                }
+                MessageHeader(part.createdAt, part.fold?.open,
+                    onToggle = if (part.fold == null) null else ({ onReplyToggle?.invoke(part) }),
+                    outgoing = user, action = headerAction) {
                     if (groupLine != null && room != null) {
                         MemberAvatar(groupLine.author.ifBlank { label }, room.senderAvatar(groupLine), 21.dp)
                         Spacer(Modifier.width(5.dp))
