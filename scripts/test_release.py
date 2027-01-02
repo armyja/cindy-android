@@ -108,14 +108,19 @@ class PolicyTest(TestCase):
 
 
 class PublishTest(TestCase):
+    TAG_SHA = "e" * 40
+
     def setUp(self):
         self.writes = []
+        self.current_tag = {"type": "tag", "sha": self.TAG_SHA}
         self.candidates = [public(), draft()]
         self.after = list(self.candidates)
 
         def request(path, *args):
             if path == "branches/main":
                 return {"commit": {"sha": SHA}}
+            if path.startswith("git/ref/tags/"):
+                return {"object": self.current_tag}
             self.assertEqual("releases/1", path)
             self.assertIn("PATCH", args)
             self.assertIn("draft=false", args)
@@ -126,7 +131,8 @@ class PublishTest(TestCase):
                   patch("release.api", side_effect=request),
                   patch("release.run", return_value=SHA),
                   patch("release.releases", side_effect=[self.candidates, self.after]),
-                  patch("release.verify_draft"), patch.dict(os.environ, ACTIONS)):
+                  patch("release.verify_draft", return_value=self.TAG_SHA),
+                  patch.dict(os.environ, ACTIONS)):
             p.start()
             self.addCleanup(p.stop)
 
@@ -169,6 +175,18 @@ class PublishTest(TestCase):
 
     def test_bad_assets_do_not_publish(self):
         r.verify_draft.side_effect = ValueError("bad signature")
+        with self.assertRaises(ValueError):
+            r.publish(False)
+        self.assertFalse(self.writes)
+
+    def test_concurrent_tag_change_blocks_publish(self):
+        self.current_tag = {"type": "tag", "sha": "f" * 40}
+        with self.assertRaises(ValueError):
+            r.publish(False)
+        self.assertFalse(self.writes)
+
+    def test_tag_replaced_by_lightweight_ref_blocks_publish(self):
+        self.current_tag = {"type": "commit", "sha": SHA}
         with self.assertRaises(ValueError):
             r.publish(False)
         self.assertFalse(self.writes)

@@ -20,9 +20,22 @@ private val blockedKeys = setOf("__proto__", "prototype", "constructor")
 private val containers = setOf("stack", "row", "grid", "group", "form", "details", "tabs", "repeat")
 private val textNodes = setOf("heading", "text", "markdown", "math", "code", "diagram")
 private val inputs = setOf("input", "range", "select", "check", "details", "tabs", "annotate")
-private val kinds = containers + textNodes + inputs + setOf(
-    "chart", "stat", "badge", "button", "divider", "icon", "svg", "image", "video", "audio", "table", "steps",
-)
+// The parser and the exhaustive Compose renderer share a single vocabulary.
+internal enum class AnswerKind(val wire: String) {
+    GROUP("group"), STACK("stack"), FORM("form"), ROW("row"),
+    GRID("grid"), DIVIDER("divider"), TEXT("text"), HEADING("heading"),
+    MARKDOWN("markdown"), MATH("math"), DIAGRAM("diagram"), CODE("code"),
+    STAT("stat"), BADGE("badge"), ICON("icon"), REPEAT("repeat"),
+    DETAILS("details"), TABS("tabs"), STEPS("steps"), TABLE("table"),
+    CHART("chart"), CHECK("check"), SELECT("select"), RANGE("range"),
+    INPUT("input"), IMAGE("image"), VIDEO("video"), AUDIO("audio"),
+    SVG("svg"), ANNOTATE("annotate"), BUTTON("button");
+
+    companion object {
+        private val lookup = entries.associateBy { it.wire }
+        fun from(value: String) = lookup[value]
+    }
+}
 
 private fun safePath(path: String) = path.length in 1..256 && path.split('.').all {
     it.isNotBlank() && it !in blockedKeys
@@ -35,7 +48,11 @@ private fun scalar(value: Any?) = when (value) {
     else -> false
 }
 
-internal class AnswerCard(val roots: List<AnswerNode>, val incomplete: Boolean) {
+internal class AnswerCard(
+    val roots: List<AnswerNode>,
+    val incomplete: Boolean,
+    internal val source: String? = null
+) {
     private val formulas = mutableMapOf<String, Any>()
     val defaults: Map<String, Any> = buildMap {
         fun visit(node: AnswerNode) {
@@ -96,7 +113,7 @@ internal class CardStreamParser {
                 tree.apply(operation)
             }
             prefix = jsonLines.substring(0, end)
-            if (sequence == 0) null else AnswerCard(tree.roots.map { it.freeze() }, streaming)
+            if (sequence == 0) null else AnswerCard(tree.roots.map { it.freeze() }, streaming, source = prefix)
         } catch (_: Exception) {
             reset()
             null
@@ -215,7 +232,7 @@ private class CardTree {
     private fun create(id: String, op: JSONObject, parent: Draft?, inline: Boolean = false) {
         require(index.size < MAX_NODES && id !in index && id !in blockedKeys && nodeName.matches(id))
         val kind = op.get("kind") as String
-        require(kind in kinds)
+        require(AnswerKind.from(kind) != null)
         val props = properties(op, kind)
         if (inline && !op.has("props") && op.has("text")) props.put("text", op.get("text") as String)
         val node = Draft(id, kind, props)

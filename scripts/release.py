@@ -11,6 +11,8 @@ import sys
 import tempfile
 from zipfile import ZipFile
 
+import release_devices as rd
+
 REPO = "armyja/cindy-android"
 API = "repos/" + REPO
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,7 +86,25 @@ def build_version(ref):
     return "v" + names[0], int(codes[0])
 
 
-def verify_source(sha, tag, rows):
+def run_bytes(*args):
+    return subprocess.check_output(args, cwd=ROOT)
+
+
+def git_tree(ref):
+    tree = run("git", "rev-parse", ref + "^{tree}")
+    require(re.fullmatch("[0-9a-f]{40}", tree), "Invalid Git tree")
+    return tree
+
+
+def git_show_bytes(ref, path):
+    return run_bytes("git", "show", f"{ref}:{path}")
+
+
+def download_artifact_zip(artifact_id):
+    return run_bytes("gh", "api", f"{API}/actions/artifacts/{artifact_id}/zip")
+
+
+def verify_source_run(sha, tag, rows):
     require(re.fullmatch("[0-9a-f]{40}", sha), "Invalid commit")
     actual, code = build_version(sha)
     require(actual == tag and version(tag) >= FIRST, "Tag must match the Android version")
@@ -99,7 +119,11 @@ def verify_source(sha, tag, rows):
     require(runs and runs[0]["head_sha"] == sha and runs[0]["head_branch"] == "main" and
             runs[0]["event"] == "push" and runs[0]["conclusion"] == "success" and
             runs[0]["status"] == "completed", "No successful Android build on main for this commit")
-    return code
+    return code, runs[0]
+
+
+def verify_source(sha, tag, rows):
+    return verify_source_run(sha, tag, rows)[0]
 
 
 def same_tree(left, right):
@@ -137,15 +161,21 @@ def checksum(tag, digest):
     return (digest + "  " + filename(tag) + "\n").encode()
 
 
-def verify_tag(tag, sha, code, digest):
+def tag_object_sha(tag):
     ref = api("git/ref/tags/" + tag)["object"]
     require(ref["type"] == "tag", "Expected an annotated tag")
-    obj = api("git/tags/" + ref["sha"])
+    return ref["sha"]
+
+
+def verify_tag(tag, sha, code, digest):
+    ref_sha = tag_object_sha(tag)
+    obj = api("git/tags/" + ref_sha)
     lines = obj["message"].splitlines()
     require(obj["tag"] == tag and obj["object"]["type"] == "commit" and obj["object"]["sha"] == sha
             and [line for line in lines if line.startswith("Version-Code:")] == [f"Version-Code: {code}"]
             and [line for line in lines if line.startswith("APK-SHA256:")] == [f"APK-SHA256: {digest}"],
             "Tag does not bind this commit, versionCode and APK")
+    return ref_sha, obj["message"]
 
 
 def check_assets(row):
@@ -168,9 +198,13 @@ def check_assets(row):
 def verify_draft(row, rows, mainline):
     tag, sha = row["tag_name"], row["target_commitish"]
     require(sha in mainline, "Draft must point to a first-parent main commit")
-    code = verify_source(sha, tag, rows)
+    code, run_obj = verify_source_run(sha, tag, rows)
     asset_id, digest = check_assets(row)
-    verify_tag(tag, sha, code, digest)
+    tag_sha, message = verify_tag(tag, sha, code, digest)
+    tree = git_tree(sha)
+    baseline, baseline_sha256 = rd.load_baseline(git_show_bytes(sha, rd.BASELINE_PATH))
+    benchmark_sha256 = rd.fetch_benchmark_sha256(run_obj, REPO, sha, api, download_artifact_zip)
+    rd.verify_device_gate_message(message, baseline, tree, baseline_sha256, benchmark_sha256)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / filename(tag)
         with path.open("wb") as out:
@@ -178,6 +212,7 @@ def verify_draft(row, rows, mainline):
                             "Accept: application/octet-stream"], stdout=out, check=True)
         require(hashlib.sha256(path.read_bytes()).hexdigest() == digest, "Downloaded APK mismatch")
         require(check_apk(path, tag, code, sha) == digest, "Verified APK mismatch")
+    return tag_sha
 
 
 def fingerprint(row):
@@ -199,7 +234,7 @@ def publish(dry_run=True):
     mainline = set(run("git", "rev-list", "--first-parent", head).splitlines())
     # Fail closed. Never silently fall back to an older release when the newest draft is broken.
     row = choices[0]
-    verify_draft(row, rows, mainline)
+    verified_tag_sha = verify_draft(row, rows, mainline)
     if dry_run:
         print("Dry run passed for", row["tag_name"])
         return
@@ -214,6 +249,7 @@ def publish(dry_run=True):
         return
     candidates = pending(fresh)
     require(candidates and fingerprint(candidates[0]) == fingerprint(row), "Release changed, retry later")
+    require(tag_object_sha(row["tag_name"]) == verified_tag_sha, "Tag changed during verification")
     result = api("releases/" + str(row["id"]), "--method", "PATCH",
                  "-F", "draft=false", "-f", "make_latest=true")
     require(not result["draft"] and result["tag_name"] == row["tag_name"] and
@@ -221,7 +257,7 @@ def publish(dry_run=True):
     print("Published", result["html_url"])
 
 
-def prepare(path, notes):
+def prepare(path, notes, device_reports):
     require(not os.getenv("GITHUB_ACTIONS"), "Prepare the accepted APK locally")
     require(not run("git", "status", "--porcelain"), "Use a clean working tree")
     require(run("git", "remote", "get-url", "--push", "origin") in
@@ -232,9 +268,16 @@ def prepare(path, notes):
     tag, _ = build_version(sha)
     rows = releases()
     require(all(r["tag_name"] != tag for r in rows), "Draft or release already exists")
-    code = verify_source(sha, tag, rows)
+    code, run_obj = verify_source_run(sha, tag, rows)
     digest = check_apk(path, tag, code, sha)
     require(path.name == filename(tag) and notes.read_text().strip(), "Check APK name and release notes")
+    tree = git_tree(sha)
+    baseline, baseline_sha256 = rd.load_baseline(git_show_bytes(sha, rd.BASELINE_PATH))
+    benchmark_sha256 = rd.fetch_benchmark_sha256(run_obj, REPO, sha, api, download_artifact_zip)
+    reports = rd.load_reports(device_reports)
+    gate_line = rd.encode_device_gate(reports, baseline, tree, baseline_sha256, benchmark_sha256)
+    body = f"Version-Code: {code}\nAPK-SHA256: {digest}\n{gate_line}"
+    expected_contents = f"Cindy Lite {tag[1:]}\n\n{body}"
     ref = "refs/tags/" + tag
     if not run("git", "ls-remote", "--refs", "origin", ref):
         user = json.loads(run("gh", "api", "user"))
@@ -242,14 +285,13 @@ def prepare(path, notes):
         email = str(user["id"]) + "+" + login + "@users.noreply.github.com"
         if not run("git", "tag", "--list", tag):
             run("git", "-c", "user.name=" + login, "-c", "user.email=" + email,
-                "tag", "-a", tag, sha, "-m", "Cindy Lite " + tag[1:], "-m",
-                f"Version-Code: {code}\nAPK-SHA256: {digest}")
+                "tag", "-a", tag, sha, "-m", "Cindy Lite " + tag[1:], "-m", body)
         require(run("git", "rev-parse", ref + "^{commit}") == sha and
-                run("git", "for-each-ref", "--format=%(contents)", ref) ==
-                f"Cindy Lite {tag[1:]}\n\nVersion-Code: {code}\nAPK-SHA256: {digest}",
+                run("git", "for-each-ref", "--format=%(contents)", ref) == expected_contents,
                 "Refusing to push a conflicting local tag")
         run("git", "push", "origin", ref)
-    verify_tag(tag, sha, code, digest)
+    _, message = verify_tag(tag, sha, code, digest)
+    rd.verify_device_gate_message(message, baseline, tree, baseline_sha256, benchmark_sha256)
     with tempfile.TemporaryDirectory() as tmp:
         sidecar = Path(tmp) / (path.name + ".sha256")
         sidecar.write_bytes(checksum(tag, digest))
@@ -266,11 +308,12 @@ def main():
     stage = commands.add_parser("prepare")
     stage.add_argument("--apk", required=True, type=Path)
     stage.add_argument("--notes", required=True, type=Path)
+    stage.add_argument("--device-reports", required=True, type=Path)
     commands.add_parser("check")
     commands.add_parser("publish")
     options = parser.parse_args()
     if options.command == "prepare":
-        prepare(options.apk.resolve(), options.notes.resolve())
+        prepare(options.apk.resolve(), options.notes.resolve(), options.device_reports.resolve())
     else:
         publish(dry_run=options.command == "check")
 

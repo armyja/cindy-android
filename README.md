@@ -53,7 +53,9 @@
 
 插件设置和输入交接显示进度。兼容的请求支持取消本次配置、跳过普通输入或暂停自动交还，每次操作都需再次确认。取消配置不会撤销此前已完成的授权，跳过输入不会撤回已执行的操作。涉及凭据、长期授权、信息不完整或尚未支持的请求，请在电脑端处理。Lite 不会根据卡片自动授权。
 
-回复中的 `cindy-ui` 卡片随完整数据行逐步渲染，支持统计、柱状图、折线图、表格、步骤、折叠区、选项卡、常用输入控件和部分本地计算。任务里的发送按钮会显示待发文字，点击并再次确认后才发送。流式回复未完成、任务只读、输入框已有草稿或附件时不能从卡片发送。输入和选择只保存在内存中，最近 512 条已确认发送的摘要经 Android Keystore 加密后保存在本机，用于避免重复提交。退出登录会清理。卡片不执行脚本和插件调用，暂不支持的图形、媒体或复杂组件请在电脑端查看。
+回复中的 `cindy-ui` 卡片随完整数据行逐步渲染，支持统计、柱状图、折线图、表格、步骤、折叠区、选项卡、常用输入控件和部分本地计算。任务里的发送按钮会显示待发文字，点击并再次确认后才发送。流式回复未完成、任务只读、输入框已有草稿或附件时不能从卡片发送。输入和选择只保存在内存中，最近 512 条已确认发送的摘要经 Android Keystore 加密后保存在本机，用于避免重复提交。退出登录会清理。卡片不执行脚本和插件调用。
+
+任务回复里的图片、音视频和矢量图可直接查看。图片支持并排显示、说明文字、全屏预览、保存和分享，已有标注可查看。音视频点击后加载。图片和播放器按已保存的回复、当前账号、设备、任务和卡片节点校验来源，支持受控托管媒体及工作区内的相对路径。不会自动下载任意外网地址。标注暂不支持编辑。
 
 ### 任务和账号管理
 
@@ -255,7 +257,8 @@ Gradle 会调用 [构建脚本](scripts/build-agentnet.sh)，按 [SHA-256 清单
 version=$(sed -n 's/^[[:space:]]*versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
 python3 -B scripts/release.py prepare \
   --apk "build/deliveries/Cindy-Lite-$version.apk" \
-  --notes "build/deliveries/notes-$version.md"
+  --notes "build/deliveries/notes-$version.md" \
+  --device-reports build/deliveries/device-reports
 ```
 
 [晚间发布](.github/workflows/release.yml) 每天北京时间 21:30 检查一次。只有来自主干、标签为 `v主版本.次版本.修订号`、版本递增且检查通过的正式草稿才会公开。没有新版或当天已经发布过就跳过。多个新草稿只检查最高版本，校验失败时保留草稿并报告错误。发布前再次检查当天记录、主干位置和草稿内容。版本标签禁止移动和删除。
@@ -263,6 +266,25 @@ python3 -B scripts/release.py prepare \
 在 `main` 上运行 `python3 -B scripts/release.py check` 可只读预检。也可在 GitHub Actions 中手动运行 **Android release**，默认只检查。若定时任务失败，修复原因后可关闭 `dry_run` 重试，同样受每日一次限制。GitHub 定时任务的实际启动时间可能受排队影响。
 
 ## 能耗和性能检查
+
+正式发布前，从目标 `main` 提交最近一次成功的 Android push 构建下载 `device-apk-<run_attempt>`，解压到 `build/deliveries/`。两台设备使用原始分辨率、DPI 和相同的刷新率配置，保持解锁并通过 USB 连接。以目标提交为 HEAD，设置本地环境变量 `PHONE_USB`、`TABLET_USB` 后运行以下命令。每次使用空报告目录，脚本拒绝覆盖已有报告或测试包。
+
+```sh
+set -eu
+reports=build/deliveries/device-reports
+mkdir -p "$reports"
+for model in IN2010 TB320FC; do
+  serial="$PHONE_USB"
+  if [ "$model" = TB320FC ]; then serial="$TABLET_USB"; fi
+  python3 -B scripts/device_bench.py --serial "$serial" --model "$model" \
+    --tree "$(git rev-parse 'HEAD^{tree}')" --apk build/deliveries/app-benchmark.apk \
+    --output "$reports/$model.json"
+done
+```
+
+离线测试窗口使用最低亮度，每机各跑三轮长会话滚动、流式输出、换行增长、历史分页和多设备同步。分别比较各场景三轮中位数，允许增量取括号中较大值。P95 帧耗时（2 ms、15%），卡顿帧占比（1 个百分点、25%），冷启动 TotalTime（150 ms、25%），采样峰值 PSS（16 MiB、15%）。每轮都须通过功能断言，模拟请求次数不得超过基线中位数。TotalTime 衡量启动，PSS 为离散采样，模拟请求不代表真实网络耗电。
+
+`prepare`、`check` 和 `publish` 都根据目标提交的 `scripts/device-baseline.json` 和主干测试包重新核验。缺基线、缺轮次、构建不匹配或产物过期均阻止发布。注释标签公开脱敏的每轮结果和摘要，不包含设备序列号。受信任的维护者负责真实采集与审核，摘要校验本身无法认证硬件。开发分支只运行离线门禁自测，禁止用失败的候选样本自动更新基线。
 
 已订阅的任务优先响应电脑推送。前台兜底核对在活跃会话中每 15 秒一次，空闲时每 120 秒一次。无订阅的旧电脑沿用较短的刷新周期。群聊使用小页增量检查，静默后降低频率。应用离开前台时暂停定时刷新和会话计时器，短暂保留连接以适应文件选择和切换应用。
 
@@ -287,6 +309,8 @@ CI 先做快速检查，随后并行运行 Lint 和 AgentNet 编译。同一次�
 界面文字放在 `app/src/main/res/values/` 和 `values-en/`。数量相关的文案使用 Android 复数资源和 `trCount`，第一个格式参数即为数量。添加语言时在对应 Android 资源目录补齐相同的键与格式参数，再在 `res/xml/locales_config.xml` 注册语言标签，并扩展 `LocalizationTest` 的资源检查。应用名称、协议字段和用户消息保留原文。
 
 ## 本地性能测试
+
+附加 `--ez answerMedia true` 检查卡片双图、动态地址、矢量图、标注、失败重试和音视频。只用本地样本，不连接真实设备服务。
 
 附加 `--ez paths true` 验证路径短点预览、长按选字、无效路径与代码块不高亮。测试包仅使用模拟文件服务，点击视频后才在本机生成无声样片。用 `--ez streaming false --ez pathPerf true` 与 `--ez streaming false` 对照千条消息滚动，前者在普通消息中加入重复路径和各不相同的无效路径。保持同一设备、刷新率、分辨率、滚动手势与测量时长，各测至少三轮，比较 P95 帧耗时和卡顿帧占比的中位数。
 

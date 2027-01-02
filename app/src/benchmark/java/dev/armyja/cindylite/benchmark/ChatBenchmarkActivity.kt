@@ -1,6 +1,7 @@
 package dev.armyja.cindylite.benchmark
 
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -78,6 +79,10 @@ class ChatBenchmarkActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Scoped to this offline window. Leave the device's brightness policy untouched.
+        window.attributes = window.attributes.apply { screenBrightness = 1f / 255f }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val deviceGate = intent.getBooleanExtra("deviceGate", false)
         val links = intent.getBooleanExtra("links", false)
         val controls = intent.getBooleanExtra("controls", false)
         val paging = intent.getBooleanExtra("paging", false)
@@ -102,11 +107,13 @@ class ChatBenchmarkActivity : ComponentActivity() {
                         else if (intent.getBooleanExtra("coldPage", false)) OfflineColdPage { finish() }
                         else if (intent.getBooleanExtra("taskVideo", false)) OfflineVideo()
                         else if (intent.getBooleanExtra("summaries", false)) OfflinePreviews()
+                        else if (intent.getBooleanExtra("boardSync", false))
+                            OfflineBoardSync(holdOpen = deviceGate) { finish() }
                         else if (intent.getBooleanExtra("historyView", false))
-                            OfflineHistoryView(intent.getBooleanExtra("legacy", false)) { finish() }
+                            OfflineHistoryView(intent.getBooleanExtra("legacy", false)) { if (!deviceGate) finish() }
                         else if (intent.getBooleanExtra("workerGrowth", false)) OfflineWorkerGrowth { finish() }
                         else if (intent.getBooleanExtra("insertions", false)) OfflineGrowth(insertions = true) { finish() }
-                        else if (intent.getBooleanExtra("growth", false)) OfflineGrowth { finish() }
+                        else if (intent.getBooleanExtra("growth", false)) OfflineGrowth { if (!deviceGate) finish() }
                         else if (intent.getBooleanExtra("smooth", false)) OfflineSmooth()
                         else if (intent.getBooleanExtra("verify", false)) OfflineVerification { finish() }
                         else if (intent.getBooleanExtra("commands", false)) OfflineCommands()
@@ -146,6 +153,7 @@ class ChatBenchmarkActivity : ComponentActivity() {
                         else if (paging) PagingConversation(streaming, onReset = { run++ })
                         else if (toolAnchor) ToolConversation(streaming, onReset = { run++ })
                         else if (intent.getBooleanExtra("plugin", false)) OfflinePlugin()
+                        else if (intent.getBooleanExtra("answerMedia", false)) OfflineAnswerMedia()
                         else if (intent.getBooleanExtra("art", false)) OfflineArt()
                         else if (intent.getBooleanExtra("media", false)) MediaSample()
                         else if (intent.getBooleanExtra("dock", false)) DockSample()

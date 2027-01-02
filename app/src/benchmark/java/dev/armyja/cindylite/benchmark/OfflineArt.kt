@@ -69,7 +69,7 @@ internal fun OfflineArt() {
 
 private fun localArt(bytes: ByteArray): Pair<Part, TaskRpc> {
     val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-    val ref = "cindy-media://blobs/$digest.png"
+    val ref = "cindy-media://blobs/$digest.webp"
     val tool = JSONObject().put("id", "t").put("role", "tool_use").put("toolUseId", "sample")
         .put("content", JSONObject().put("toolName", "imagegen"))
     val result = JSONObject().put("id", "r").put("role", "tool_result").put("toolUseId", "sample")
@@ -82,7 +82,7 @@ private fun localArt(bytes: ByteArray): Pair<Part, TaskRpc> {
             "caps" -> JSONObject().put("version", 1).put("streamTransport", true)
             "stream-open" -> JSONObject().put("connection", UUID.randomUUID().toString())
             "open" -> JSONObject().put("ticket", UUID.randomUUID().toString())
-                .put("size", bytes.size).put("mimeType", "image/png")
+                .put("size", bytes.size).put("mimeType", "image/webp")
             "stream-read" -> withContext(Dispatchers.Default) {
                 val start = body.getInt("offset")
                 val end = minOf(bytes.size, start + body.getInt("maxBytes"))

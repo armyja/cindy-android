@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="answer_clip_audio">Audio</string>
+    <string name="answer_clip_audio_play">Play audio</string>
+    <string name="answer_clip_audio_pause">Pause audio</string>
+    <string name="answer_clip_audio_receiving">Loading audio %1$d%%</string>
+    <string name="answer_clip_audio_unsupported">This device cannot preview this audio</string>
+    <string name="answer_clip_audio_limit">Audio exceeds the %1$d MB preview limit</string>
+    <string name="answer_clip_audio_failed">Could not load audio</string>
+    <string name="answer_clip_tap_video">Video · Tap to play</string>
+    <string name="answer_clip_tap_audio">Audio · Tap to play</string>
+    <string name="answer_clip_invalid_video">This video source cannot be played here</string>
+    <string name="answer_clip_invalid_audio">This audio source cannot be played here</string>
+    <string name="answer_clip_unavailable_video">Unable to load this video right now</string>
+    <string name="answer_clip_unavailable_audio">Unable to load this audio right now</string>
+</resources>

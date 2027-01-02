@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Dp
@@ -110,7 +111,11 @@ internal fun pictureFrame(size: PictureSize?, maxWidth: Dp, maxHeight: Dp): Pict
 @Composable
 internal fun AttachmentPreview(file: TaskAttachment, onRemove: (() -> Unit)? = null,
                                frame: PictureFrame? = null,
-                               original: (suspend () -> TaskAttachment?)? = null) {
+                               original: (suspend () -> TaskAttachment?)? = null,
+                               description: String? = null,
+                               thumbnailOverlay: (@Composable BoxScope.() -> Unit)? = null,
+                               photoOverlay: (@Composable BoxScope.() -> Unit)? = null,
+                               onRetry: (() -> Unit)? = null) {
     var expanded by remember(file.bytes) { mutableStateOf(false) }
     val thumbnail = preview(file.bytes, if (original == null) 320 else 512)
     val photo = thumbnail?.image
@@ -124,21 +129,32 @@ internal fun AttachmentPreview(file: TaskAttachment, onRemove: (() -> Unit)? = n
     }
     val bounds = frame ?: remember(file.bytes) { pictureFrame(file.pictureSize, 124.dp, 72.dp) }
     val image = if (actual == null) bounds else pictureFrame(actual, bounds.width, bounds.height)
+    val a11y = description?.takeIf { it.isNotBlank() } ?: if (original == null) {
+        tr(R.string.wb_image_pending, file.name)
+    } else tr(R.string.wb_chat_image, file.name)
+    val decodeFailed = photo == null && thumbnail != null
     Box(Modifier.widthIn(min = if (onRemove == null) 0.dp else 36.dp).height(bounds.height),
         contentAlignment = Alignment.Center) {
         Box(Modifier.size(image.width, image.height).clip(shape)
             .then(if (photo == null) Modifier.background(colors.surfaceContainerHigh) else Modifier)
-            .clickable(enabled = photo != null, onClickLabel = tr(R.string.wb_view_full)) {
-            expanded = true
-        }, contentAlignment = Alignment.Center) {
+            .clickable(
+                enabled = photo != null || (decodeFailed && onRetry != null),
+                onClickLabel = tr(if (photo != null) R.string.wb_view_full else R.string.wb_retry)
+            ) {
+                if (photo != null) expanded = true else onRetry?.invoke()
+            }, contentAlignment = Alignment.Center) {
             when {
-                photo != null -> Image(photo, if (original == null) tr(R.string.wb_image_pending, file.name)
-                    else tr(R.string.wb_chat_image, file.name), Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit)
+                photo != null -> {
+                    Image(photo, a11y, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    thumbnailOverlay?.invoke(this)
+                }
                 thumbnail == null -> Unit
                 else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Rounded.BrokenImage, file.name, Modifier.size(21.dp), tint = colors.onSurfaceVariant)
                     Text(tr(R.string.wb_preview_failed), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    if (onRetry != null) {
+                        Text(tr(R.string.wb_retry), style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                    }
                 }
             }
         }
@@ -147,7 +163,7 @@ internal fun AttachmentPreview(file: TaskAttachment, onRemove: (() -> Unit)? = n
                 .background(Color.Black.copy(alpha = .65f), CircleShape).padding(4.dp), tint = Color.White)
         }
     }
-    if (expanded && photo != null) PreviewDialog(file, photo, original) { expanded = false }
+    if (expanded && photo != null) PreviewDialog(file, photo, original, description, photoOverlay) { expanded = false }
 }
 
 @Composable
@@ -166,9 +182,12 @@ internal fun ComputerThumbnail(file: TaskAttachment, retry: () -> Unit) {
 
 @Composable
 private fun ZoomablePhoto(name: String, photo: ImageBitmap, zoom: PreviewZoom, modifier: Modifier,
-                          dismiss: (() -> Unit)? = null, overlay: @Composable BoxScope.() -> Unit = {}) {
+                          dismiss: (() -> Unit)? = null,
+                          imageOverlay: (@Composable BoxScope.() -> Unit)? = null,
+                          overlay: @Composable BoxScope.() -> Unit = {}) {
     val latest by rememberUpdatedState(photo)
     val onDismiss by rememberUpdatedState(dismiss)
+    val density = LocalDensity.current
     Box(modifier.clipToBounds().onSizeChanged { zoom.resize(it) }
         .pointerInput(zoom) {
             detectTapGestures(onDoubleTap = { zoom.toggle(latest, it) }, onTap = { onDismiss?.invoke() })
@@ -181,13 +200,33 @@ private fun ZoomablePhoto(name: String, photo: ImageBitmap, zoom: PreviewZoom, m
             translationX = zoom.offset.x
             translationY = zoom.offset.y
         }, contentScale = ContentScale.Fit)
+        if (imageOverlay != null) {
+            val viewport = zoom.viewportSize
+            if (viewport.width > 0 && viewport.height > 0 && photo.width > 0 && photo.height > 0) {
+                val fit = minOf(viewport.width.toFloat() / photo.width, viewport.height.toFloat() / photo.height)
+                val drawWidth = with(density) { (photo.width * fit).toDp() }
+                val drawHeight = with(density) { (photo.height * fit).toDp() }
+                Box(
+                    Modifier.size(drawWidth, drawHeight).align(Alignment.Center).graphicsLayer {
+                        scaleX = zoom.scale
+                        scaleY = zoom.scale
+                        translationX = zoom.offset.x
+                        translationY = zoom.offset.y
+                    },
+                    content = imageOverlay
+                )
+            }
+        }
         overlay()
     }
 }
 
 @Composable
 private fun PreviewDialog(file: TaskAttachment, thumb: ImageBitmap,
-                          original: (suspend () -> TaskAttachment?)?, dismiss: () -> Unit) {
+                          original: (suspend () -> TaskAttachment?)?,
+                          description: String? = null,
+                          photoOverlay: (@Composable BoxScope.() -> Unit)? = null,
+                          dismiss: () -> Unit) {
     var attempt by remember(file.bytes) { mutableIntStateOf(0) }
     val full by produceState<Preview?>(null, file.bytes, attempt) {
         value = null
@@ -206,6 +245,7 @@ private fun PreviewDialog(file: TaskAttachment, thumb: ImageBitmap,
     val photo = full?.image ?: thumb
     val zoom = remember(file.bytes) { PreviewZoom() }
     val enlarged by remember(zoom) { derivedStateOf { zoom.scale > 1f } }
+    val photoName = description?.takeIf { it.isNotBlank() } ?: full?.file?.name ?: file.name
     LiteDialog(onDismissRequest = dismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Column(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -221,7 +261,7 @@ private fun PreviewDialog(file: TaskAttachment, thumb: ImageBitmap,
                         if (enlarged) tr(R.string.wb_zoom_reset) else tr(R.string.wb_zoom_in), tint = Color.White)
                 }
             }
-            ZoomablePhoto(full?.file?.name ?: file.name, photo, zoom, Modifier.fillMaxWidth().weight(1f), dismiss) {
+            ZoomablePhoto(photoName, photo, zoom, Modifier.fillMaxWidth().weight(1f), dismiss, photoOverlay) {
                 if (full != null && full?.image == null) {
                     Row(Modifier.align(Alignment.BottomCenter).background(Color.Black.copy(alpha = .65f))
                         .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -238,7 +278,9 @@ private fun PreviewDialog(file: TaskAttachment, thumb: ImageBitmap,
 }
 
 private class PreviewZoom {
-    private var viewport = IntSize.Zero
+    var viewportSize by mutableStateOf(IntSize.Zero)
+        private set
+    private val viewport get() = viewportSize
     var scale by mutableFloatStateOf(1f)
         private set
     var offset by mutableStateOf(Offset.Zero)
@@ -246,7 +288,7 @@ private class PreviewZoom {
     private val center get() = Offset(viewport.width / 2f, viewport.height / 2f)
 
     fun resize(size: IntSize) {
-        viewport = size
+        viewportSize = size
         scale = 1f
         offset = Offset.Zero
     }

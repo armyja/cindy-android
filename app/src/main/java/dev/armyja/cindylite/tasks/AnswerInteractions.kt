@@ -105,12 +105,56 @@ internal class AnswerInteractions(
     }
 }
 
-/** Bound the number of Compose views instantiated inside one lazy-list item. */
+internal const val MAX_CARD_MEDIA_IMAGES = 12
+internal const val MAX_CARD_MEDIA_CLIPS = 6
+internal const val MAX_CARD_MEDIA_SVGS = 8
+internal const val MAX_CARD_MEDIA_TOTAL = 16
+internal const val MAX_REPEAT_MEDIA_IMAGES = 6
+internal const val MAX_REPEAT_MEDIA_CLIPS = 2
+internal const val MAX_REPEAT_MEDIA_SVGS = 4
+internal const val MAX_REPEAT_MEDIA_TOTAL = 8
+
+internal val answerMediaKinds = setOf("image", "video", "audio", "svg", "annotate")
+
+internal fun cardHasMedia(roots: List<AnswerNode>): Boolean =
+    roots.any { it.kind in answerMediaKinds || cardHasMedia(it.children) }
+
+internal fun countCardMedia(roots: List<AnswerNode>): Int {
+    var count = 0
+    fun visit(nodes: List<AnswerNode>) {
+        for (node in nodes) {
+            if (node.kind in answerMediaKinds) count++
+            if (node.children.isNotEmpty()) visit(node.children)
+        }
+    }
+    visit(roots)
+    return count
+}
+
+/** Bound the number of Compose views and resident media nodes inside one lazy-list item. */
 internal fun renderableCard(roots: List<AnswerNode>): Boolean {
     var remaining = 480
+    var images = 0
+    var clips = 0
+    var svgs = 0
     fun visit(nodes: List<AnswerNode>, depth: Int): Boolean {
         if (depth > 16) return false
         for (node in nodes) {
+            when (node.kind) {
+                "image", "annotate" -> {
+                    images++
+                    if (images > MAX_CARD_MEDIA_IMAGES) return false
+                }
+                "video", "audio" -> {
+                    clips++
+                    if (clips > MAX_CARD_MEDIA_CLIPS) return false
+                }
+                "svg" -> {
+                    svgs++
+                    if (svgs > MAX_CARD_MEDIA_SVGS) return false
+                }
+            }
+            if (images + clips + svgs > MAX_CARD_MEDIA_TOTAL) return false
             remaining -= when (node.kind) {
                 "select" -> 1 + (node.props.optJSONArray("options")?.length() ?: 0)
                 "steps" -> 1 + (node.props.optJSONArray("items")?.length() ?: 100)
@@ -125,12 +169,35 @@ internal fun renderableCard(roots: List<AnswerNode>): Boolean {
     return visit(roots, 1)
 }
 
-internal fun renderableRepeat(children: List<AnswerNode>, count: Int): Boolean {
-    if (count !in 0..48) return false
+internal fun renderableRepeat(
+    children: List<AnswerNode>,
+    count: Int,
+    remainingMedia: Int = MAX_REPEAT_MEDIA_TOTAL
+): Boolean {
+    if (count !in 0..48 || remainingMedia < 0) return false
     var remaining = 96
+    var images = 0
+    var clips = 0
+    var svgs = 0
     fun visit(nodes: List<AnswerNode>): Boolean {
         for (node in nodes) {
             if (node.kind in setOf("repeat", "steps", "table", "chart", "select")) return false
+            when (node.kind) {
+                "image", "annotate" -> {
+                    images += count
+                    if (images > MAX_REPEAT_MEDIA_IMAGES) return false
+                }
+                "video", "audio" -> {
+                    clips += count
+                    if (clips > MAX_REPEAT_MEDIA_CLIPS) return false
+                }
+                "svg" -> {
+                    svgs += count
+                    if (svgs > MAX_REPEAT_MEDIA_SVGS) return false
+                }
+            }
+            val totalMedia = images + clips + svgs
+            if (totalMedia > MAX_REPEAT_MEDIA_TOTAL || totalMedia > remainingMedia) return false
             remaining -= count
             if (remaining < 0 || !visit(node.children)) return false
         }

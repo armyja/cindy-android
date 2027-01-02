@@ -44,8 +44,11 @@ internal suspend fun TaskRpc.readDeliveredFile(
 }
 
 internal const val MAX_VIDEO_BYTES = 128L * 1024 * 1024
+internal const val MAX_AUDIO_BYTES = 32L * 1024 * 1024
 internal class VideoLimit : IOException()
 internal class VideoFormat : IOException()
+internal class AudioLimit : IOException()
+internal class AudioFormat : IOException()
 
 internal suspend fun TaskRpc.readTaskVideo(
     session: String, file: MessageAttachment, output: OutputStream, authorized: () -> Boolean,
@@ -74,7 +77,39 @@ internal suspend fun TaskRpc.readComputerFile(
     streamOriginal(url, file.size, check, output, authorized, progress)
 }
 
-private class VideoCheck(source: String, file: MessageAttachment) {
+internal suspend fun TaskRpc.readVerifiedClip(
+    url: String,
+    kind: String,
+    name: String,
+    expectedSize: Long?,
+    expectedDigest: String?,
+    output: OutputStream,
+    authorized: () -> Boolean,
+    progress: (Long, Long) -> Unit
+) {
+    val check = when (kind) {
+        "video" -> VideoCheck(name, MessageAttachment(name, "", digest = expectedDigest))
+        "audio" -> AudioCheck(name, expectedDigest)
+        else -> throw IOException()
+    }
+    if (expectedSize != null && expectedSize !in 1..check.maxBytes) throw check.limitError()
+    streamOriginal(url, expectedSize, check, output, authorized, progress)
+}
+
+private interface ClipCheck {
+    val maxBytes: Long
+    fun limitError(): IOException
+    fun formatError(): IOException
+    fun checkMime(mime: String)
+    fun accept(bytes: ByteArray, first: Boolean)
+    fun finish()
+}
+
+private class VideoCheck(source: String, file: MessageAttachment) : ClipCheck {
+    override val maxBytes = MAX_VIDEO_BYTES
+    override fun limitError(): IOException = VideoLimit()
+    override fun formatError(): IOException = VideoFormat()
+
     private val container = when (source.substringAfterLast('.').lowercase()) {
         "mp4", "m4v", "mov", "3gp" -> "iso"
         "webm", "mkv" -> "ebml"
@@ -90,7 +125,7 @@ private class VideoCheck(source: String, file: MessageAttachment) {
         if (file.mime.isNotEmpty()) checkMime(file.mime)
     }
 
-    fun checkMime(mime: String) {
+    override fun checkMime(mime: String) {
         // Older xdt-image caches report even videos as octet-stream. Require a matching
         // container signature below, followed by an actual video track in the player.
         if (mime == "application/octet-stream") return
@@ -99,7 +134,7 @@ private class VideoCheck(source: String, file: MessageAttachment) {
         throw VideoFormat()
     }
 
-    fun accept(bytes: ByteArray, first: Boolean) {
+    override fun accept(bytes: ByteArray, first: Boolean) {
         if (first) {
             val valid = bytes.size >= 12 && if (container == "iso")
                 String(bytes, 4, 4, Charsets.US_ASCII) == "ftyp"
@@ -109,14 +144,77 @@ private class VideoCheck(source: String, file: MessageAttachment) {
         digest?.update(bytes)
     }
 
-    fun finish() {
+    override fun finish() {
         if (digest != null && digest.digest().joinToString("") { "%02x".format(it) } != expected)
             throw IOException()
     }
 }
 
+private class AudioCheck(source: String, expectedDigest: String?) : ClipCheck {
+    override val maxBytes = MAX_AUDIO_BYTES
+    override fun limitError(): IOException = AudioLimit()
+    override fun formatError(): IOException = AudioFormat()
+
+    private val ext = source.substringAfterLast('.').lowercase()
+    private val container = when (ext) {
+        "mp3" -> "mp3"
+        "m4a" -> "iso"
+        "aac" -> "aac"
+        "wav" -> "wav"
+        "ogg", "opus" -> "ogg"
+        "flac" -> "flac"
+        "webm" -> "ebml"
+        else -> throw AudioFormat()
+    }
+    private val expected = expectedDigest?.lowercase()
+    private val digest = expected?.let { MessageDigest.getInstance("SHA-256") }
+
+    override fun checkMime(mime: String) {
+        if (mime == "application/octet-stream") return
+        val ok = when (container) {
+            "mp3" -> mime in setOf("audio/mpeg", "audio/mp3")
+            "iso" -> mime in setOf("audio/mp4", "audio/x-m4a", "audio/m4a", "audio/aac")
+            "aac" -> mime in setOf("audio/aac", "audio/x-aac", "audio/aacp")
+            "wav" -> mime in setOf("audio/wav", "audio/x-wav", "audio/wave")
+            "ogg" -> mime in setOf("audio/ogg", "audio/opus", "application/ogg")
+            "flac" -> mime in setOf("audio/flac", "audio/x-flac")
+            "ebml" -> mime == "audio/webm"
+            else -> false
+        }
+        if (!ok) throw AudioFormat()
+    }
+
+    override fun accept(bytes: ByteArray, first: Boolean) {
+        if (first) {
+            val valid = bytes.size >= 12 && when (container) {
+                "mp3" -> ascii(bytes, 0, "ID3") ||
+                    ((bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xE0) == 0xE0)
+                "iso" -> ascii(bytes, 4, "ftyp")
+                "aac" -> ((bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xF6) == 0xF0) ||
+                    ascii(bytes, 0, "ADIF") || ascii(bytes, 4, "ftyp")
+                "wav" -> ascii(bytes, 0, "RIFF") && ascii(bytes, 8, "WAVE")
+                "ogg" -> ascii(bytes, 0, "OggS")
+                "flac" -> ascii(bytes, 0, "fLaC")
+                "ebml" -> bytes[0] == 0x1a.toByte() && bytes[1] == 0x45.toByte() &&
+                    bytes[2] == 0xdf.toByte() && bytes[3] == 0xa3.toByte()
+                else -> false
+            }
+            if (!valid) throw AudioFormat()
+        }
+        digest?.update(bytes)
+    }
+
+    override fun finish() {
+        if (digest != null && digest.digest().joinToString("") { "%02x".format(it) } != expected)
+            throw IOException()
+    }
+
+    private fun ascii(bytes: ByteArray, offset: Int, text: String): Boolean =
+        bytes.size >= offset + text.length && String(bytes, offset, text.length, Charsets.US_ASCII) == text
+}
+
 private suspend fun TaskRpc.streamOriginal(
-    url: String, expectedSize: Long?, video: VideoCheck?, output: OutputStream,
+    url: String, expectedSize: Long?, video: ClipCheck?, output: OutputStream,
     authorized: () -> Boolean, progress: (Long, Long) -> Unit
 ) {
     suspend fun checkScope() {
@@ -143,7 +241,7 @@ private suspend fun TaskRpc.streamOriginal(
                 checkScope()
                 val ticket = opened.transferId("ticket")
                 val size = opened.byteCount("size")
-                if (video != null && size > MAX_VIDEO_BYTES) throw VideoLimit()
+                if (video != null && size > video.maxBytes) throw video.limitError()
                 if (size !in 1..MAX_DELIVERED_FILE_BYTES || expectedSize != null && size != expectedSize ||
                     caps.has("maxBytes") && size > caps.byteCount("maxBytes") ||
                     opened.has("preview") && opened.opt("preview") != false ||
@@ -192,6 +290,10 @@ private suspend fun TaskRpc.streamOriginal(
     } catch (e: VideoLimit) {
         throw e
     } catch (e: VideoFormat) {
+        throw e
+    } catch (e: AudioLimit) {
+        throw e
+    } catch (e: AudioFormat) {
         throw e
     } catch (_: Exception) {
         // Neither peer errors nor local storage errors may expose paths, tickets or URLs.

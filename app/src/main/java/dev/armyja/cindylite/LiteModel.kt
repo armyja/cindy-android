@@ -365,30 +365,113 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
             messages.any { it.id == rowId && (
                 (it.role == "assistant" || it.tool != null || it.work != null) && ref in it.taskImages ||
                     it.role == "user" && it.attachments.any { file -> file.image && file.ref == ref }) }
-        if (!visible(task.id, url)) return null
+        return fetchAuthorizedPicture(task, rpc, scope, url, thumbnail, ::visible)
+    }
+
+    private suspend fun fetchAuthorizedPicture(
+        task: Task, rpc: TaskRpc, scope: RecentHistory.Key, url: String,
+        thumbnail: Boolean, authorized: (String, String) -> Boolean
+    ): TaskAttachment? {
+        if (!authorized(task.id, url)) return null
         val fullKey = "task-media/$url"
         val thumbKey = "task-preview/$url"
         sentImages[scope, fullKey].firstOrNull()?.let { return it }
         if (thumbnail) sentImages[scope, thumbKey].firstOrNull()?.let { return it }
         val ticket = if (thumbnail) imageDisk.ticket(scope, url) else null
         val hit = ticket?.read()
-        if (!visible(task.id, url)) return null
+        if (!authorized(task.id, url)) return null
         if (hit != null) {
             sentImages.put(scope, thumbKey, listOf(hit))
             return hit
         }
         val file = try {
-            if (thumbnail) rpc.readTaskImagePreview(task.id, url, ::visible)
-            else rpc.readTaskImage(task.id, url, ::visible)
+            if (thumbnail) rpc.readTaskImagePreview(task.id, url, authorized)
+            else rpc.readTaskImage(task.id, url, authorized)
         } catch (e: IOException) {
             currentCoroutineContext().ensureActive()
-            if (thumbnail && visible(task.id, url)) throw e
+            if (thumbnail && authorized(task.id, url)) throw e
             return null
         }
-        if (!visible(task.id, url)) return null
+        if (!authorized(task.id, url)) return null
         file.previewTicket = ticket
         sentImages.put(scope, if (file.name == "preview.webp") thumbKey else fullKey, listOf(file))
         return file
+    }
+
+    private suspend fun fetchAuthorizedWorkspacePicture(
+        rpc: TaskRpc, address: AnswerAddress, ref: AnswerWorkspaceFile,
+        thumbnail: Boolean, authorized: () -> Boolean
+    ): TaskAttachment? {
+        if (!authorized()) return null
+        val scope = address.task
+        // Thumbnails are scoped to this exact card address; originals are never reused across messages.
+        val thumbKey = "answer-ws-preview/${address.message}/${address.ordinal}/${ref.fullPath}"
+        if (thumbnail) sentImages[scope, thumbKey].firstOrNull()?.let { return it }
+        val file = if (thumbnail) {
+            val preview = try {
+                ComputerFiles(rpc, authorized).open(ref.fullPath) as? ComputerPreview
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                return null
+            } ?: return null
+            if (preview.path != ref.fullPath || preview.file.bytes.size !in 1..TaskAttachment.MAX_BYTES) return null
+            preview.file
+        } else {
+            rpc.readWorkspaceOriginalImage(ref, authorized) ?: return null
+        }
+        if (!authorized()) return null
+        if (thumbnail) sentImages.put(scope, thumbKey, listOf(file))
+        return file
+    }
+
+    internal fun answerMedia(
+        address: AnswerAddress, source: String, card: AnswerCard, width: Int
+    ): AnswerMedia? {
+        val task = selected ?: return null
+        val rpc = sessionRpc ?: return null
+        val owner = auth.accountId?.takeIf { it.isNotBlank() } ?: return null
+        val protocol = encrypted
+        val scope = keyFor(task.id)
+        val opened = visit
+        val taskWorkdir = task.workingDir
+        val taskClearedAt = task.clearedAt
+        if (readingBuddy || !connected || verifyingLink || signingOut || page != Page.CHAT ||
+            !foreground || workerPreview != null || card.incomplete ||
+            source.isEmpty() || card.source != source ||
+            scope.owner.isEmpty() || scope.source.isEmpty() ||
+            scope != address.task || address.message.isBlank() || address.message.startsWith("pending/") ||
+            address.ordinal < 0 || !renderableCard(card.roots) || !address.matches(messages, source)
+        ) return null
+        val fields = cardActions.fields(address)
+        val safeWidth = width.coerceAtLeast(0)
+        return ScopedAnswerMedia(
+            address = address,
+            source = source,
+            card = card,
+            isSessionCurrent = {
+                foreground && page == Page.CHAT && connected && !verifyingLink && !signingOut &&
+                    !readingBuddy && workerPreview == null &&
+                    auth.accountId == owner && encrypted == protocol &&
+                    sessionRpc === rpc && visit === opened &&
+                    selected?.id == task.id && selected?.workingDir == taskWorkdir &&
+                    selected?.clearedAt == taskClearedAt &&
+                    scope == keyFor(task.id) && task.id == address.task.id
+            },
+            history = { messages },
+            fields = { fields.values + (ANSWER_WIDTH_KEY to safeWidth) },
+            workdir = taskWorkdir,
+            readManagedPicture = { url, thumbnail, visible ->
+                fetchAuthorizedPicture(task, rpc, scope, url, thumbnail, visible)
+            },
+            readWorkspacePicture = { ref, thumbnail, authorized ->
+                fetchAuthorizedWorkspacePicture(rpc, address, ref, thumbnail, authorized)
+            },
+            readClip = { kind, src, workdir, output, authorized, progress ->
+                rpc.readAnswerClip(task.id, kind, src, workdir, output, authorized, progress)
+            }
+        )
     }
 
     private val previews = TaskPreviews()

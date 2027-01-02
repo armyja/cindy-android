@@ -1,0 +1,11 @@
+# Request maintainer review for acceptance policy, test coverage and build inputs.
+/.github/ @armyja
+/scripts/ @armyja
+/lint-rules/ @armyja
+/app/src/test/ @armyja
+/app/src/benchmark/ @armyja
+/app/build.gradle.kts @armyja
+/app/lint* @armyja
+/gradle/ @armyja
+/*.gradle.kts @armyja
+/gradle.properties @armyja
