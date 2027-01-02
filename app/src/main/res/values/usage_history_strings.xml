@@ -22,7 +22,6 @@
     <string name="usage_history_hint">点柱形或日期查看当天用量。颜色越深用量越高，短横线表示暂无记录。</string>
     <string name="usage_history_models">模型用量排行</string>
     <string name="usage_history_no_models">暂无模型明细</string>
-    <string name="usage_history_less">收起</string>
     <plurals name="usage_history_more">
         <item quantity="other">查看全部 %1$d 个模型</item>
     </plurals>

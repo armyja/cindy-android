@@ -20,8 +20,6 @@
     <string name="worker_loading">正在读取成员会话…</string>
     <string name="worker_unsupported">无法确认该成员与此 Lead 的关联，请刷新团队后重试</string>
     <string name="worker_wrong_host">该成员关联到其他 Lead 或设备</string>
-    <string name="worker_report_expand">展开</string>
-    <string name="worker_report_collapse">收起</string>
     <string name="worker_bar_lead">协同 %1$d · 运行 %2$d</string>
     <string name="worker_bar_compact">协同 %1$d/%2$d</string>
     <string name="worker_bar_error_suffix">%1$d 个出错</string>

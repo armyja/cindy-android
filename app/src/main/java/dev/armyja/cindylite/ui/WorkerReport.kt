@@ -3,10 +3,10 @@ package dev.armyja.cindylite.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -159,13 +159,12 @@ internal fun WorkerReportPart(
     SourceMessageCard(part, part.fullText, bar, overrides, searchQuery, onExpandedChange,
         showSelection, controller, searchRevealed = searchRevealed, trailing = {
             if (automation?.id != null && openAutomation != null) {
-                Row(Modifier.padding(start = 4.dp)
+                Box(Modifier.fillMaxWidth()
                     .clickable(role = Role.Button, onClickLabel = tr(R.string.automation_open)) {
                         openAutomation(part)
-                    }.heightIn(min = sourceHeaderHeight).padding(start = 8.dp, end = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr(R.string.automation_details), style = MaterialTheme.typography.labelMedium, color = bar)
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(16.dp), tint = bar)
+                    }.heightIn(min = sourceHeaderHeight), contentAlignment = Alignment.Center) {
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, tr(R.string.automation_details),
+                        Modifier.size(18.dp), tint = bar)
                 }
             }
         }

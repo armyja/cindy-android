@@ -223,14 +223,11 @@ internal fun PermissionPrompt(
                                         style = MaterialTheme.typography.bodySmall, color = colors.error)
                                 }
                                 if (installSummary != null) {
-                                    Evidence(R.string.permission_install_summary, installSummary)
-                                    TextButton(
-                                        onClick = { installExpanded = !installExpanded },
-                                        enabled = !busy && !expired,
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    ) {
-                                        Text(tr(if (installExpanded) R.string.permission_install_collapse
-                                            else R.string.permission_install_details))
+                                    Evidence(R.string.permission_install_summary, installSummary) {
+                                        InlineFold(installExpanded, { installExpanded = !installExpanded },
+                                            enabled = !busy && !expired,
+                                            actionLabel = tr(if (installExpanded) R.string.permission_install_collapse
+                                                else R.string.permission_install_details))
                                     }
                                 }
                                 if (avatarRequired) {
@@ -421,10 +418,14 @@ private fun ActionSummary(summary: PermissionSummary, toolName: String, computer
 }
 
 @Composable
-private fun Evidence(label: Int, value: String, warning: Boolean = false) {
+private fun Evidence(label: Int, value: String, warning: Boolean = false,
+                     action: (@Composable () -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
-    Text(tr(label), style = MaterialTheme.typography.labelMedium,
-        color = if (warning) colors.error else colors.onSurfaceVariant)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(tr(label), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+            color = if (warning) colors.error else colors.onSurfaceVariant)
+        action?.invoke()
+    }
     SelectionContainer {
         Text(value, Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp),
             style = MaterialTheme.typography.bodyMedium, fontWeight = if (warning) FontWeight.Medium else null,

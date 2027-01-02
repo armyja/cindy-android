@@ -52,7 +52,6 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -81,9 +80,6 @@ import dev.armyja.cindylite.tasks.WorkerPreview
 import dev.armyja.cindylite.tasks.taskLink
 import dev.armyja.cindylite.tasks.workerDispatches
 import kotlinx.coroutines.ensureActive
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.first
 
 internal class SendEntrance(val key: String) {
@@ -1225,8 +1221,6 @@ private val visibleRoles = setOf("user", "assistant", "system", "error", "worker
 private const val fence = "```"
 private fun String.isFence(): Boolean = trimStart().startsWith(fence)
 
-private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
-
 @Composable
 private fun MessageMedia(part: Part, room: dev.armyja.cindylite.Conversations, user: Boolean) {
     key(room.target?.key) {
@@ -1311,47 +1305,31 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                 }
             }
             if (part.first) {
-                @Composable
-                fun FoldButton() {
-                    val fold = part.fold ?: return
-                    Text(tr(if (fold.open) R.string.worker_report_collapse else R.string.worker_report_expand),
-                        Modifier.clickable { onReplyToggle?.invoke(part) }.padding(horizontal = 10.dp, vertical = 3.dp),
-                        color = colors.primary, fontSize = 12.sp, lineHeight = 16.sp)
-                }
-                // Leave room for fallback glyphs above the 16sp label line. A live
-                // CJK label can otherwise push the reply below its Latin author.
-                val authorLine = if (part.role == "assistant") {
-                    Modifier.heightIn(min = with(LocalDensity.current) { 18.sp.toDp() })
-                } else Modifier
-                Row(authorLine, verticalAlignment = Alignment.CenterVertically) {
-                    if (user) FoldButton()
+                MessageHeader(part.createdAt, part.fold?.open, { onReplyToggle?.invoke(part) },
+                    outgoing = user, action = {
+                        if (groupLine != null && menu != null) {
+                            MessageMoreButton(menu::open)
+                        } else if (liveCopy == null && part.hasOwnMenu(room?.target?.actor != null,
+                                room == null && controller != null)) {
+                            OwnMessageMenu(part, room, controller, ::snapshot, showSelection)
+                        }
+                    }) {
                     if (groupLine != null && room != null) {
                         MemberAvatar(groupLine.author.ifBlank { label }, room.senderAvatar(groupLine), 21.dp)
                         Spacer(Modifier.width(5.dp))
                     }
-                    Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp,
+                    Text(label, Modifier.weight(1f, fill = !user), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp,
                         color = when {
                             error -> colors.error
                             user -> colors.onSurfaceVariant
                             else -> colors.primary
                         })
                     if (groupLine != null && groupLine.revision > 1) {
-                        Text(tr(R.string.group_edited), Modifier.padding(start = 6.dp),
+                        Text(tr(R.string.group_edited), Modifier.padding(start = 6.dp), maxLines = 1,
                             style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                     }
-                    if (part.createdAt > 0) {
-                        val stamp = remember(part.createdAt) {
-                            Instant.ofEpochMilli(part.createdAt).atZone(ZoneId.systemDefault()).format(timeFormat)
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text(stamp, fontSize = 11.sp, lineHeight = 16.sp, fontFamily = FontFamily.Monospace,
-                            color = colors.onSurfaceVariant)
-                    }
-                    if (liveCopy == null && part.hasOwnMenu(room?.target?.actor != null, room == null && controller != null)) {
-                        OwnMessageMenu(part, room, controller, ::snapshot, showSelection)
-                    }
-                    if (!user) FoldButton()
-                    if (groupLine != null && menu != null) GroupActionMenu(groupLine, actions, menu::open)
+                    if (groupLine != null && menu != null) GroupReplyCount(groupLine, actions)
                 }
                 groupLine?.quote?.let {
                     GroupQuote(it.author, it.excerpt, deleted = room != null && it.messageId in room.removedQuotes)

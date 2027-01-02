@@ -205,7 +205,6 @@ private fun Timeline(history: UsageHistory, period: Int) {
     DayGrid(dates, values, max, day?.date, toggle)
     Text(tr(R.string.usage_history_hint), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
     HorizontalDivider(color = colors.outlineVariant)
-    Text(tr(R.string.usage_history_models), style = MaterialTheme.typography.titleSmall)
     ModelRanking(ranking, amount)
 }
 
@@ -306,12 +305,17 @@ private fun DayGrid(
 @Composable
 private fun ModelRanking(ranking: List<Pair<String, Long>>, total: Long) {
     val colors = MaterialTheme.colorScheme
+    var expanded by remember(ranking) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(tr(R.string.usage_history_models), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        if (ranking.size > 5) InlineFold(expanded, { expanded = !expanded },
+            actionLabel = if (expanded) foldLabel(true) else trCount(R.plurals.usage_history_more, ranking.size))
+    }
     if (ranking.isEmpty()) {
         Text(tr(R.string.usage_history_no_models), color = colors.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall)
         return
     }
-    var expanded by remember(ranking) { mutableStateOf(false) }
     val visible = if (expanded) ranking else ranking.take(5)
     for ((model, tokens) in visible) {
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -323,9 +327,6 @@ private fun ModelRanking(ranking: List<Pair<String, Long>>, total: Long) {
             LinearProgressIndicator(progress = { (tokens.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth(), color = colors.primary, trackColor = colors.surfaceContainerHighest)
         }
-    }
-    if (ranking.size > 5) TextButton({ expanded = !expanded }) {
-        Text(if (expanded) tr(R.string.usage_history_less) else trCount(R.plurals.usage_history_more, ranking.size))
     }
     val unknown = total - ranking.sumOf { it.second }
     if (unknown > 0) Text(tr(R.string.usage_history_other, countText(unknown)),

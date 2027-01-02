@@ -20,8 +20,6 @@
     <string name="worker_loading">Loading member session…</string>
     <string name="worker_unsupported">Could not confirm this member\'s link to the current Lead. Refresh the team and try again.</string>
     <string name="worker_wrong_host">This member is linked to a different Lead or device</string>
-    <string name="worker_report_expand">Expand</string>
-    <string name="worker_report_collapse">Collapse</string>
     <string name="worker_bar_lead">Team %1$d · Active %2$d</string>
     <string name="worker_bar_compact">Team %1$d/%2$d</string>
     <string name="worker_bar_error_suffix">Failed %1$d</string>

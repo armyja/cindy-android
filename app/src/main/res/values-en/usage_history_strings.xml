@@ -25,7 +25,6 @@
     <string name="usage_history_hint">Tap a bar or date for that day. Stronger color means higher usage. A dash means no record.</string>
     <string name="usage_history_models">Usage by model</string>
     <string name="usage_history_no_models">No model breakdown available</string>
-    <string name="usage_history_less">Show less</string>
     <plurals name="usage_history_more">
         <item quantity="one">Show %1$d model</item>
         <item quantity="other">Show all %1$d models</item>

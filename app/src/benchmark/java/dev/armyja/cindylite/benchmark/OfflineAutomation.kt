@@ -14,7 +14,7 @@ import org.json.JSONObject
 
 /** Source decoding, production card and sheet with a local, non-networked host. */
 @Composable
-internal fun OfflineAutomation() {
+internal fun OfflineAutomation(headerWidth: Int? = null) {
     var opened by remember { mutableStateOf(false) }
     var sends by remember { mutableIntStateOf(0) }
     var expanded by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
@@ -54,7 +54,7 @@ internal fun OfflineAutomation() {
             }
         }
     }
-    val sample = remember(part) {
+    val sample = remember(part, headerWidth) {
         val at = part.createdAt
         fun dispatch(n: Int, name: String, text: String) = part.copy(
             key = "dispatch/$n/0", role = "dispatch", text = text, fullText = text,
@@ -71,18 +71,23 @@ internal fun OfflineAutomation() {
             source(Message("letter", "session", "测试样例已同步。", at,
                 sessionOrigin = SessionOrigin(senderSessionId = "demo", senderSessionTitle = "设计复核"))),
             source(Message("answer", "assistant", "已完成核对。", at))
-        )
+        ) + if (headerWidth == null) emptyList() else longReplies(at)
     }
     val cache = remember { CardLayoutCache() }
     val toggle: (String, Boolean) -> Unit = { id, flag -> expanded = expanded + (id to flag) }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
+    if (headerWidth != null) CheckHeaderPositions(sample) { expanded = it }
+    val width = if (headerWidth == null) Modifier else Modifier.wrapContentWidth().widthIn(max = headerWidth.dp)
+    Column(width.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
         .padding(horizontal = 12.dp, vertical = 4.dp)) {
         Text("Submissions $sends")
-        for (row in sample) key(row.key) {
+        for (original in sample) key(original.key) {
+            val fold = original.fold
+            val row = if (fold == null) original else original.copy(fold = fold.copy(open = expanded[fold.id] == true))
             Column(Modifier.timelineSpacing(row)) {
                 if (row.dispatch != null) {
                     WorkerDispatchPart(row, requireNotNull(row.dispatch), expanded, null, toggle, { _, _ -> }, null)
                 } else MessagePart(row, null, { _, _ -> }, cache, reportOverrides = expanded,
+                    onReplyToggle = { if (fold != null) toggle(fold.id, expanded[fold.id] != true) },
                     openAutomation = {
                         check(it.automation?.id == "a")
                         opened = true

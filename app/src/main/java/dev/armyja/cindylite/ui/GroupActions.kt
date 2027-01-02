@@ -117,20 +117,20 @@ internal fun groupMessageActions(
 }
 
 @Composable
-internal fun GroupActionMenu(line: ChatLine, actions: Map<Int, () -> Unit>, open: () -> Unit) {
+internal fun GroupReplyCount(line: ChatLine, actions: Map<Int, () -> Unit>) {
     val colors = MaterialTheme.colorScheme
     val thread = actions[R.string.group_thread]
     if (thread != null && line.replyCount > 0) {
         Text(replyCount(line.replyCount), Modifier.clickable(role = Role.Button, onClick = thread)
-            .padding(horizontal = 5.dp), style = MaterialTheme.typography.labelSmall, color = colors.primary)
+            .padding(horizontal = 5.dp), style = MaterialTheme.typography.labelSmall, color = colors.primary,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
-    MessageMoreButton(open)
 }
 
 @Composable
 internal fun MessageMoreButton(open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Box(Modifier.size(36.dp, 22.dp).clickable(role = Role.Button, onClick = open),
+    Box(Modifier.size(messageActionWidth, 22.dp).clickable(role = Role.Button, onClick = open),
         contentAlignment = Alignment.Center) {
         Icon(Icons.Rounded.MoreHoriz, tr(R.string.group_actions), Modifier.size(18.dp), tint = colors.onSurfaceVariant)
     }

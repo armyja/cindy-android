@@ -206,37 +206,38 @@ internal fun InstalledPluginPage(vm: LiteModel, pc: Computer, plugin: InstalledP
 private fun PluginIdentity(plugin: InstalledPlugin, page: PluginPage?) {
     Surface(shape = pluginShape) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PluginIcon(plugin, 44.dp)
-                Column(Modifier.weight(1f)) {
-                    Text(plugin.name, Modifier.semantics { heading() }, style = pluginType.titleMedium,
-                        maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    Text(listOfNotNull(tr(R.string.plugin_list_version) + " " + (page?.version ?: plugin.version),
-                        if (plugin.builtin) tr(R.string.plugin_list_builtin) else null).joinToString(" · "),
-                        style = pluginType.bodySmall, color = pluginColors.onSurfaceVariant)
+            Description(page?.description ?: plugin.description) { fold ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PluginIcon(plugin, 44.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(plugin.name, Modifier.semantics { heading() }, style = pluginType.titleMedium,
+                            maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text(listOfNotNull(tr(R.string.plugin_list_version) + " " + (page?.version ?: plugin.version),
+                            if (plugin.builtin) tr(R.string.plugin_list_builtin) else null).joinToString(" · "),
+                            style = pluginType.bodySmall, color = pluginColors.onSurfaceVariant)
+                    }
+                    fold()
+                    PluginState(plugin.enabled)
                 }
-                PluginState(plugin.enabled)
+                if (!plugin.approved) Text(tr(R.string.plugin_list_pending), color = pluginColors.tertiary,
+                    style = pluginType.bodyMedium)
             }
-            if (!plugin.approved) Text(tr(R.string.plugin_list_pending), color = pluginColors.tertiary,
-                style = pluginType.bodyMedium)
-            (page?.description ?: plugin.description)?.let { Description(it) }
         }
     }
 }
 
 @Composable
-private fun Description(value: String) {
+private fun Description(value: String?, header: @Composable (@Composable () -> Unit) -> Unit) {
     var expanded by remember(value) { mutableStateOf(false) }
     var overflow by remember(value) { mutableStateOf(false) }
-    val expand = tr(if (expanded) R.string.wb_collapse else R.string.wb_expand)
-    Column(Modifier.fillMaxWidth().then(if (overflow) Modifier.clickable(role = Role.Button, onClickLabel = expand) {
-        expanded = !expanded
-    } else Modifier)) {
-        Text(value, style = pluginType.bodyMedium, color = pluginColors.onSurfaceVariant,
-            maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,
-            onTextLayout = { if (!expanded) overflow = it.hasVisualOverflow })
-        if (overflow) Text(expand, color = pluginColors.primary, style = pluginType.labelMedium)
-    }
+    val toggle = { expanded = !expanded }
+    header { if (overflow) InlineFold(expanded, toggle) }
+    if (value.isNullOrBlank()) return
+    val tap = if (overflow) Modifier.clickable(role = Role.Button,
+        onClickLabel = foldLabel(expanded), onClick = toggle) else Modifier
+    Text(value, Modifier.fillMaxWidth().then(tap), style = pluginType.bodyMedium, color = pluginColors.onSurfaceVariant,
+        maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,
+        onTextLayout = { if (!expanded) overflow = it.hasVisualOverflow })
 }
 
 @Composable
@@ -262,7 +263,7 @@ private fun LazyListScope.pluginFacts(
             verticalAlignment = Alignment.CenterVertically) {
             Text(tr(title, facts.size), Modifier.weight(1f).semantics { heading() },
                 style = pluginType.titleSmall, color = pluginColors.onSurfaceVariant)
-            if (collapsible) TextButton(toggle) { Text(tr(if (expanded) R.string.wb_collapse else R.string.wb_expand)) }
+            if (collapsible) InlineFold(expanded, toggle)
         }
     }
     items(if (collapsible && !expanded) 3 else facts.size, key = { "$group/$it" }) { index ->
@@ -270,8 +271,12 @@ private fun LazyListScope.pluginFacts(
         Surface(shape = pluginShape) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                SelectionContainer { Text(fact.title, style = pluginType.titleSmall) }
-                if (fact.description.isNotBlank()) Description(fact.description)
+                Description(fact.description) { fold ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        SelectionContainer(Modifier.weight(1f)) { Text(fact.title, style = pluginType.titleSmall) }
+                        fold()
+                    }
+                }
             }
         }
     }
