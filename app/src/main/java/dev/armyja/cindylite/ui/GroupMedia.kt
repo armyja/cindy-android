@@ -119,8 +119,10 @@ internal fun CloudMedia(
         val frames = remember(ids, limit, maxHeight, taskGallery) {
             ids.associateWith { mediaFrame(sizeOf(it), limit, maxHeight, multiple, taskGallery) }
         }
-        val row = Modifier.fillMaxWidth().padding(vertical = 3.dp)
-        LazyRow(row, verticalAlignment = Alignment.CenterVertically,
+        // A task gallery owns a whole list item. Embedded media separates the
+        // author and the caption inside a bubble or a topic preview.
+        LazyRow(Modifier.fillMaxWidth().then(if (taskGallery) Modifier else messageEdges),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp, if (mine) Alignment.End else Alignment.Start)) {
             items(frames.keys.toList(), key = { it }) { id ->
                 var retry by remember { mutableIntStateOf(0) }

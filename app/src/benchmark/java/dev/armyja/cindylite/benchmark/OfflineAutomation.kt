@@ -1,6 +1,8 @@
 package dev.armyja.cindylite.benchmark
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -52,12 +54,40 @@ internal fun OfflineAutomation() {
             }
         }
     }
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(16.dp)) {
-        Text("Submissions $sends", Modifier.padding(bottom = 16.dp))
-        WorkerReportPart(part, expanded, null, false,
-            { id, flag -> expanded = expanded + (id to flag) }, { _, _ -> }, null) {
-            check(it.automation?.id == "a")
-            opened = true
+    val sample = remember(part) {
+        val at = part.createdAt
+        fun dispatch(n: Int, name: String, text: String) = part.copy(
+            key = "dispatch/$n/0", role = "dispatch", text = text, fullText = text,
+            dispatch = WorkerDispatch(name, text), reportParts = emptyList(), automation = null)
+        fun source(msg: Message) = historyParts(listOf(msg), emptySet(),
+            listOf(buildList { addParts(msg) })).single()
+        listOf(
+            source(Message("human", "user", "核对今天的进度。", at)),
+            part,
+            dispatch(1, "开发", "检查本轮改动。\n对照前后差异。\n补齐缺失测试。\n完成后汇报。"),
+            dispatch(2, "复核", "请确认消息之间的间距。"),
+            source(Message("worker", "worker", "检查完毕，测试通过。", at, author = "Worker · 开发")),
+            source(Message("lead", "lead", "收到，继续核对。", at, author = "Lead")),
+            source(Message("letter", "session", "测试样例已同步。", at,
+                sessionOrigin = SessionOrigin(senderSessionId = "demo", senderSessionTitle = "设计复核"))),
+            source(Message("answer", "assistant", "已完成核对。", at))
+        )
+    }
+    val cache = remember { CardLayoutCache() }
+    val toggle: (String, Boolean) -> Unit = { id, flag -> expanded = expanded + (id to flag) }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
+        .padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Text("Submissions $sends")
+        for (row in sample) key(row.key) {
+            Column(Modifier.timelineSpacing(row)) {
+                if (row.dispatch != null) {
+                    WorkerDispatchPart(row, requireNotNull(row.dispatch), expanded, null, toggle, { _, _ -> }, null)
+                } else MessagePart(row, null, { _, _ -> }, cache, reportOverrides = expanded,
+                    openAutomation = {
+                        check(it.automation?.id == "a")
+                        opened = true
+                    }, onReportExpanded = toggle)
+            }
         }
     }
     if (opened) AutomationDetailSheet("Demo PC", part.automation?.name,

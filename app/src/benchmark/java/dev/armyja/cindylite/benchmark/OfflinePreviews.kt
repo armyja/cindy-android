@@ -13,6 +13,7 @@ import dev.armyja.cindylite.ui.BoardDates
 import dev.armyja.cindylite.ui.BoardEntry
 import dev.armyja.cindylite.ui.BoardRow
 import dev.armyja.cindylite.ui.RosterRow
+import dev.armyja.cindylite.ui.Timeline
 import dev.armyja.cindylite.uiLanguageTag
 import org.json.JSONObject
 import java.time.LocalDate
@@ -30,6 +31,20 @@ internal fun OfflinePreviews() {
     val previews = remember { TaskPreviews() }
     val key = RecentHistory.Key("demo", entry.computer.id, "s")
     val preview by remember { derivedStateOf { previews.displayed(key, entry.task) } }
+    val batches = remember {
+        val now = System.currentTimeMillis()
+        fun batch(id: String, live: Boolean, descriptor: String): Message {
+            val start = now - if (live) 7000 else 96000
+            val payload = JSONObject("""{"version":1,"baseRevision":"before","item":{"type":"work","key":"$id",
+                "summary":{"key":"$id","firstMessageId":"$id-start","lastMessageId":"$id-end","revision":"r",
+                "startedAtMs":$start,"endedAtMs":${if (live) 0 else start + 35000},
+                "isStreaming":$live,"hasRunningTools":true,"toolCount":1,
+                "lines":[{"kind":"tool","key":"$id-call","toolName":"Bash","descriptor":$descriptor}]}}}""")
+            return Message("$id-start", "work", "", start, work = requireNotNull(payload.workPatch("s")).work)
+        }
+        listOf(batch("first", false, """{"kind":"command","command":"git status"}"""),
+            batch("second", true, """{"kind":"command","command":"cat /demo/App.kt"}"""))
+    }
     fun push(event: String) {
         val frame = JSONObject().put("sessionId", "s").put("event", JSONObject(event))
         previews.push(key, entry.task, TaskPush.parse("maker:event", frame))
@@ -45,5 +60,17 @@ internal fun OfflinePreviews() {
             TextButton(onClick = { previews.resolve(key, entry.task, readEpoch = 0) }) { Text("Stale") }
             TextButton(onClick = { previews.clear() }) { Text("Clear") }
         }
+        Row {
+            batches.forEachIndexed { index, row ->
+                TextButton(onClick = {
+                    previews.push(key, entry.task, listOf(TaskChange("s", historyOnly = true,
+                        workPatch = WorkPatch("before", requireNotNull(row.work)))))
+                }) { Text("Batch ${index + 1}") }
+            }
+        }
+        Timeline(batches, "", running = true, loading = false, hasOlder = false, connected = false,
+            onOlder = {}, modifier = Modifier.fillMaxWidth().weight(1f), entrance = null,
+            controller = null, cursor = null, historyBusy = false, failed = false,
+            room = null, liveCard = null, liveMessageId = null)
     }
 }

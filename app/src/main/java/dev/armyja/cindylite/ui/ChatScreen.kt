@@ -792,7 +792,8 @@ internal fun Timeline(
             verticalArrangement = Arrangement.Top
         ) {
             if (waiting) item(key = "waiting") {
-                Row(Modifier.revealArrival(grow, "waiting", arrivals["waiting"]).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.revealArrival(grow, "waiting", arrivals["waiting"]).then(messageEdges),
+                    verticalAlignment = Alignment.CenterVertically) {
                     if (LocalMotion.current) {
                         CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(10.dp))
@@ -809,7 +810,8 @@ internal fun Timeline(
                 val streaming = index < layoutRows.size
                 val row = if (streaming && index == 0) newest ?: partAt(index) else partAt(index)
                 val id = itemKey(index)
-                Column(Modifier.revealArrival(grow && index < TAIL_ROWS, id, arrivals[id])) {
+                Column(Modifier.revealArrival(grow && index < TAIL_ROWS, id, arrivals[id])
+                    .timelineSpacing(row)) {
                     val marks = row.marks
                     if (row.delivery != null) {
                         DeliveredFileCard(row.key, row.pictureOwner, row.delivery, transfers,
@@ -1262,7 +1264,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
         return
     }
     if (part.role == "system") {
-        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Terminal, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
             Spacer(Modifier.width(8.dp))
             Text(part.text, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -1290,7 +1292,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
     @Composable
     fun Bubble() {
         Column(
-            Modifier.fillMaxWidth().padding(bottom = if (part.last) 5.dp else 0.dp)
+            Modifier.fillMaxWidth()
                 .workerCardTapToggle(part.fold != null && !user, part.fold) { onReplyToggle?.invoke(part) }
                 .groupPress(menu)
                 .semantics {
@@ -1358,7 +1360,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
             if (part.first && (part.cloudImages.isNotEmpty() || part.attachments.isNotEmpty() || user && part.client.isNotBlank())) {
                 val local = if (user) controller?.sentPictures(part.client).orEmpty() else emptyList()
                 if (local.isNotEmpty()) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 3.dp),
+                    Row(Modifier.horizontalScroll(rememberScrollState()).then(messageEdges),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for (file in local) if (file.isImagePreview()) AttachmentPreview(file)
                     }

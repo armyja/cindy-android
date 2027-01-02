@@ -197,7 +197,7 @@ internal fun DeliveredFileCard(
     val size = remember(file.size, context) { Formatter.formatShortFileSize(context, file.size) }
     val action = tr(if (active) R.string.delivery_cancel else R.string.delivery_save)
     val colors = MaterialTheme.colorScheme
-    Surface(Modifier.padding(vertical = 3.dp).widthIn(max = 424.dp).fillMaxWidth(),
+    Surface(Modifier.widthIn(max = 424.dp).fillMaxWidth(),
         shape = RoundedCornerShape(16.dp), color = colors.surfaceContainer) {
         Row(Modifier.clickable(enabled = enabled, role = Role.Button,
             onClickLabel = if (video && !active) tr(R.string.video_play) else action) {

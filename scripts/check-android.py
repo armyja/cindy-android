@@ -96,6 +96,7 @@ required = {
     "dev.armyja.cindylite.ui.DeliveryStageTest",
     "dev.armyja.cindylite.ui.HomeAccountTest",
     "dev.armyja.cindylite.ui.MessageSlicesTest",
+    "dev.armyja.cindylite.ui.MessageSpacingTest",
     "dev.armyja.cindylite.ui.HistoryWorkTimingTest",
     "dev.armyja.cindylite.ui.OwnMessageMenuTest",
     "dev.armyja.cindylite.ui.ReplyFoldTest",
