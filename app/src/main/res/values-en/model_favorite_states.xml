@@ -1,0 +1,12 @@
+<resources>
+    <string name="model_favorite_loading">Loading favorites</string>
+    <string name="model_favorite_read_only">Read-only, favorites disabled</string>
+    <string name="model_favorite_unsupported">Favorites unsupported</string>
+    <string name="model_favorite_source_missing">Missing source</string>
+    <string name="model_favorite_speed_standard">Standard</string>
+    <string name="model_favorite_speed_fast">Fast</string>
+    <string name="model_favorite_speed_ultrafast">Ultrafast</string>
+    <string name="model_favorite_mismatch">Speed mismatch, remove only</string>
+    <string name="model_favorite_add_speed">Favorite %1$s · %2$s %3$s (%4$s)</string>
+    <string name="model_favorite_remove_speed">Remove favorite %1$s · %2$s %3$s (%4$s)</string>
+</resources>

@@ -215,11 +215,12 @@ fun CreateTask(vm: LiteModel) = key(vm.account, vm.computer?.id) {
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             UnifiedModelPicker(rows, effort, !enabled, ModelFavorites { change ->
                 check(vm.connected && !vm.signingOut && vm.sessionRpc === rpc)
-                rpc.modelFavorites(change)
+                rpc.modelFavorites(change, includeFast = true)
             }, onConfirm = confirm@{ chosen, level ->
                 val target = options.singleOrNull {
                     it.model.agent == chosen.agent && it.model.providerId == chosen.providerId &&
-                        it.model.model == chosen.model && it.model.level(level) == level
+                        it.model.model == chosen.model && it.model.favoriteSource == chosen.favoriteSource &&
+                        it.model.level(level) == level
                 } ?: return@confirm
                 if (selected != target || !valid) pick(target)
                 effort = level

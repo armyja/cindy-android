@@ -110,6 +110,7 @@ private suspend fun TaskRpc.builtinCandidates(permission: String, only: String?)
                 engine !in provider.optJSONArray("agents").textIds()) continue
             val name = provider.string("name") ?: provider.string("displayName") ?: id
             val icon = providerIconInfo(id, name, provider.string("logoKind"), provider.string("customIcon"))
+            val favoriteSource = catalogFavoriteSource(id, provider)
             val models = provider.optJSONObject("models")?.optJSONArray(engine) ?: continue
             for (item in models.objects().distinctBy { it.string("id") }) {
                 val modelId = item.string("id") ?: continue
@@ -119,7 +120,7 @@ private suspend fun TaskRpc.builtinCandidates(permission: String, only: String?)
                 val default = item.string("defaultEffort")?.takeIf { it in efforts } ?: efforts.firstOrNull().orEmpty()
                 val model = ModelOption(modelId, item.string("name") ?: item.string("displayName") ?: modelId,
                     efforts, default, providerId = id, providerName = name, current = false,
-                    agent = engine, providerIcon = icon)
+                    agent = engine, providerIcon = icon, favoriteSource = favoriteSource)
                 result += Candidate(NewTaskOption(model, allowed, preferred, false),
                     engine in item.optJSONArray("newSessionDefault").textIds())
             }

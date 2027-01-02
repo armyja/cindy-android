@@ -53,7 +53,7 @@ internal fun WorkerModelSheet(vm: LiteModel, preview: WorkerPreview, dismiss: ()
         val opened = access
         val active = preview.connected && !preview.suspended && preview.issue == null && vm.workerInputReady
         UnifiedModelPicker(options, opened?.task?.effort, saving || vm.workerInputBusy || !active,
-            opened?.favorites, task = opened?.task, error = error, info = workerDisplayName(preview.worker),
+            opened?.favorites, task = opened?.task, connected = active, error = error, info = workerDisplayName(preview.worker),
             retry = { attempt++ }, onConfirm = { option, effort ->
                 if (opened != null && active && !saving) {
                     saving = true

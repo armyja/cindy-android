@@ -3491,7 +3491,7 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         withTeamDevice(id) { readTeamModelsForDevice(it, id) }
 
     internal suspend fun teamFavorites(id: String, change: FavoriteChange?): List<SavedModel> =
-        withTeamDevice(id) { it.modelFavorites(change) }
+        withTeamDevice(id) { it.modelFavorites(change, includeFast = true) }
 
     private suspend fun <T> withTeamDevice(id: String, block: suspend (TaskRpc) -> T): T {
         val owner = auth.accountId ?: throw LoginRequired()

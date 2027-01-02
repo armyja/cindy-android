@@ -27,7 +27,9 @@ data class ModelOption(
     val current: Boolean,
     val agent: String = "",
     val unavailable: String? = null,
-    val providerIcon: ProviderIconInfo = providerIconInfo(providerId, providerName)
+    val providerIcon: ProviderIconInfo = providerIconInfo(providerId, providerName),
+    val favoriteSource: FavoriteSource? = null,
+    val favoriteFast: FavoriteFast? = null
 )
 
 data class ProviderIconInfo(val kind: String?, val pngBase64: String?, val hue: Int, val badge: Int = 0)
@@ -199,21 +201,62 @@ class ModelOptions(private val rpc: TaskRpc) {
         return fresh
     }
 
+    private fun effectiveSpeed(
+        task: Task,
+        choice: ModelOption,
+        details: JSONObject,
+        staged: Pending?,
+        currentSpeed: Any,
+        targetCaps: JSONObject?
+    ): Any {
+        if (choice.agent == "acp") return false
+        val crossEngine = task.agent != choice.agent
+        // Never enable accelerated billing on another engine based on the source engine's setting.
+        val existingSpeed = staged?.takeIf { it.agent == choice.agent }?.speed
+            ?: if (crossEngine) false else currentSpeed
+        return when {
+            (targetCaps != null && targetCaps.opt("hasFastMode") != true) ||
+                details.opt("supportsFastMode") != true -> false
+            existingSpeed == "ultrafast" ->
+                if (choice.agent == "codex" && details.optBoolean("supportsUltrafastMode")) "ultrafast" else false
+            else -> existingSpeed
+        }
+    }
+
+    private fun Any.toFavoriteFast(): FavoriteFast? = when (this) {
+        "ultrafast" -> FavoriteFast.ULTRAFAST
+        true -> FavoriteFast.FAST
+        else -> null
+    }
+
     suspend fun list(task: Task): List<ModelOption> = lock.withLock {
         sheet = null
         val row = session(task.id)
         verify(row, task)
         val catalog = catalog(task, row.string("permissionMode"))
         val staged = pending(row, catalog)
+        val currentSpeed = speed(row)
         val options = withContext(Dispatchers.Default) {
-            catalog.entries.map {
-                if (staged != null && it.option.agent == staged.agent &&
-                    it.option.model == staged.model && it.option.providerId == staged.provider)
-                    it.option.copy(pending = true, pendingEffort = staged.effort)
-                else it.option
+            catalog.entries.map { entry ->
+                val option = entry.option
+                val isPending = staged != null && option.agent == staged.agent &&
+                    option.model == staged.model && option.providerId == staged.provider
+                val fast = effectiveSpeed(
+                    task = task,
+                    choice = option,
+                    details = entry.details,
+                    staged = staged,
+                    currentSpeed = currentSpeed,
+                    targetCaps = if (option.agent == task.agent) catalog.capabilities else null
+                ).toFavoriteFast()
+                when {
+                    isPending -> option.copy(pending = true, pendingEffort = staged.effort, favoriteFast = fast)
+                    fast != option.favoriteFast -> option.copy(favoriteFast = fast)
+                    else -> option
+                }
             }.withProviderBadges()
         }
-        sheet = Sheet(task, options, catalog.currentProvider, staged, row.string("permissionMode"), speed(row))
+        sheet = Sheet(task, options, catalog.currentProvider, staged, row.string("permissionMode"), currentSpeed)
         options
     }
 
@@ -336,6 +379,7 @@ class ModelOptions(private val rpc: TaskRpc) {
             val providerId = provider.getString("id")
             val name = provider.string("name") ?: provider.string("displayName") ?: providerId
             val icon = providerIconInfo(providerId, name, provider.string("logoKind"), provider.string("customIcon"))
+            val favoriteSource = catalogFavoriteSource(providerId, provider)
             return models.mapNotNull { detail ->
                 val id = detail.getString("id")
                 val key = "$agent:$providerId:$id"
@@ -351,7 +395,8 @@ class ModelOptions(private val rpc: TaskRpc) {
                     ?: efforts.firstOrNull().orEmpty()
                 val label = detail.string("name") ?: detail.string("displayName") ?: id
                 Entry(ModelOption(id, label, efforts, preferred, providerId = providerId,
-                    providerName = name, current = active, agent = agent, providerIcon = icon), detail)
+                    providerName = name, current = active, agent = agent, providerIcon = icon,
+                    favoriteSource = favoriteSource), detail)
             }
         }
         val entries = providers.flatMap { (agent, routes) ->
@@ -370,6 +415,8 @@ class ModelOptions(private val rpc: TaskRpc) {
         if (catalog.currentProvider != opened.provider) throw ModelIssue(tr(R.string.task_model_default_changed))
         val selected = catalog.find(choice.agent, choice.providerId, choice.model)
             ?: throw ModelIssue(tr(R.string.task_model_unavailable))
+        if (selected.option.favoriteSource != choice.favoriteSource)
+            throw ModelIssue(tr(R.string.task_model_unavailable))
         selected.option.unavailable?.let { throw ModelIssue(it) }
         val levels = selected.option.efforts
         if (effort !in levels && !(effort.isEmpty() && (levels.isEmpty() || choice.agent == "acp")))
@@ -402,15 +449,7 @@ class ModelOptions(private val rpc: TaskRpc) {
             val caps = catalog.capabilities
             if (!crossEngine && caps.opt("supportsModelWindowSwitchGuard") != true)
                 throw ModelIssue(tr(R.string.task_model_upgrade_required))
-            // Never enable accelerated billing on another engine based on the source engine's setting.
-            val existingSpeed = staged?.takeIf { it.agent == choice.agent }?.speed
-                ?: if (crossEngine) false else opened.speed
-            val speed: Any = when {
-                targetCaps.opt("hasFastMode") != true || selected.details.opt("supportsFastMode") != true -> false
-                existingSpeed == "ultrafast" ->
-                    if (choice.agent == "codex" && selected.details.optBoolean("supportsUltrafastMode")) "ultrafast" else false
-                else -> existingSpeed
-            }
+            val speed = effectiveSpeed(task, choice, selected.details, staged, opened.speed, targetCaps)
             val level = effort.takeIf(String::isNotEmpty) ?: JSONObject.NULL
             val needsSwitch = crossEngine || (staged != null && staged.agent != task.agent)
             val supportsSwitch = caps.opt("supportsSessionAgentSwitch") == true

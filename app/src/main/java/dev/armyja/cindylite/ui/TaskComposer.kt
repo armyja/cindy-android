@@ -341,7 +341,7 @@ internal fun modelEngine(agent: String) = when (agent) {
 
 @Composable
 internal fun ModelPicker(vm: LiteModel, task: Task, dismiss: () -> Unit) = key(
-    vm.computer?.id, vm.connected, task.id, task.agent, task.providerId, task.model, task.effort
+    vm.account, vm.computer?.id, vm.sessionRpc, vm.connected, task.id, task.agent, task.providerId, task.model, task.effort
 ) {
     SessionModelPicker(
         task = task,
@@ -350,7 +350,7 @@ internal fun ModelPicker(vm: LiteModel, task: Task, dismiss: () -> Unit) = key(
         load = { vm.models() },
         favorites = vm.sessionRpc?.let { rpc -> ModelFavorites { change ->
             check(vm.connected && !vm.signingOut && vm.sessionRpc === rpc && vm.selected?.id == task.id)
-            rpc.modelFavorites(change)
+            rpc.modelFavorites(change, includeFast = true)
         } },
         onConfirm = { choice, effort ->
             vm.selectModel(choice, effort)

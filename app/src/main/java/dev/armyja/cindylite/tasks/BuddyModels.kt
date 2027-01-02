@@ -40,7 +40,7 @@ internal data class BuddyModelRoute(
     val model: String,
     val providerId: String?,
     val effort: String = "",
-    val fastMode: Boolean = false
+    val fast: FavoriteFast? = null
 )
 
 internal data class BuddyModelChoice(
@@ -53,7 +53,9 @@ internal data class BuddyModelChoice(
     val efforts: List<String>,
     val defaultEffort: String,
     val plugin: Boolean,
-    val providerIcon: ProviderIconInfo
+    val providerIcon: ProviderIconInfo,
+    val favoriteSource: FavoriteSource? = null,
+    val favoriteFast: FavoriteFast? = null
 ) {
     val key: String get() = routeKey(harness, providerId, model)
 
@@ -62,7 +64,7 @@ internal data class BuddyModelChoice(
 
     fun toRoute(): BuddyModelRoute = BuddyModelRoute(
         harness, model, providerId,
-        defaultEffort.ifBlank { efforts.firstOrNull().orEmpty() }, false
+        defaultEffort.ifBlank { efforts.firstOrNull().orEmpty() }, null
     )
 }
 
@@ -211,9 +213,9 @@ private fun parseRoute(value: JSONObject?): BuddyModelRoute? {
         else -> return null
     }
     val fast = when (val raw = value.opt("fastMode")) {
-        null, JSONObject.NULL -> false
-        is Boolean -> raw
-        "ultrafast" -> true
+        null, JSONObject.NULL, false -> null
+        true -> FavoriteFast.FAST
+        "ultrafast" -> FavoriteFast.ULTRAFAST
         else -> return null
     }
     return BuddyModelRoute(harness, model, provider, effort, fast)
@@ -330,6 +332,7 @@ private suspend fun TaskRpc.builtinChoices(): List<BuddyModelChoice> = coroutine
             provider.optBoolean("suspended") || id.startsWith("acp-plugin:")) continue
         val name = (provider.string("name") ?: provider.string("displayName") ?: id).take(64)
         val icon = providerIconInfo(id, name, provider.string("logoKind"), provider.string("customIcon"))
+        val favoriteSource = catalogFavoriteSource(id, provider)
         val declared = provider.optJSONArray("agents")
         for (agent in agents) {
             val route = provider.optJSONObject("routing")?.optJSONObject(agent) ?: continue
@@ -361,7 +364,8 @@ private suspend fun TaskRpc.builtinChoices(): List<BuddyModelChoice> = coroutine
                     efforts = efforts,
                     defaultEffort = default,
                     plugin = false,
-                    providerIcon = icon
+                    providerIcon = icon,
+                    favoriteSource = favoriteSource
                 )
             }
         }
@@ -387,7 +391,9 @@ private suspend fun TaskRpc.pluginChoices(): List<BuddyModelChoice> {
             efforts = option.efforts,
             defaultEffort = option.defaultEffort.ifBlank { option.efforts.firstOrNull().orEmpty() },
             plugin = true,
-            providerIcon = option.providerIcon
+            providerIcon = option.providerIcon,
+            favoriteSource = option.favoriteSource,
+            favoriteFast = option.favoriteFast
         )
     }
 }
@@ -446,7 +452,13 @@ private fun routeJson(route: BuddyModelRoute) = JSONObject()
     .put("model", route.model)
     .put("providerId", route.providerId ?: JSONObject.NULL)
     .put("effort", route.effort)
-    .put("fastMode", route.fastMode)
+    .put(
+        "fastMode", when (route.fast) {
+            FavoriteFast.FAST -> true
+            FavoriteFast.ULTRAFAST -> "ultrafast"
+            null -> false
+        }
+    )
 
 private fun sameJson(left: Any?, right: Any?): Boolean {
     val a = if (left == JSONObject.NULL) null else left
@@ -506,11 +518,14 @@ internal suspend fun TaskRpc.saveBuddyModel(
     val fresh = choices.singleOrNull { it.key == selection.key }
         ?: throw BuddyModelIssue(tr(R.string.buddy_models_choice_missing))
     if (fresh.harness != selection.harness || fresh.providerId != selection.providerId ||
-        fresh.model != selection.model) throw BuddyModelIssue(tr(R.string.buddy_models_choice_missing))
+        fresh.model != selection.model || fresh.favoriteSource != selection.favoriteSource)
+        throw BuddyModelIssue(tr(R.string.buddy_models_choice_missing))
     if (effort !in fresh.efforts && !(effort.isEmpty() && fresh.efforts.isEmpty()))
         throw BuddyModelIssue(tr(R.string.task_model_effort_unsupported))
-    val route = fresh.toRoute().copy(effort = effort,
-        fastMode = before.primary?.takeIf(fresh::matches)?.fastMode == true)
+    val route = fresh.toRoute().copy(
+        effort = effort,
+        fast = before.primary?.takeIf(fresh::matches)?.fast
+    )
     val updatedChain = JSONArray().put(routeJson(route))
     for (index in 1 until before.chain.length()) updatedChain.put(before.chain.get(index))
     val chainText = updatedChain.toString()
@@ -542,7 +557,7 @@ internal suspend fun TaskRpc.saveBuddyModel(
     if (!followsDefault) {
         val got = after.primary ?: unconfirmed()
         if (got.harness != route.harness || got.providerId != route.providerId ||
-            got.model != route.model || got.effort != route.effort) unconfirmed()
+            got.model != route.model || got.effort != route.effort || got.fast != route.fast) unconfirmed()
         if (after.chain.length() != before.chain.length()) unconfirmed()
         for (index in 1 until before.chain.length()) {
             if (!sameJson(after.chain.opt(index), before.chain.opt(index))) unconfirmed()

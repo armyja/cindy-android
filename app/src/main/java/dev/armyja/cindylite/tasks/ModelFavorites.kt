@@ -1,7 +1,9 @@
 package dev.armyja.cindylite.tasks
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -9,11 +11,22 @@ import java.io.IOException
 // Favorites belong to the model's computer. No global disk cache, even across two
 // connections that happen to advertise the same provider or model id.
 internal data class FavoriteConfig(
-    val providerId: String, val modelId: String, val agent: String, val effort: String?
-)
+    val providerId: String,
+    val modelId: String,
+    val agent: String,
+    val effort: String?,
+    val fast: FavoriteFast? = null
+) {
+    override fun toString() = "FavoriteConfig(redacted)"
+}
 
-internal data class SavedModel(val uid: String, val config: FavoriteConfig)
-internal data class FavoriteChange(val config: FavoriteConfig, val remove: SavedModel? = null)
+internal data class SavedModel(val uid: String, val config: FavoriteConfig) {
+    override fun toString() = "SavedModel(redacted)"
+}
+
+internal data class FavoriteChange(val config: FavoriteConfig, val remove: SavedModel? = null) {
+    override fun toString() = "FavoriteChange(redacted)"
+}
 
 internal fun interface ModelFavorites {
     /** A null change reads the snapshot. A mutation returns its replacement snapshot. */
@@ -22,38 +35,53 @@ internal fun interface ModelFavorites {
 
 private val favoriteEfforts = setOf("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 
-private fun String?.validId() = this != null && length in 1..512 && isNotBlank() && none(Char::isISOControl)
-private fun FavoriteConfig.valid() = providerId.validId() && providerId != "*" &&
-    !providerId.startsWith("agent-device-favorite:") && !providerId.startsWith("provider-share-favorite:") &&
-    !providerId.startsWith("model-group-favorite:") && modelId.validId() &&
-    agent in setOf("cc", "codex", "pi") && (effort == null || effort in favoriteEfforts) &&
-    (!providerId.startsWith("acp-plugin:") || agent == "cc" && isLocalPlugin(providerId))
+private fun String?.validId() =
+    this != null && length in 1..MAX_FAVORITE_WIRE_CHARS && isNotBlank() && none(Char::isISOControl)
+
+private fun FavoriteConfig.valid(): Boolean {
+    if (!isValidFavoriteProviderId(providerId, agent) || !modelId.validId()) return false
+    if (agent !in setOf("cc", "codex", "pi")) return false
+    if (providerId == MODEL_GROUP_FAVORITE_PROVIDER_ID) {
+        return agent == "cc" && effort == null && fast == null
+    }
+    return effort == null || effort in favoriteEfforts
+}
 
 internal fun ModelOption.favoriteConfig(effort: String): FavoriteConfig? {
     if (unavailable != null || (effort.isNotEmpty() && effort !in efforts)) return null
+    val source = favoriteSource
+    val sourceProvider = if (source != null) source.wireId ?: return null else providerId
+    if (sourceProvider == MODEL_GROUP_FAVORITE_PROVIDER_ID) {
+        return FavoriteConfig(MODEL_GROUP_FAVORITE_PROVIDER_ID, model, "cc", null, null).takeIf { it.valid() }
+    }
     val wire = when (agent) {
         "claude-code" -> "cc"
-        "acp" -> if (isLocalPlugin(providerId)) "cc" else return null
+        "acp" -> if (isValidFavoritePluginSource(sourceProvider)) "cc" else return null
         "codex", "pi" -> agent
         else -> return null
     }
-    return FavoriteConfig(providerId, model, wire, effort.ifEmpty { null }).takeIf { it.valid() }
+    return FavoriteConfig(sourceProvider, model, wire, effort.ifEmpty { null }, favoriteFast).takeIf { it.valid() }
 }
 
 private fun invalidFavorites(): Nothing = throw IOException("Invalid model favorites response")
 
-private fun FavoriteChange.wire(): JSONObject {
-    if (!config.valid()) invalidFavorites()
+private fun FavoriteChange.wire(includeFast: Boolean): JSONObject {
+    if (!config.valid() || (!includeFast && config.fast != null)) invalidFavorites()
     val item = JSONObject().put("providerId", config.providerId).put("modelId", config.modelId)
         .put("agent", config.agent)
     config.effort?.let { item.put("effort", it) }
+    when (config.fast) {
+        FavoriteFast.FAST -> item.put("fast", true)
+        FavoriteFast.ULTRAFAST -> item.put("fast", "ultrafast")
+        null -> Unit
+    }
     if (remove == null) return JSONObject().put("kind", "add").put("item", item)
     if (remove.config != config || !remove.uid.validId()) invalidFavorites()
     // A stale row can never delete a different configuration that reused its uid.
     return JSONObject().put("kind", "remove").put("expected", item.put("uid", remove.uid))
 }
 
-private fun parseFavorites(raw: Any?): List<SavedModel> {
+private fun parseFavorites(raw: Any?, includeFast: Boolean, removedUid: String?): List<SavedModel> {
     val rows = raw as? JSONArray ?: invalidFavorites()
     if (rows.length() > 4096) invalidFavorites()
     val seen = HashSet<String>()
@@ -61,27 +89,37 @@ private fun parseFavorites(raw: Any?): List<SavedModel> {
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: invalidFavorites()
             val uid = row.opt("uid") as? String ?: invalidFavorites()
-            if (!uid.validId() || !seen.add(uid)) invalidFavorites()
-            // Do not reinterpret paid fast-mode presets as normal speed or overwrite them.
-            if (row.has("fast") && row.opt("fast") != false) continue
+            // Unsupported presets are hidden, but their uid still counts when checking a removal receipt.
+            if (!uid.validId() || uid == removedUid || !seen.add(uid)) invalidFavorites()
+            val fast = if (!row.has("fast")) {
+                null
+            } else when (row.opt("fast")) {
+                false -> null
+                true -> if (includeFast) FavoriteFast.FAST else continue
+                "ultrafast" -> if (includeFast) FavoriteFast.ULTRAFAST else continue
+                else -> continue
+            }
             if (row.has("effort") && row.opt("effort") !is String) continue
-            val config = FavoriteConfig(row.string("providerId") ?: continue, row.string("modelId") ?: continue,
-                row.string("agent") ?: continue, row.opt("effort") as? String)
+            val config = FavoriteConfig(
+                row.string("providerId") ?: continue,
+                row.string("modelId") ?: continue,
+                row.string("agent") ?: continue,
+                row.opt("effort") as? String,
+                fast
+            )
             if (config.valid()) add(SavedModel(uid, config))
         }
     }
 }
 
-internal suspend fun TaskRpc.modelFavorites(change: FavoriteChange?): List<SavedModel> {
+internal suspend fun TaskRpc.modelFavorites(change: FavoriteChange?, includeFast: Boolean = false): List<SavedModel> {
     currentCoroutineContext().ensureActive()
     val reply = if (change == null) invoke("maker:model-favorites:get", JSONArray())
-        else invoke("maker:model-favorites:apply", JSONArray().put(change.wire()))
+        else invoke("maker:model-favorites:apply", JSONArray().put(change.wire(includeFast)))
     currentCoroutineContext().ensureActive()
-    val saved = parseFavorites(reply)
-    if (change != null) {
-        val removed = change.remove
-        if (removed == null && saved.none { it.config == change.config } ||
-            removed != null && saved.any { it.uid == removed.uid }) invalidFavorites()
+    return withContext(Dispatchers.Default) {
+        val saved = parseFavorites(reply, includeFast, change?.remove?.uid)
+        if (change != null && change.remove == null && saved.none { it.config == change.config }) invalidFavorites()
+        saved
     }
-    return saved
 }

@@ -38,11 +38,11 @@ import dev.armyja.cindylite.net.Computer
 import dev.armyja.cindylite.tasks.BuddyModelChoice
 import dev.armyja.cindylite.tasks.BuddyModelRoute
 import dev.armyja.cindylite.tasks.BuddyModelTarget
+import dev.armyja.cindylite.tasks.FavoriteFast
 import dev.armyja.cindylite.tasks.ModelFavorites
 import dev.armyja.cindylite.tasks.ModelOption
 import dev.armyja.cindylite.tasks.readBuddyModelChoices
 import dev.armyja.cindylite.tasks.modelFavorites
-import dev.armyja.cindylite.tasks.withProviderBadges
 import dev.armyja.cindylite.tr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -72,7 +72,11 @@ internal data class BuddyChainRoute(
         harness == choice.harness && model == choice.model && providerId == choice.providerId
 
     fun toModelRoute(): BuddyModelRoute =
-        BuddyModelRoute(harness, model, providerId, effort, fastMode == true || fastMode == "ultrafast")
+        BuddyModelRoute(harness, model, providerId, effort, fast = when (fastMode) {
+            true -> FavoriteFast.FAST
+            "ultrafast" -> FavoriteFast.ULTRAFAST
+            else -> null
+        })
 }
 
 private fun parseBuddyChainRoute(raw: JSONObject): BuddyChainRoute? {
@@ -199,18 +203,6 @@ internal fun removeBuddyChainRoute(modelChain: String, index: Int): String? {
     return array.toString()
 }
 
-private fun BuddyModelChoice.toBuddyOption(current: Boolean): ModelOption = ModelOption(
-    model = model,
-    label = label,
-    efforts = efforts,
-    defaultEffort = defaultEffort,
-    providerId = providerId,
-    providerName = providerName,
-    agent = agent,
-    current = current,
-    providerIcon = providerIcon
-)
-
 /** Preserve both the computer default chain and the last custom draft across mode toggles. */
 internal data class BuddyChainToggleState(
     val defaultChain: String? = null,
@@ -279,7 +271,7 @@ internal fun BuddyChainEditor(
     val offline = !pc.online || !pc.enabled
     val favorites = remember(devices, pc, target, enabled, offline) {
         if (!enabled || offline) null else ModelFavorites { change ->
-            devices.withBuddyDevice(pc, target) { it.modelFavorites(change) }
+            devices.withBuddyDevice(pc, target) { it.modelFavorites(change, includeFast = true) }
         }
     }
     val colors = MaterialTheme.colorScheme
@@ -396,9 +388,7 @@ internal fun BuddyChainEditor(
         val currentRoutes = routes.orEmpty()
         val existing = currentRoutes.getOrNull(slot)
         val allOptions = remember(choices, existing?.raw?.toString()) {
-            choices.orEmpty()
-                .map { choice -> choice.toBuddyOption(existing != null && existing.matches(choice)) }
-                .withProviderBadges()
+            choices.orEmpty().toBuddyModelOptions(existing?.toModelRoute())
         }
         val options = remember(allOptions, pickerQuery) {
             allOptions.filter { option -> buddyChainOptionMatches(option, pickerQuery) }
@@ -449,7 +439,7 @@ internal fun BuddyChainEditor(
                         if (!latestEnabled) return@confirm
                         val choice = choices?.singleOrNull {
                             it.providerId == option.providerId && it.agent == option.agent &&
-                                it.model == option.model
+                                it.model == option.model && it.favoriteSource == option.favoriteSource
                         } ?: return@confirm
                         val current = buddyChainRoutes(latestModelChain) ?: return@confirm
                         val next = when {

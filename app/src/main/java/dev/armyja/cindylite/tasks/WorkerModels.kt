@@ -9,7 +9,7 @@ import kotlinx.coroutines.withContext
 /** An open model chooser targets the verified execution session, never its proxy or Lead. */
 internal class WorkerModels private constructor(val task: Task, rpc: TaskRpc) {
     private val models = ModelOptions(rpc)
-    val favorites = ModelFavorites { rpc.modelFavorites(it) }
+    val favorites = ModelFavorites { rpc.modelFavorites(it, includeFast = true) }
     suspend fun options() = models.list(task)
     suspend fun select(option: ModelOption, effort: String) = models.select(task, option, effort)
 
