@@ -6,6 +6,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import dev.armyja.cindylite.tasks.*
 import dev.armyja.cindylite.ui.*
@@ -83,10 +84,12 @@ internal fun OfflineAutomation(headerWidth: Int? = null) {
         for (original in sample) key(original.key) {
             val fold = original.fold
             val row = if (fold == null) original else original.copy(fold = fold.copy(open = expanded[fold.id] == true))
-            Column(Modifier.timelineSpacing(row)) {
+            val bounds = if (row.automation != null) Modifier.testTag(HEADER_BOUNDS) else Modifier
+            Column(bounds.timelineSpacing(row)) {
                 if (row.dispatch != null) {
                     WorkerDispatchPart(row, requireNotNull(row.dispatch), expanded, null, toggle, { _, _ -> }, null)
                 } else MessagePart(row, null, { _, _ -> }, cache, reportOverrides = expanded,
+                    taskActionsEnabled = headerWidth != null,
                     onReplyToggle = { if (fold != null) toggle(fold.id, expanded[fold.id] != true) },
                     openAutomation = {
                         check(it.automation?.id == "a")

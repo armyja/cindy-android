@@ -1,11 +1,9 @@
 package dev.armyja.cindylite.ui
 
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -13,7 +11,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.LiteModel
@@ -71,10 +68,7 @@ internal fun WorkerDispatchPart(
         showSelection, controller, Modifier.semantics { contentDescription = cardDescription },
         unavailable = !hasBody
     ) {
-        Icon(Icons.AutoMirrored.Rounded.Send, null, Modifier.size(15.dp), tint = barColor)
-        Spacer(Modifier.width(5.dp))
-        Text(header, Modifier.weight(1f), fontSize = 12.sp, lineHeight = 16.sp,
-            fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, color = barColor)
+        SourceHeading(Icons.AutoMirrored.Rounded.Send, header, barColor)
         if (statusLabel != null) {
             Spacer(Modifier.width(6.dp))
             Text(statusLabel, fontSize = 11.sp, lineHeight = 16.sp,

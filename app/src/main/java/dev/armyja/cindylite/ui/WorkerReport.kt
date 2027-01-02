@@ -1,30 +1,15 @@
 package dev.armyja.cindylite.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.LiteModel
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tasks.Message
@@ -156,26 +141,15 @@ internal fun WorkerReportPart(
         ?: tr(if (part.role == "lead") R.string.orca_sender_lead else R.string.orca_sender_worker)
     val bar = if (automation == null) colors.secondary else colors.primary
     SourceMessageCard(part, part.fullText, bar, overrides, searchQuery, onExpandedChange,
-        showSelection, controller, searchRevealed = searchRevealed, trailing = {
-            if (automation?.id != null && openAutomation != null) {
-                Box(Modifier.fillMaxWidth()
-                    .clickable(role = Role.Button, onClickLabel = tr(R.string.automation_open)) {
-                        openAutomation(part)
-                    }, contentAlignment = Alignment.Center) {
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, tr(R.string.automation_details),
-                        Modifier.size(16.dp), tint = bar)
-                }
-            }
-        }
+        showSelection, controller, searchRevealed = searchRevealed
     ) { reportId ->
         if (part.sessionOrigin != null) {
             SessionLetterHeading(part.sessionOrigin, reportId, bar, Modifier.weight(1f))
+        } else if (automation != null) {
+            SourceHeading(Icons.Rounded.Schedule, author, bar, tr(R.string.automation_open),
+                if (automation.id != null && openAutomation != null) ({ openAutomation(part) }) else null)
         } else {
-            Icon(if (automation == null) Icons.Rounded.Groups else Icons.Rounded.Schedule,
-                null, Modifier.size(15.dp), tint = bar)
-            Spacer(Modifier.width(5.dp))
-            Text(author, Modifier.weight(1f), fontSize = 12.sp, lineHeight = 16.sp,
-                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, color = bar)
+            SourceHeading(Icons.Rounded.Groups, author, bar)
         }
     }
 }

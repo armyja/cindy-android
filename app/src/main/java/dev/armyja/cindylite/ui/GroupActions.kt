@@ -128,11 +128,14 @@ internal fun GroupReplyCount(line: ChatLine, actions: Map<Int, () -> Unit>) {
 }
 
 @Composable
-internal fun MessageMoreButton(open: () -> Unit) {
+internal fun MessageMoreButton(outgoing: Boolean, open: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Box(Modifier.size(messageActionWidth, 22.dp).clickable(role = Role.Button, onClick = open),
+    // MoreHoriz uses the middle 16 of its 24 viewport units. At 18dp the
+    // outer dot ends 3dp inside the vector. Align the ink with the bubble.
+    val icon = if (outgoing) Modifier.offset(x = 3.dp) else Modifier
+    Box(Modifier.size(if (outgoing) 18.dp else 36.dp, 22.dp).clickable(role = Role.Button, onClick = open),
         contentAlignment = Alignment.Center) {
-        Icon(Icons.Rounded.MoreHoriz, tr(R.string.group_actions), Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+        Icon(Icons.Rounded.MoreHoriz, tr(R.string.group_actions), icon.size(18.dp), tint = colors.onSurfaceVariant)
     }
 }
 

@@ -45,7 +45,6 @@
     <string name="automation_finished">Finished %1$s</string>
     <string name="automation_source">Automation · %1$s</string>
     <string name="automation_open">View automation details</string>
-    <string name="automation_details">Details</string>
     <string name="automation_missing_source">The original automation is no longer available on this computer.</string>
     <string name="automation_open_task">Open run task</string>
     <string name="automation_daily">Daily at %1$s</string>

@@ -1243,6 +1243,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                         openAutomation: ((Part) -> Unit)? = null,
                         prose: ProseMotion? = null,
                         pathRow: PathRow? = null,
+                        taskActionsEnabled: Boolean = controller != null,
                         onReportExpanded: ((String, Boolean) -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     val user = part.role == "user"
@@ -1307,35 +1308,36 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
             if (part.first) {
                 // Keep the changing body out of the header's captures during streaming.
                 val headerAction: (@Composable () -> Unit)? = when {
-                    groupLine != null && menu != null -> { { MessageMoreButton(menu::open) } }
+                    groupLine != null && menu != null -> { {
+                        GroupReplyCount(groupLine, actions)
+                        MessageMoreButton(user, menu::open)
+                    } }
                     liveCopy == null && part.hasOwnMenu(room?.target?.actor != null,
-                        room == null && controller != null) -> {
+                        room == null && taskActionsEnabled) -> {
                         { OwnMessageMenu(part, room, controller, ::snapshot, showSelection) }
                     }
                     else -> null
                 }
                 // Keep the same line for a live CJK label and the final Latin author.
-                val authorLine = with(LocalDensity.current) { 18.sp.toDp() }
-                MessageHeader(part.createdAt, part.fold?.open,
+                val authorLine = if (user) Modifier else Modifier.heightIn(
+                    min = with(LocalDensity.current) { 18.sp.toDp() })
+                val headerKind = if (user) MessageHeaderKind.OUTGOING else MessageHeaderKind.INCOMING
+                MessageHeader(headerKind, part.createdAt, part.fold?.open,
                     onToggle = if (part.fold == null) null else ({ onReplyToggle?.invoke(part) }),
-                    modifier = Modifier.heightIn(min = authorLine),
-                    outgoing = user, action = headerAction) {
+                    modifier = authorLine, action = headerAction) {
                     if (groupLine != null && room != null) {
                         MemberAvatar(groupLine.author.ifBlank { label }, room.senderAvatar(groupLine), 21.dp)
-                        Spacer(Modifier.width(5.dp))
+                        if (!user) Spacer(Modifier.width(5.dp))
                     }
-                    Text(label, Modifier.weight(1f, fill = !user), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp,
-                        color = when {
-                            error -> colors.error
-                            user -> colors.onSurfaceVariant
-                            else -> colors.primary
-                        })
+                    if (!user) {
+                        Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp,
+                            color = if (error) colors.error else colors.primary)
+                    }
                     if (groupLine != null && groupLine.revision > 1) {
                         Text(tr(R.string.group_edited), Modifier.padding(start = 6.dp), maxLines = 1,
                             style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                     }
-                    if (groupLine != null && menu != null) GroupReplyCount(groupLine, actions)
                 }
                 groupLine?.quote?.let {
                     GroupQuote(it.author, it.excerpt, deleted = room != null && it.messageId in room.removedQuotes)

@@ -9,7 +9,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.R
@@ -19,7 +22,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private val messageTime = DateTimeFormatter.ofPattern("HH:mm")
-internal val messageActionWidth = 36.dp
+
+internal enum class MessageHeaderKind { INCOMING, OUTGOING, CARD }
 
 internal fun foldLabel(expanded: Boolean) = tr(if (expanded) R.string.wb_collapse else R.string.wb_expand)
 
@@ -29,51 +33,54 @@ internal fun InlineFold(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    actionLabel: String = foldLabel(expanded)
+    actionLabel: String = foldLabel(expanded),
+    endPadding: Dp = 8.dp
 ) {
     Box(modifier.clickable(interactionSource = null, indication = null, enabled = enabled,
         role = Role.Button, onClickLabel = actionLabel, onClick = onToggle)
-        .padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+        .padding(start = 8.dp, end = endPadding), contentAlignment = Alignment.Center) {
         Text(foldLabel(expanded), maxLines = 1, fontSize = 12.sp, lineHeight = 16.sp,
             color = MaterialTheme.colorScheme.primary.copy(alpha = if (enabled) 1f else .38f))
     }
 }
 
-/**
- * The time and menu take their width first. Overflow, thread counts and the fold
- * action all live in the remaining space. A late preview measurement can't move
- * the clock or add a second row. Keep the outgoing action just before “Me”.
- */
+@Composable
+private fun MessageTime(createdAt: Long, outgoing: Boolean = false) {
+    if (createdAt <= 0) return
+    val stamp = remember(createdAt) {
+        Instant.ofEpochMilli(createdAt).atZone(ZoneId.systemDefault()).format(messageTime)
+    }
+    // Alignment signals ownership visually. Keep the author accessible to screen readers.
+    val clock = if (outgoing) Modifier.semantics { contentDescription = "${tr(R.string.chat_me)} $stamp" }
+        else Modifier
+    Text(stamp, Modifier.padding(start = if (outgoing) 5.dp else 6.dp).then(clock),
+        fontSize = 11.sp, lineHeight = 16.sp,
+        fontFamily = FontFamily.Monospace, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** Incoming times follow the author. Outgoing times and card times hug their own
+ * end edge. Only a present action takes space after the clock. */
 @Composable
 internal fun MessageHeader(
+    kind: MessageHeaderKind,
     createdAt: Long,
     expanded: Boolean?,
     onToggle: (() -> Unit)?,
     modifier: Modifier = Modifier,
-    outgoing: Boolean = false,
     action: (@Composable () -> Unit)? = null,
     title: @Composable RowScope.() -> Unit
 ) {
-    val header = modifier.fillMaxWidth()
-    if (!outgoing && createdAt <= 0 && expanded == null && action == null) {
-        Row(header, verticalAlignment = Alignment.CenterVertically, content = title)
-        return
-    }
-    Row(header, verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start) {
-            if (outgoing && expanded != null && onToggle != null) InlineFold(expanded, onToggle)
-            title()
-            if (!outgoing && expanded != null && onToggle != null) InlineFold(expanded, onToggle)
+    val outgoing = kind == MessageHeaderKind.OUTGOING
+    val incoming = kind == MessageHeaderKind.INCOMING
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start) {
+        title()
+        if (incoming) MessageTime(createdAt)
+        if (expanded != null && onToggle != null) {
+            // The following clock already supplies the gap.
+            InlineFold(expanded, onToggle, endPadding = if (incoming) 8.dp else 0.dp)
         }
-        if (createdAt > 0) {
-            val stamp = remember(createdAt) {
-                Instant.ofEpochMilli(createdAt).atZone(ZoneId.systemDefault()).format(messageTime)
-            }
-            Text(stamp, Modifier.padding(start = 6.dp, end = if (action == null) messageActionWidth else 0.dp),
-                fontSize = 11.sp, lineHeight = 16.sp,
-                fontFamily = FontFamily.Monospace, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (action != null) Box(Modifier.width(messageActionWidth), contentAlignment = Alignment.Center) { action() }
+        if (!incoming) MessageTime(createdAt, outgoing)
+        action?.invoke()
     }
 }
