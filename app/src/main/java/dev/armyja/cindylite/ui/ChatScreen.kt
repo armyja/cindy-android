@@ -528,6 +528,7 @@ internal fun Timeline(
     // Restore before the first layout. Scrolling after the screen is visible flashes the latest message.
     val restored = remember(reading) { reading?.restore(history.size) { history[it].key } }
     val state = rememberLazyListState(restored?.first ?: 0, restored?.second ?: 0)
+    val taskPaths = if (!workerTimeline && room == null) LocalTaskPaths.current else null
     val threshold = with(LocalDensity.current) { 64.dp.roundToPx() }
     val nearEnd by remember(state, threshold) {
         derivedStateOf { state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset <= threshold }
@@ -839,14 +840,21 @@ internal fun Timeline(
                         WorkerDispatchPart(row, row.dispatch!!, reportOverrides, searchQuery,
                             { id, expanded -> toggleCardExpanded(row.key, id, expanded) },
                             showSelection, controller)
-                    } else MessagePart(row, if (streaming) liveCopy else null, showSelection, cardCache,
-                        if (!streaming && row.key == entrance?.key) entrance else null,
-                        if (streaming && (persistId == null || row.card == null)) null else controller,
-                        if (streaming && room?.target?.actor == null) null else room, if (streaming) liveCard else null,
-                        reportOverrides, searchQuery, reportReveal, ::toggleReply, openAutomation,
-                        prose = if (streaming && index == 0) prose else null) { id, expanded ->
+                    } else {
+                        val pathRow = if (taskPaths != null && !streaming &&
+                            (row.role == "user" || row.role == "assistant") && row.card == null &&
+                            row.text.any { it == '.' || it == '/' || it == '\\' || it == '~' }) {
+                            remember(taskPaths, state, id) { PathRow(taskPaths, state, id) }
+                        } else null
+                        MessagePart(row, if (streaming) liveCopy else null, showSelection, cardCache,
+                            if (!streaming && row.key == entrance?.key) entrance else null,
+                            if (streaming && (persistId == null || row.card == null)) null else controller,
+                            if (streaming && room?.target?.actor == null) null else room, if (streaming) liveCard else null,
+                            reportOverrides, searchQuery, reportReveal, ::toggleReply, openAutomation,
+                            prose = if (streaming && index == 0) prose else null, pathRow = pathRow) { id, expanded ->
                             toggleCardExpanded(row.key, id, expanded)
                         }
+                    }
                     if (row.role != "more" && row.loadWork != null) WorkPageSlot(row.loadWork, workReader, connected)
                 }
             }
@@ -1234,6 +1242,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                         onReplyToggle: ((Part) -> Unit)? = null,
                         openAutomation: ((Part) -> Unit)? = null,
                         prose: ProseMotion? = null,
+                        pathRow: PathRow? = null,
                         onReportExpanded: ((String, Boolean) -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     val user = part.role == "user"
@@ -1377,7 +1386,7 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                     Box(Modifier.fillMaxWidth(0.9f), contentAlignment = Alignment.CenterEnd) {
                         val body = userBody(part.text, part.startsInCode)
                         InlineLinkTargets(body) {
-                            Text(
+                            MessageText(
                                 body,
                                 Modifier.then(if (part.first && part.last) Modifier else Modifier.fillMaxWidth())
                                     .then(glide)
@@ -1399,7 +1408,10 @@ internal fun MessagePart(part: Part, liveCopy: State<String>?, showSelection: (M
                 }
             }
             if (groupLine != null && room != null) GroupMessageBody(room, groupLine, part.text, content)
-            else SelectableMessage(controller, ::snapshot, showSelection, content = content)
+            else if (pathRow == null) SelectableMessage(controller, ::snapshot, showSelection, content = content)
+            else CompositionLocalProvider(LocalPathRow provides pathRow) {
+                SelectableMessage(controller, ::snapshot, showSelection, content = content)
+            }
         }
     }
     if (part.last && groupLine != null && menu != null && room != null) {

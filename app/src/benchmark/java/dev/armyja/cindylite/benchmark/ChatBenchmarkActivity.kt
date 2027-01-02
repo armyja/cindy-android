@@ -132,6 +132,7 @@ class ChatBenchmarkActivity : ComponentActivity() {
                         else if (intent.getBooleanExtra("approval", false)) OfflineApproval()
                         else if (intent.getBooleanExtra("setup", false)) OfflineSetup()
                         else if (intent.getBooleanExtra("folder", false)) OfflineFolder()
+                        else if (intent.getBooleanExtra("paths", false)) OfflinePaths { finish() }
                         else if (intent.getBooleanExtra("usage", false)) OfflineUsage()
                         else if (intent.getBooleanExtra("rates", false)) OfflineRates()
                         else if (intent.getBooleanExtra("questions", false)) OfflineQuestions()
@@ -145,7 +146,7 @@ class ChatBenchmarkActivity : ComponentActivity() {
                         else if (intent.getBooleanExtra("media", false)) MediaSample()
                         else if (intent.getBooleanExtra("dock", false)) DockSample()
                         else if (intent.getBooleanExtra("profile", false)) OfflineProfile(intent.getBooleanExtra("narrow", false))
-                        else Conversation(streaming, onReset = { run++ })
+                        else OfflinePathScope { Conversation(streaming, onReset = { run++ }) }
                     }
                 }
             }
@@ -699,7 +700,12 @@ class ChatBenchmarkActivity : ComponentActivity() {
     @Composable
     private fun Conversation(streaming: Boolean, onReset: () -> Unit) {
         var history by remember {
-            val rows = List(1_000, ::sampleMessage)
+            val paths = intent.getBooleanExtra("pathPerf", false)
+            val rows = List(1_000) { index ->
+                val row = sampleMessage(index)
+                if (!paths || row.role !in listOf("user", "assistant")) row
+                else row.copy(text = "Readme.md  `./clip.mp4`  [文档](manual.pdf)  missing-$index.txt\n" + row.text)
+            }
             val extra = when {
                 intent.getBooleanExtra("tools", false) -> listOf(sampleTool(1), sampleTool(2))
                 !streaming && intent.getBooleanExtra("table", false) ->

@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.io.OutputStream
 import java.net.URLDecoder
 import java.util.Base64
 
@@ -39,6 +40,13 @@ internal data class ComputerDirectory(
 }
 
 internal class ComputerPreview(override val path: String, val file: TaskAttachment) : ComputerLocation
+internal class ComputerBinary(
+    override val path: String,
+    val name: String,
+    val size: Long,
+    val modified: Number?,
+    val playable: Boolean
+) : ComputerLocation
 
 internal class ComputerFilesIssue(@StringRes id: Int, val retryable: Boolean = true) : IOException(tr(id))
 
@@ -46,6 +54,9 @@ private const val TEXT_LIMIT = 256 * 1024
 private const val THUMB_LIMIT = 512 * 1024
 private val markdown = setOf("md", "markdown", "mkd", "mdown")
 private val images = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heif", "heic", "avif")
+private val playable = setOf("mp4", "m4v", "mov", "3gp", "webm", "mkv")
+private val downloadable = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp",
+    "rtf", "epub", "pages", "numbers", "key", "zip", "7z", "tar", "gz")
 private val documents = setOf("txt", "log", "json", "csv", "xml", "yaml", "yml", "toml", "diff", "patch",
     "js", "jsx", "ts", "tsx", "html", "css", "java", "kt", "kts", "swift", "py", "go", "rs", "c", "cpp", "h", "sh")
 
@@ -53,7 +64,9 @@ private fun fileType(name: String): String? = when (name.substringAfterLast('.',
     in markdown -> "text/markdown"
     in images -> "image/webp"
     in documents -> "text/plain"
-    else -> null
+    in playable -> "video"
+    in downloadable -> "download"
+    else -> if (isVideoFile(name)) "download" else null
 }
 
 internal fun ComputerFile.canPreview() = kind == ComputerFileKind.FILE && fileType(name) != null
@@ -71,7 +84,7 @@ private fun segment(name: String, windows: Boolean): Boolean =
             !name.endsWith('.') && !name.endsWith(' ') && !windowsDevice.matches(name) &&
                 name.none { it in "<>:\"|?*" }))
 
-private fun decodePath(raw: String): String? {
+internal fun decodePath(raw: String): String? {
     if (raw.length > MAX_PATH * 3 || '?' in raw || '#' in raw || escapedSeparator.containsMatchIn(raw)) return null
     if ('%' !in raw) return raw
     return try {
@@ -169,25 +182,37 @@ private suspend fun directory(path: String, rows: JSONArray): ComputerDirectory 
     return ComputerDirectory(path, parent, sorted, sorted.size < rows.length())
 }
 
-/** One user's explicit link click. Check the local path before browsing, because
- * file-browser:remote-op alone can also address a workdir belonging to an SSH session. */
+/** Probe only metadata. List, preview and transfer are explicit user actions. */
 internal class ComputerFiles(
     private val rpc: TaskRpc,
     private val current: () -> Boolean
 ) {
+    fun active() = current()
+
     private suspend fun checkCurrent() {
         currentCoroutineContext().ensureActive()
         if (!current()) throw ComputerFilesIssue(R.string.computer_files_stale)
     }
 
+    private suspend fun statPath(requested: String): Pair<String, Boolean> {
+        if (computerPath(requested) != requested) throw ComputerFilesIssue(R.string.computer_files_invalid_path)
+        checkCurrent()
+        val stat = rpc.invoke("fs:stat-path", JSONArray().put(JSONObject().put("path", requested)))
+        checkCurrent()
+        val path = checkedPath(requested, stat as? JSONObject ?: invalidResult())
+        return path to (stat.opt("kind") == "file")
+    }
+
+    suspend fun exists(path: String): Boolean {
+        val (root, file) = statPath(path)
+        return !file || root.allowedPath()
+    }
+
     suspend fun open(path: String): ComputerLocation {
         val requested = computerPath(path) ?: throw ComputerFilesIssue(R.string.computer_files_invalid_path)
-        checkCurrent()
         try {
-            val stat = rpc.invoke("fs:stat-path", JSONArray().put(JSONObject().put("path", requested)))
-            checkCurrent()
-            val root = checkedPath(requested, stat as? JSONObject ?: invalidResult())
-            if (stat.opt("kind") == "file") return preview(root)
+            val (root, file) = statPath(requested)
+            if (file) return preview(root)
             val request = JSONObject().put("op", "listDir").put("workdir", root)
                 .put("relPath", "").put("maxEntries", MAX_ENTRIES)
             val result = rpc.invoke("file-browser:remote-op", JSONArray().put(request))
@@ -218,7 +243,7 @@ internal class ComputerFiles(
         }
     }
 
-    private suspend fun preview(path: String): ComputerPreview {
+    private suspend fun preview(path: String): ComputerLocation {
         val separator = if (drive.containsMatchIn(path)) '\\' else '/'
         val name = path.substringAfterLast(separator)
         val type = fileType(name) ?: throw ComputerFilesIssue(R.string.computer_files_not_folder, false)
@@ -235,6 +260,12 @@ internal class ComputerFiles(
         if (stat.opt("type") != "file" || stat.opt("relPath") != name || !stat.isNull("symlinkTarget")) invalidResult()
         val size = (stat.opt("size") as? Number)?.toDouble() ?: invalidResult()
         if (size !in 0.0..9007199254740991.0 || size.toLong().toDouble() != size) invalidResult()
+        if (type == "video" || type == "download") {
+            if (!path.allowedPath()) throw ComputerFilesIssue(R.string.computer_files_denied, false)
+            if (size.toLong() !in 1..MAX_DELIVERED_FILE_BYTES) throw ComputerFilesIssue(R.string.computer_files_large, false)
+            return ComputerBinary(path, name, size.toLong(), stat.opt("mtimeMs") as? Number,
+                type == "video" && size <= MAX_VIDEO_BYTES)
+        }
         if (!image && size > TEXT_LIMIT) throw ComputerFilesIssue(R.string.computer_text_large, false)
         val response = request(if (image) "thumbnail" else "readFile")
         if (response.opt("ok") != true) throw ComputerFilesIssue(R.string.computer_preview_failed)
@@ -261,4 +292,39 @@ internal class ComputerFiles(
         checkCurrent()
         return ComputerPreview(path, TaskAttachment(name, type, bytes))
     }
+
+    suspend fun transfer(
+        file: ComputerBinary, video: Boolean, output: OutputStream, progress: (Long, Long) -> Unit
+    ) {
+        if (video && !file.playable || file.size !in 1..MAX_DELIVERED_FILE_BYTES || !file.path.allowedPath()) invalidResult()
+        val verified = open(file.path) as? ComputerBinary ?: invalidResult()
+        if (verified.path != file.path || verified.name != file.name || verified.size != file.size ||
+            verified.modified != file.modified || verified.playable != file.playable) invalidResult()
+        val sep = if (drive.containsMatchIn(file.path)) '\\' else '/'
+        val parent = file.path.substring(0, file.path.lastIndexOf(sep).coerceAtLeast(if (sep == '\\') 3 else 1))
+        val request = JSONObject().put("op", "fileUrl").put("workdir", parent).put("relPath", file.name)
+        checkCurrent()
+        val answer = rpc.invoke("file-browser:remote-op", JSONArray().put(request)) as? JSONObject ?: invalidResult()
+        checkCurrent()
+        val url = answer.string("url") ?: invalidResult()
+        if (answer.opt("ok") != true || (answer.opt("size") as? Number)?.toDouble() != file.size.toDouble() ||
+            file.modified != null && answer.opt("mtimeMs") != file.modified ||
+            !validComputerFileUrl(url, parent, file)) invalidResult()
+        rpc.readComputerFile(url, file, video, output, current, progress)
+    }
+}
+
+/** Only the exact reference returned by the desktop for this stat is a file-peer capability.
+ * Never pass a URL from Markdown to the peer, including SSH/session-scoped references. */
+internal fun validComputerFileUrl(url: String, parent: String, file: ComputerBinary): Boolean {
+    val prefix = "xdt-file://open?"
+    if (url.length > 32768 || !url.startsWith(prefix) || '#' in url) return false
+    val fields = mutableMapOf<String, String>()
+    for (part in url.removePrefix(prefix).split('&', limit = 4)) {
+        val key = part.substringBefore('=')
+        if (key !in setOf("path", "baseDir", "maxBytes") || key in fields) return false
+        fields[key] = try { URLDecoder.decode(part.substringAfter('=', ""), "UTF-8") }
+            catch (_: IllegalArgumentException) { return false }
+    }
+    return fields["path"] == file.path && fields["baseDir"] == parent && fields["maxBytes"] == file.size.toString()
 }

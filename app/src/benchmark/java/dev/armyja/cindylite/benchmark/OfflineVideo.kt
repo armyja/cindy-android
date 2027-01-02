@@ -59,7 +59,7 @@ internal fun OfflineVideo() {
     }
 }
 
-private suspend fun encode(file: File, width: Int, height: Int) {
+internal suspend fun encode(file: File, width: Int, height: Int) {
     val format = MediaFormat.createVideoFormat("video/avc", width, height).apply {
         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
         setInteger(MediaFormat.KEY_FRAME_RATE, 10)

@@ -2,13 +2,50 @@ package dev.armyja.cindylite.ui
 
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.buildAnnotatedString
 import dev.armyja.cindylite.tasks.Message
+import dev.armyja.cindylite.tasks.PathSpans
 import dev.armyja.cindylite.tasks.RecentHistory
 import org.junit.Assert.*
 import org.junit.Test
 
 class MarkdownTest {
+    @Test fun touchSelectionRemovesOnlyThePathClickInterceptorAndKeepsOffsets() {
+        val style = SpanStyle(textDecoration = TextDecoration.Underline)
+        val web = LinkAnnotation.Url("https://example.org")
+        val original = buildAnnotatedString {
+            append("Readme.md 网页")
+            addLink(LinkAnnotation.Clickable("computer", TextLinkStyles(style)) {}, 0, 9)
+            addLink(web, 10, 12)
+        }
+        val touch = original.selectablePaths()
+        assertEquals(original.text, touch.text)
+        assertEquals(web, touch.getLinkAnnotations(0, touch.length).single().item)
+        assertTrue(touch.spanStyles.any { it.start == 0 && it.end == 9 && it.item == style })
+    }
+
+    @Test fun pathsUseRenderedOffsetsAndSkipWebLinksTasksAndCommands() {
+        val candidates = PathSpans("/work")
+        val source = "**说明 `./demo.kt:12:3`**，README.md 和 [foo.md](https://example.org/foo.md) " +
+            "cindy://session/a `cat /data/demo.kt` `C:\\Docs\\Demo A.mp4`"
+        val rendered = buildAnnotatedString {
+            appendMarkdownLine(source, SpanStyle(), candidates) { append("link") }
+        }
+        assertEquals(listOf("/work/demo.kt", "/work/README.md", "C:\\Docs\\Demo A.mp4"), candidates.spans.map { it.path })
+        assertEquals(listOf("./demo.kt:12:3", "README.md", "C:\\Docs\\Demo A.mp4"),
+            candidates.spans.map { rendered.text.substring(it.start, it.end) })
+    }
+
+    @Test fun relativeAndDeviceFileDestinationsRemainWhole() {
+        val paths = listOf("./docs/a.md#L1", "../file.kt", "folder/a b.pdf", "<目录/说明 (2).md>",
+            "xdt-file://open?path=%2Fdemo%2Fout.mp4", "file:///demo/1.mov")
+        val source = paths.joinToString("。") { "[文档]($it)" }
+        assertEquals(paths, inlineTokens.findAll(source).map { it.groupValues[4] }.toList())
+    }
+
     @Test fun plainHistoryCanDisplayBuddyNamesWithoutAWebActionAndCodeStaysLiteral() {
         fun display(text: String) = buildAnnotatedString {
             appendMarkdownLine(text, SpanStyle()) { error("unexpected link action") }

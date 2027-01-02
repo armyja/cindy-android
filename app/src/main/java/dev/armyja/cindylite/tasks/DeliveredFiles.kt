@@ -42,7 +42,7 @@ private fun decodePart(raw: String): String? = try {
     null
 }
 
-private fun String.allowedPath(): Boolean {
+internal fun String.allowedPath(): Boolean {
     if (length !in 2..4096 || !safeFileText()) return false
     val windows = drive.containsMatchIn(this)
     if (!windows && (!startsWith('/') || '\\' in this)) return false

@@ -3523,20 +3523,34 @@ class LiteModel(app: Application) : AndroidViewModel(app) {
         return computers.singleOrNull { it.id == id && it.enabled && it.online }
     }
 
-    /** Resolve links on the originating computer only. Never guess a host for a group message. */
-    internal suspend fun openComputerPath(source: ChatVisit, pc: Computer, path: String): ComputerLocation {
+    /** One immutable binding per visit. A passive path check must never bring up another connection. */
+    internal fun taskFiles(): ComputerFiles? {
+        val rpc = sessionRpc ?: return null
+        val task = selected ?: return null
+        val source = visit
+        val scope = keyFor(task.id)
+        val protocol = encrypted
+        val owner = auth.accountId ?: return null
+        return ComputerFiles(rpc) {
+            foreground && !signingOut && !verifyingLink && connected && page == Page.CHAT &&
+                source === visit && workerPreview == null && protocol == encrypted && auth.accountId == owner &&
+                sessionRpc === rpc && selected?.id == task.id && selected?.clearedAt == task.clearedAt &&
+                selected?.workingDir == task.workingDir && keyFor(task.id) == scope &&
+                scope.source.isNotEmpty() && folderComputer()?.id == computer?.id && computer != null
+        }
+    }
+
+    /** Explicit links in a private room may use the buddy's board link. Never guess a host for a group. */
+    internal suspend fun <T> withRoomFiles(source: ChatVisit, pc: Computer, block: suspend (ComputerFiles) -> T): T {
         val owner = auth.accountId ?: throw LoginRequired()
         val protocol = encrypted
         val origin = page
-        fun current() = foreground && source === visit && page == origin && auth.accountId == owner &&
-            protocol == encrypted && !verifyingLink && folderComputer()?.id == pc.id
+        fun current() = foreground && source === visit && origin == Page.ROOM && page == origin &&
+            auth.accountId == owner && !signingOut && protocol == encrypted && !verifyingLink && folderComputer()?.id == pc.id
         if (!current()) throw IOException(tr(R.string.lite_source_unavailable))
         val active = sessionRpc?.takeIf { connected && computer?.id == pc.id }
-        val result = when {
-            active != null -> ComputerFiles(active) { current() && connected && sessionRpc === active }.open(path)
-            origin == Page.ROOM -> withBoardLink(pc) { ComputerFiles(it, ::current).open(path) }
-            else -> throw IOException(tr(R.string.lite_not_connected))
-        }
+        val result = if (active != null) block(ComputerFiles(active) { current() && connected && sessionRpc === active })
+            else withBoardLink(pc) { block(ComputerFiles(it, ::current)) }
         currentCoroutineContext().ensureActive()
         if (!current()) throw IOException(tr(R.string.lite_link_switched))
         return result

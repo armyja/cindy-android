@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tasks.ComputerDirectory
+import dev.armyja.cindylite.tasks.ComputerBinary
 import dev.armyja.cindylite.tasks.ComputerFile
 import dev.armyja.cindylite.tasks.ComputerFileKind
 import dev.armyja.cindylite.tasks.ComputerFilesIssue
@@ -62,6 +63,8 @@ internal fun ComputerFolder(
     deviceName: String,
     initialPath: String,
     openPath: suspend (String) -> ComputerLocation,
+    transfer: ((ComputerBinary, Boolean) -> VideoDownload)? = null,
+    current: () -> Boolean = { true },
     onDismiss: () -> Unit
 ) {
     val history = remember(deviceName, initialPath) { mutableStateListOf(FolderVisit(initialPath)) }
@@ -100,6 +103,7 @@ internal fun ComputerFolder(
                 }
 
                 val preview = location as? ComputerPreview
+                val binary = location as? ComputerBinary
                 val data = location as? ComputerDirectory
                 Column {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -128,6 +132,10 @@ internal fun ComputerFolder(
                         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                             ComputerFileBody(preview) { location = null; attempt++ }
                         }
+                    } else if (binary != null && transfer != null) {
+                        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            ComputerFileActions(binary, transfer, current)
+                        }
                     } else if (data == null || data.entries.isEmpty() && !data.truncated) {
                         val message = error ?: tr(if (data == null) R.string.computer_folder_loading
                             else R.string.computer_folder_empty)
@@ -153,6 +161,37 @@ internal fun ComputerFolder(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ComputerFileActions(
+    file: ComputerBinary, transfer: (ComputerBinary, Boolean) -> VideoDownload, current: () -> Boolean
+) {
+    val context = LocalContext.current
+    val actions = remember(file) { TransferActions() }
+    var message by remember(file) { mutableStateOf<Int?>(null) }
+    var playing by remember(file) { mutableStateOf(file.playable) }
+    BindTransferActions(actions) { message = it }
+    if (playing) TaskVideoDialog(file.name, { playing = false }, transfer(file, true))
+    fun start(share: Boolean) {
+        message = null
+        actions.transfer("file", TransferRequest(file.name, file.size, transfer(file, false), current, current), share)
+    }
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(file.name, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        Text(Formatter.formatFileSize(context, file.size), style = MaterialTheme.typography.bodySmall)
+        if (actions.active != null) {
+            TextButton({ actions.job?.cancel() }) { Text(tr(R.string.delivery_cancel) + "  " + actions.percent + "%") }
+        } else {
+            if (file.playable) Button({ playing = true }) { Text(tr(R.string.video_play)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton({ start(false) }) { Text(tr(R.string.delivery_save)) }
+                TextButton({ start(true) }) { Text(tr(R.string.share_file)) }
+            }
+            message?.let { Text(tr(it), style = MaterialTheme.typography.bodySmall) }
         }
     }
 }

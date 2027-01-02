@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import dev.armyja.cindylite.tasks.TaskReference
+import dev.armyja.cindylite.tasks.PathSpans
 import dev.armyja.cindylite.tasks.computerPath
 import dev.armyja.cindylite.tasks.computerLinkPath
 import dev.armyja.cindylite.tasks.parseTaskReference
@@ -44,7 +45,9 @@ internal sealed interface Block {
 private val rule = Regex(":?-+:?")
 private val bullet = Regex("""^(\s*)[-*+]\s+(.*)$""")
 private const val taskPrefix = """(?:cindy|xdt-maker)://session/"""
-private const val computerPrefix = """(?:/|~[\\/]|[A-Za-z]:[\\/]|file:///)"""
+private const val computerPrefix = """(?:/|~[\\/]|[A-Za-z]:[\\/]|(?i:file:///)|xdt-file://)"""
+private const val relativeTarget = """(?![a-zA-Z][\w+.-]*:)(?=[^()<>\r\n]*[.\\/])[^()<>\r\n]++"""
+private const val bracketedTarget = """<(?![a-zA-Z][\w+.-]*:)(?=[^<>\r\n]*[.\\/])[^<>\r\n]++>"""
 private const val webPrefix = """(?i:https?://|www\.)"""
 // Possessive runs keep an unfinished streaming link linear in the length of its target.
 private const val webTarget = """$webPrefix[^\s()<>]++(?:\([^\s()<>]*+\)[^\s()<>]*+)*+"""
@@ -56,7 +59,7 @@ private const val starBody = """(?:$codeToken|[^*`\n]++|`)++"""
 private const val strikeBody = """(?:$codeToken|[^~`\n]++|`)++"""
 private const val underscoreBody = """(?:$codeToken|[^_`\n]++|`)++"""
 private const val basicPattern =
-    """\*\*($starBody)\*\*|($codeToken)|\[([^\]\n]+)]\(($webTarget|<$webPrefix[^\s<>]++>|$taskPrefix[^\s)]+|$computerPrefix[^\s)]*|<$computerPrefix[^<>\r\n]*>)\)""" +
+    """\*\*($starBody)\*\*|($codeToken)|\[([^\]\n]+)]\(($webTarget|<$webPrefix[^\s<>]++>|$taskPrefix[^\s)]+|$computerPrefix[^()<>\r\n]*+|<$computerPrefix[^<>\r\n]*+>|$relativeTarget|$bracketedTarget)\)""" +
         """|~~($strikeBody)~~|(?<!\*)\*($starBody)\*(?!\*)|__($underscoreBody)__""" +
         """|(?<![A-Za-z0-9._~:/?=&@#%+\\-])($taskPrefix[A-Za-z0-9._~:/?=&@#%+!;,-]+)"""
 private val basicTokens = Regex(basicPattern)
@@ -123,10 +126,18 @@ private fun String.hasMessageLink() = "](" in this || mayHaveWebLink()
 @Composable
 internal fun userBody(value: String, startsInCode: Boolean = false): AnnotatedString {
     val links = value.hasMessageLink()
+    val row = LocalPathRow.current
     if (links || '`' in value) {
         val body = styledText(value, insideCell = !links, startsInCode = startsInCode)
-        if (body.hasLinkAnnotations(0, body.length) || "](cindy://bot/" in value ||
+        if (row != null || body.hasLinkAnnotations(0, body.length) || "](cindy://bot/" in value ||
             body.spanStyles.any { it.item.fontFamily == FontFamily.Monospace }) return body
+    }
+    if (row != null && !startsInCode) {
+        return remember(value, row.scope.workdir) {
+            val paths = PathSpans(row.scope.workdir)
+            paths.prose(value, 0, value.length, 0)
+            PathText(AnnotatedString(value), paths.spans)
+        }.linked()
     }
     return groupMentionText(remember(value) { AnnotatedString(value) })
 }
@@ -274,12 +285,13 @@ internal fun inlineCodeStyle(foreground: Color) = SpanStyle(
 )
 
 internal fun AnnotatedString.Builder.appendMarkdownLine(
-    line: String, code: SpanStyle, appendLink: (MatchResult) -> Unit
+    line: String, code: SpanStyle, paths: PathSpans? = null, appendLink: (MatchResult) -> Unit
 ) {
     fun spans(text: String, depth: Int) {
         val tokens = if (text.mayHaveWebLink()) inlineTokens else basicTokens
         var cursor = 0
         for (match in tokens.findAll(text)) {
+            paths?.prose(text, cursor, match.range.first, length)
             append(text, cursor, match.range.first)
             val groups = match.groups
             val literal = groups[2]?.value
@@ -287,6 +299,7 @@ internal fun AnnotatedString.Builder.appendMarkdownLine(
             when {
                 literal != null -> withStyle(code) {
                     val ticks = if (literal.startsWith("``")) 2 else 1
+                    paths?.add(length, length + literal.length - ticks * 2, literal.substring(ticks, literal.length - ticks))
                     append(literal, ticks, literal.length - ticks)
                 }
                 content != null -> {
@@ -298,7 +311,10 @@ internal fun AnnotatedString.Builder.appendMarkdownLine(
                     val body = content.value
                     withStyle(style) {
                         if (depth < 3 && ('`' in body || body.hasMessageLink())) spans(body, depth + 1)
-                        else append(body)
+                        else {
+                            paths?.prose(body, 0, body.length, length)
+                            append(body)
+                        }
                     }
                 }
                 groups.size > 10 && groups[10] != null -> withStyle(SpanStyle(fontWeight = FontWeight.Medium)) {
@@ -309,6 +325,7 @@ internal fun AnnotatedString.Builder.appendMarkdownLine(
             }
             cursor = match.range.last + 1
         }
+        paths?.prose(text, cursor, text.length, length)
         append(text, cursor, text.length)
     }
     spans(line, 0)
@@ -322,8 +339,12 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
     val jump = rememberUpdatedState(LocalTaskJump.current)
     val openFolder = rememberUpdatedState(LocalOpenFolder.current)
     val folders = openFolder.value != null
-    val styled = remember(value, insideCell, colors, uri, ctx, startsInCode, folders, LocalConfiguration.current.locales) {
-        buildAnnotatedString {
+    val row = LocalPathRow.current
+    val task = LocalTaskPaths.current != null
+    val styled = remember(value, insideCell, colors, uri, ctx, startsInCode, folders, LocalConfiguration.current.locales,
+        row?.scope, task) {
+        val paths = row?.let { PathSpans(it.scope.workdir) }
+        val result = buildAnnotatedString {
             val link = TextLinkStyles(SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline))
             val code = inlineCodeStyle(colors.onSurfaceVariant)
             fun messageLink(match: MatchResult) {
@@ -343,8 +364,12 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
                     }
                     groups.size > 9 && groups[9] != null -> append(match.value)
                     destination != null && !destination.startsWith("cindy:") && !destination.startsWith("xdt-maker:") -> {
-                        val path = if (folders) folderDestination(destination) else null
-                        if (path == null) append(match.value)
+                        val path = if (!task && folders) folderDestination(destination) else null
+                        if (task) {
+                            val label = groups[3]!!.value
+                            paths?.add(length, length + label.length, destination.removeSurrounding("<", ">"))
+                            append(label)
+                        } else if (path == null) append(match.value)
                         else withLink(LinkAnnotation.Clickable("folder", link) { openFolder.value?.invoke(path) }) {
                             append(groups[3]!!.value)
                         }
@@ -396,12 +421,13 @@ private fun styledText(value: String, insideCell: Boolean, startsInCode: Boolean
                         }
                     }
                 }
-                appendMarkdownLine(line, code, ::messageLink)
+                appendMarkdownLine(line, code, paths, ::messageLink)
                 if (heading || quote) pop()
             }
         }
+        PathText(result, paths?.spans.orEmpty())
     }
-    return groupMentionText(styled)
+    return groupMentionText(styled.linked())
 }
 
 // Compose expands a link to the minimum button height by default. In a paragraph that
@@ -425,9 +451,9 @@ internal fun InlineLinkTargets(value: AnnotatedString, content: @Composable () -
 internal fun CellMarkdown(value: String, align: TextAlign, header: Boolean) {
     val content = if (LocalCardPlainText.current) AnnotatedString(value) else styledText(value, true)
     InlineLinkTargets(content) {
-        Text(content, Modifier.fillMaxWidth(), textAlign = align,
+        MessageText(content, Modifier.fillMaxWidth(), style = LocalTextStyle.current.copy(textAlign = align,
             fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
-            fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurface)
+            fontSize = 13.sp, lineHeight = 18.sp), color = MaterialTheme.colorScheme.onSurface)
     }
 }
 
@@ -441,7 +467,7 @@ internal fun ReplyPreview(source: String) {
         null -> AnnotatedString(source)
     }
     InlineLinkTargets(preview) {
-        Text(preview, color = MaterialTheme.colorScheme.onSurface, style = MarkdownBodyTextStyle,
+        MessageText(preview, color = MaterialTheme.colorScheme.onSurface, style = MarkdownBodyTextStyle,
             maxLines = 3, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -482,7 +508,7 @@ internal fun MarkdownBody(source: String, startsInCode: Boolean, error: Boolean,
                 if (motion != null && !error && block === blocks.last()) key(block.offset) {
                     SmoothProse(paragraph, motion)
                 } else InlineLinkTargets(paragraph) {
-                    Text(paragraph, style = MarkdownBodyTextStyle.copy(
+                    MessageText(paragraph, style = MarkdownBodyTextStyle.copy(
                         color = if (error) colors.error else colors.onSurface
                     ))
                 }

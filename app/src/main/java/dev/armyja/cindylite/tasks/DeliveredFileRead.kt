@@ -66,6 +66,14 @@ internal suspend fun TaskRpc.readDeliveryVideo(
         output, authorized, progress)
 }
 
+internal suspend fun TaskRpc.readComputerFile(
+    url: String, file: ComputerBinary, video: Boolean, output: OutputStream,
+    authorized: () -> Boolean, progress: (Long, Long) -> Unit
+) {
+    val check = if (video) VideoCheck(file.name, MessageAttachment(file.name, "")) else null
+    streamOriginal(url, file.size, check, output, authorized, progress)
+}
+
 private class VideoCheck(source: String, file: MessageAttachment) {
     private val container = when (source.substringAfterLast('.').lowercase()) {
         "mp4", "m4v", "mov", "3gp" -> "iso"
