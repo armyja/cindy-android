@@ -514,24 +514,24 @@ object TaskPush {
                 // Only the tool name and a bounded preview of *inputs* reach the labeler.
                 // A tool result body never belongs on the task board.
                 val invocation = event.string("type") == "tool_use"
-                val rawInput = if (invocation) {
-                    data?.opt("input")?.takeUnless { it === JSONObject.NULL }?.toString()
+                val rawInputValue = if (invocation) {
+                    data?.opt("input")?.takeUnless { it === JSONObject.NULL }
                 } else null
-                val inputPartial = rawInput != null && (
-                    event.optJSONObject("agentMeta")?.optBoolean("remoteContentTruncated") == true ||
-                        event.optBoolean("__deviceLinkTruncated") ||
-                        data?.optBoolean("__deviceLinkTruncated") == true ||
-                        data?.optBoolean("mobilePayloadProjected") == true ||
-                        data?.optJSONObject("mobileToolInputProjection")?.optBoolean("projected") == true ||
-                        wrapper.optBoolean("__deviceLinkTruncated") ||
-                        wrapper.optJSONObject("mobileToolInputProjection")?.optBoolean("projected") == true ||
-                        rawInput.length > 4096
-                    )
+                val rawInput = rawInputValue?.toString()
+                val remotePartial = rawInput != null && isRemoteInputPartial(wrapper, event, data)
+                val inputPartial = remotePartial || (rawInput != null && rawInput.length > 4096)
+                val mcpToolName = data?.string("mcpToolName")?.take(128)
+                val toolName = (data?.string("toolName") ?: data?.string("name")
+                    ?: if (invocation) mcpToolName else null).orEmpty().take(128)
+                val summary = if (invocation && !remotePartial) {
+                    extractToolSummary(toolName, rawInputValue)
+                } else null
                 // The result's persistId belongs to a different row, not to the invocation.
                 val tool = ToolCall(if (invocation) wrapper.string("persistId").orEmpty() else "", data?.string("toolUseId"),
-                    (data?.string("toolName") ?: data?.string("name")).orEmpty().take(128),
+                    toolName,
                     rawInput?.take(4096), inputPartial,
-                    mcpToolName = data?.string("mcpToolName")?.take(128))
+                    mcpToolName = mcpToolName,
+                    toolSummary = summary)
                 TaskChange(id, previewTool = tool, hostTurn = mark)
             }
             "ask_user", "plan_review" -> TaskChange(id)

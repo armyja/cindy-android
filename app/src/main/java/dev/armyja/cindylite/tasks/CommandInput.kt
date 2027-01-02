@@ -75,7 +75,8 @@ internal fun commandInput(value: Any?, depth: Int = 0): CommandInput? {
 
 // Used solely by the details sheet. Keep the original quoting, shell wrapper and newlines.
 internal fun ToolCall.originalCommand(): String? {
-    if (toolKey !in commandKeys || inputPartial || input == null || input.length > 32768) return null
+    if (name.length > MAX_SUMMARY_NAME_CHARS || isSummaryEnvelope(name) || toolKey !in commandKeys ||
+        inputPartial || input == null || input.length > 32768) return null
     return commandInput(input)?.text?.takeIf { it.isNotBlank() && it != input }
 }
 

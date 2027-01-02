@@ -16,7 +16,8 @@ data class ToolCall(
     val input: String?,
     val inputPartial: Boolean = false,
     val result: ToolResult? = null,
-    val mcpToolName: String? = null
+    val mcpToolName: String? = null,
+    val toolSummary: String? = if (inputPartial) null else extractToolSummary(name, input)
 ) {
     override fun toString() = "ToolCall(redacted)"
 }
@@ -39,15 +40,19 @@ private fun Any?.body() = if (this == null || this === JSONObject.NULL) null els
 internal fun JSONObject.toolCall(preview: Boolean = true): ToolCall? {
     if (string("role") != "tool_use" || !topLevel()) return null
     val fields = optJSONObject("content") ?: return null
-    val input = fields.opt("input").body()
+    val rawInput = fields.opt("input")
+    val input = rawInput.body()
     val limit = if (preview) 4096 else 512 * 1024
     val mcpToolName = fields.string("mcpToolName")
+    val name = fields.string("toolName") ?: mcpToolName ?: return null
+    val remotePartial = isRemoteInputPartial(this, fields)
+    val partial = remotePartial || (input?.length ?: 0) > limit
+    val summary = if (remotePartial) null else extractToolSummary(name, rawInput)
     return ToolCall(
-        string("id") ?: return null, useId(), fields.string("toolName") ?: mcpToolName ?: return null,
-        input?.take(limit), truncated() || fields.optBoolean("mobilePayloadProjected") ||
-            optJSONObject("mobileToolInputProjection")?.optBoolean("projected") == true ||
-            (input?.length ?: 0) > limit,
-        mcpToolName = mcpToolName
+        string("id") ?: return null, useId(), name,
+        input?.take(limit), partial,
+        mcpToolName = mcpToolName,
+        toolSummary = summary
     )
 }
 

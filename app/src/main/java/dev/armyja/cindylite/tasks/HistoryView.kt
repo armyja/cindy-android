@@ -61,7 +61,15 @@ private fun JSONObject.summary(session: String): HistoryWork {
         ?.takeIf { it.length <= 128 && it.none(Char::isISOControl) }
     val toolKey = if (toolName == null) null else last.string("key")
         ?.takeIf { it.length <= 256 && it.none(Char::isISOControl) }
-    val label = toolName?.let { workToolLabel(it, last.optJSONObject("descriptor")) }
+    val label = toolName?.let { name ->
+        val descriptor = last.optJSONObject("descriptor")
+        workToolLabel(name, descriptor) ?: if (last.isNull("descriptor") &&
+            (isSummaryEnvelope(name) || genericToolLabel(name).kind in setOf(ToolKind.PLUGIN, ToolKind.OTHER))
+        ) {
+            cleanToolSummary(last.opt("toolSummary"))
+                ?.takeUnless { it == genericToolLabel(name).action }
+        } else null
+    }
     return HistoryWork(session, identifier("key"), identifier("firstMessageId"), identifier("lastMessageId"),
         contextNumber("startedAtMs") ?: 0L, contextNumber("endedAtMs") ?: 0L,
         opt("isStreaming") == true,

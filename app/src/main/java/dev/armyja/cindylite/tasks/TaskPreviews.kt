@@ -45,10 +45,13 @@ private data class ToolRef(
     }
 }
 
-private fun ToolCall.toolRef(clientId: String?, action: String): ToolRef = ToolRef(
-    name.takeIf { it.length <= 128 }.orEmpty(), clientId.previewId(), rowId.previewId(), useId.previewId(),
-    action.takeIf { input != null && name.isNotBlank() && it != genericToolLabel(name).action }
-)
+private fun ToolCall.toolRef(clientId: String?, action: String): ToolRef {
+    val hasSource = input != null || cleanToolSummary(toolSummary) != null
+    return ToolRef(
+        name.takeIf { it.length <= 128 }.orEmpty(), clientId.previewId(), rowId.previewId(), useId.previewId(),
+        action.takeIf { hasSource && name.isNotBlank() && it != genericToolLabel(name).action }
+    )
+}
 
 private fun HistoryWork.toolRef(): ToolRef? {
     val name = lastToolName ?: return null
@@ -96,7 +99,7 @@ internal class TaskPreviews(private val capacity: Int = 512) {
     private fun Message.tail() = Tail(id, work?.revision ?: tool?.result?.rowId, previewAt)
     private data class Preview(
         val revision: Long, val cleared: Long, val text: String, val tail: Tail?,
-        val tool: ToolRef? = null
+        val tool: ToolRef?, val transientToolPreview: Boolean
     )
     private data class Pending(
         val text: String, val cleared: Long, val revision: Long, val epoch: Long, val base: Tail?,
@@ -238,12 +241,17 @@ internal class TaskPreviews(private val capacity: Int = 512) {
             previousIsFresh -> previous?.tool
             else -> null
         }
+        // A resolved task can come back as the host after cache eviction. Preserve
+        // provenance even if the label matches and no call identity remains.
+        val transient = cachedTool != null || (task.transientToolPreview && text == host) ||
+            (previousIsFresh && previous?.transientToolPreview == true && text == previous.text)
         if (text.isBlank()) cache.remove(key)
         else if (overlay == null) {
             val keep = previousIsFresh && previous?.tail != null && fresh == null
-            if (!keep) cache[key] = Preview(revision, task.clearedAt, text, fresh?.tail(), cachedTool)
+            if (!keep) cache[key] = Preview(revision, task.clearedAt, text, fresh?.tail(), cachedTool, transient)
             if (cache.size > capacity) cache.remove(cache.keys.first())
         }
-        return if (text == host) task else task.copy(preview = text)
+        return if (text == host && task.transientToolPreview == transient) task
+            else task.copy(preview = text, transientToolPreview = transient)
     }
 }

@@ -34,8 +34,12 @@ data class Task(
     val contextWindow: Long? = null,
     val archived: Boolean = false,
     val orcaRole: String? = null,
-    val workerRunning: Boolean = false
+    val workerRunning: Boolean = false,
+    // A locally resolved tool action must never become a persisted board preview.
+    internal val transientToolPreview: Boolean = false
 ) {
+    override fun toString() = "Task(redacted)"
+
     val contextPercent: Int? get() {
         val used = contextTokens?.takeIf { it >= 0 } ?: return null
         val capacity = contextWindow?.takeIf { it > 0 } ?: return null

@@ -4,7 +4,7 @@ import dev.armyja.cindylite.R
 import dev.armyja.cindylite.tr
 import org.json.JSONObject
 
-private const val MAX_WORK_TOOL_NAME_CHARS = 128
+private const val MAX_WORK_TOOL_NAME_CHARS = MAX_SUMMARY_NAME_CHARS
 private const val MAX_WORK_PATH_CHARS = 512
 private const val MAX_WORK_NAME_CHARS = 128
 private const val MAX_WORK_PATTERN_CHARS = 128
@@ -12,6 +12,50 @@ private const val MAX_WORK_GLOB_CHARS = 64
 private const val MAX_WORK_COMMAND_CHARS = 4096
 private const val MAX_WORK_INTENT_ACTION_CHARS = 64
 private const val MAX_WORK_INTENT_TARGET_CHARS = 256
+private const val MAX_WORK_DETAIL_CHARS = 256
+private val wrapperEnvelopeKeys = setOf("ghostcall", "calltool", "cindymcpcalltool")
+private val summaryWhitespace = Regex("\\s+")
+
+private data class WorkToolIdentity(val family: String, val server: String?, val tool: String)
+
+private fun normalizeScopedSegment(value: String): String =
+    value.trim().lowercase().replace("_", "").replace("-", "")
+
+private fun parseWorkToolIdentity(name: String): WorkToolIdentity {
+    val trimmed = name.trim()
+    val lower = trimmed.lowercase()
+    return when {
+        lower == "mcp__cindy__call_tool" ||
+            (toolKeyOf(lower) in wrapperEnvelopeKeys &&
+                !lower.startsWith("mcp__") && !lower.startsWith("mcp:") &&
+                !lower.startsWith("dynamic:") && !lower.startsWith("collab:")) ->
+            WorkToolIdentity("wrapper", null, toolKeyOf(lower))
+        lower.startsWith("mcp__") -> {
+            val rest = lower.removePrefix("mcp__")
+            val sep = rest.indexOf("__")
+            if (sep > 0) WorkToolIdentity("mcp", rest.substring(0, sep), rest.substring(sep + 2))
+            else WorkToolIdentity("mcp", null, rest)
+        }
+        lower.startsWith("mcp:") -> {
+            val rest = lower.removePrefix("mcp:")
+            val sep = rest.indexOf(':')
+            if (sep > 0) WorkToolIdentity("mcp", rest.substring(0, sep), rest.substring(sep + 1))
+            else WorkToolIdentity("mcp", null, rest)
+        }
+        lower.startsWith("dynamic:") -> WorkToolIdentity("dynamic", null, lower.removePrefix("dynamic:"))
+        lower.startsWith("collab:") -> WorkToolIdentity("collab", null, lower.removePrefix("collab:"))
+        else -> WorkToolIdentity("local", null, toolKeyOf(lower))
+    }
+}
+
+private fun isSameToolIdentity(toolName: String, descriptorTool: String): Boolean {
+    if (descriptorTool == toolName) return true
+    val expected = parseWorkToolIdentity(toolName)
+    val actual = parseWorkToolIdentity(descriptorTool)
+    if (expected.family != actual.family) return false
+    if (expected.server != actual.server) return false
+    return normalizeScopedSegment(expected.tool) == normalizeScopedSegment(actual.tool)
+}
 
 private val gitIntentSubcommands = mapOf(
     "gitStatus" to "status",
@@ -78,19 +122,79 @@ internal fun workToolLabel(toolName: String, descriptor: JSONObject?): String? {
     val key = toolKeyOf(toolName)
     if (descriptorTool != null) {
         if (descriptorTool.any(Char::isISOControl) || isTruncatedSummaryText(descriptorTool)) return null
-        if (descriptorTool != toolName && toolKeyOf(descriptorTool) != key) return null
+        if (!isSameToolIdentity(toolName, descriptorTool)) return null
     }
     val fallback = genericToolLabel(toolName)
     val kind = descriptor.opt("kind") as? String ?: return null
+    val identity = parseWorkToolIdentity(toolName)
+    val pluginTool = identity.family != "local" || fallback.kind == ToolKind.PLUGIN
     val label = when (kind) {
-        "file" -> workFileLabel(key, fallback, descriptor)
-        "fileChange" -> workFileChangeLabel(fallback, descriptor)
-        "search" -> workSearchLabel(fallback, descriptor)
-        "command" -> workCommandLabel(fallback, descriptor)
+        "file" -> if (pluginTool) null else workFileLabel(key, fallback, descriptor)
+        "fileChange" -> if (pluginTool) null else workFileChangeLabel(fallback, descriptor)
+        "search" -> if (pluginTool) null else workSearchLabel(fallback, descriptor)
+        "command" -> if (pluginTool) null else workCommandLabel(fallback, descriptor)
+        "mcp", "dynamic", "collab", "generic" ->
+            workPluginLabel(toolName, identity, fallback, descriptor, kind)
         else -> null
     } ?: return null
     if (label.isBlank() || label == fallback.action || label.any(Char::isISOControl)) return null
     return capSummary(label)
+}
+
+private fun vettedPluginDescriptorText(raw: Any?, toolName: String, maxLen: Int): String? {
+    if (raw !is String || raw.length > maxLen || raw.any(Char::isISOControl) || isTruncatedSummaryText(raw)) {
+        return null
+    }
+    // Check paths, URLs, raw JSON, namespaces, and sensitive markers on the full bounded text
+    // before cleanToolSummary truncates to 30 Unicode code points.
+    val normalized = raw.trim().replace(summaryWhitespace, " ")
+    if (normalized.isEmpty()) return null
+    val lower = normalized.lowercase()
+    if (normalized == toolName || "__" in normalized || '/' in normalized || '\\' in normalized ||
+        "://" in normalized || normalized[0] == '{' || normalized[0] == '[' ||
+        isSensitiveSummaryText(normalized) ||
+        lower.startsWith("mcp:") || lower.startsWith("dynamic:") || lower.startsWith("collab:")
+    ) return null
+    return cleanToolSummary(raw)
+}
+
+private fun workPluginLabel(
+    toolName: String,
+    identity: WorkToolIdentity,
+    fallback: ToolLabel,
+    descriptor: JSONObject,
+    expectedKind: String
+): String? {
+    val allowed = when (expectedKind) {
+        "mcp" -> identity.family == "mcp" || identity.family == "wrapper"
+        "dynamic" -> identity.family == "dynamic" || identity.family == "wrapper"
+        "collab" -> identity.family == "collab" ||
+            (identity.family == "local" && (fallback.kind == ToolKind.TEAM || fallback.kind == ToolKind.WAIT))
+        "generic" -> identity.family != "local" ||
+            fallback.kind == ToolKind.PLUGIN || fallback.kind == ToolKind.OTHER
+        else -> false
+    }
+    if (!allowed) return null
+    if (!descriptor.validOptionalString("server", MAX_WORK_TOOL_NAME_CHARS) ||
+        !descriptor.validOptionalString("tool", MAX_WORK_TOOL_NAME_CHARS)
+    ) return null
+    val server = descriptor.string("server")
+    if (server != null) {
+        if (server.any(Char::isISOControl) || isTruncatedSummaryText(server)) return null
+        if (identity.family == "mcp" && identity.server != null &&
+            server.trim().lowercase() != identity.server
+        ) return null
+    }
+    val innerTool = descriptor.string("tool")
+    if (innerTool != null) {
+        if (innerTool.any(Char::isISOControl) || isTruncatedSummaryText(innerTool)) return null
+        if (identity.family in setOf("mcp", "dynamic", "collab") &&
+            normalizeScopedSegment(innerTool) != normalizeScopedSegment(identity.tool)
+        ) return null
+    }
+    extractToolSummary(toolName, descriptor)?.let { return it }
+    vettedPluginDescriptorText(descriptor.opt("detail"), toolName, MAX_WORK_DETAIL_CHARS)?.let { return it }
+    return vettedPluginDescriptorText(descriptor.opt("toolLabel"), toolName, MAX_WORK_TOOL_NAME_CHARS)
 }
 
 private fun vettedPair(

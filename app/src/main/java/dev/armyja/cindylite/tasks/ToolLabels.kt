@@ -8,6 +8,7 @@ internal enum class ToolKind { COMMAND, READ, EDIT, DIRECTORY, SEARCH, WEB, PLAN
 
 internal data class ToolLabel(val kind: ToolKind, val action: String) {
     fun title(active: Boolean) = if (active) tr(R.string.tool_active, action) else action
+    override fun toString() = "ToolLabel(kind=$kind)"
 }
 
 private val fileName = Regex("""[\p{L}\p{N}_][\p{L}\p{N}._+ -]{0,47}\.[a-zA-Z0-9]{1,10}""")
@@ -117,42 +118,67 @@ internal fun toolKeyOf(name: String): String =
 internal val ToolCall.toolKey: String
     get() = toolKeyOf(name)
 
-internal fun genericToolLabel(name: String): ToolLabel = when (toolKeyOf(name)) {
-    in commandKeys -> ToolLabel(ToolKind.COMMAND, tr(R.string.tool_command))
-    "writestdin", "commandstatus" -> ToolLabel(ToolKind.COMMAND, tr(R.string.tool_output))
-    "read", "readfile", "viewfile", "openfile", "notebookread", "读取文件" -> ToolLabel(ToolKind.READ, tr(R.string.tool_read))
-    "edit", "multiedit", "editfile", "notebookedit", "replace", "replacefilecontent",
-    "multireplacefilecontent", "applypatch", "编辑文件" -> ToolLabel(ToolKind.EDIT, tr(R.string.tool_edit))
-    in writeToolKeys -> ToolLabel(ToolKind.EDIT, tr(R.string.tool_write))
-    "createfile" -> ToolLabel(ToolKind.EDIT, tr(R.string.tool_create))
-    "deletefile" -> ToolLabel(ToolKind.EDIT, tr(R.string.tool_delete))
-    "filechange" -> ToolLabel(ToolKind.EDIT, tr(R.string.tool_edit))
-    "ls", "listdir", "listdirectory", "listfiles" -> ToolLabel(ToolKind.DIRECTORY, tr(R.string.tool_dir))
-    "glob", "find", "findfiles", "findbyname" -> ToolLabel(ToolKind.SEARCH, tr(R.string.tool_find))
-    "grep", "grepsearch", "searchfilecontent", "searchfiles", "codesearch" ->
-        ToolLabel(ToolKind.SEARCH, tr(R.string.tool_search))
-    "websearch", "searchweb", "googlesearch" -> ToolLabel(ToolKind.WEB, tr(R.string.tool_web_search))
-    "webfetch", "fetchurl", "readurlcontent", "openurl" -> ToolLabel(ToolKind.WEB, tr(R.string.tool_web_open))
-    "todowrite", "writetodos", "updateplan" -> ToolLabel(ToolKind.PLAN, tr(R.string.tool_plan))
-    "askuser", "askuserquestion", "requestuserinput" -> ToolLabel(ToolKind.TEAM, tr(R.string.tool_ask))
-    "task", "agent", "spawnagent", "createworker", "createworkers" -> ToolLabel(ToolKind.TEAM, tr(R.string.tool_delegate))
-    "sendmessage", "sendtoworker" -> ToolLabel(ToolKind.TEAM, tr(R.string.tool_send))
-    "waitagent", "wait" -> ToolLabel(ToolKind.WAIT, tr(R.string.tool_result))
-    "sleep" -> ToolLabel(ToolKind.WAIT, tr(R.string.tool_wait))
-    "skill" -> ToolLabel(ToolKind.PLUGIN, tr(R.string.tool_skill))
-    "ghostcall", "calltool" -> ToolLabel(ToolKind.PLUGIN, tr(R.string.tool_plugin))
-    "listtools", "toolsearch" -> ToolLabel(ToolKind.SEARCH, tr(R.string.tool_lookup))
-    else -> when {
-        name.startsWith("mcp:") || name.startsWith("mcp__") -> ToolLabel(ToolKind.PLUGIN, tr(R.string.tool_external))
-        name.startsWith("collab:") -> ToolLabel(ToolKind.TEAM, tr(R.string.tool_collab))
+// An oversized or partial identity must not select local inference from a suffix.
+private fun displayKey(name: String) = if (name.length <= MAX_SUMMARY_NAME_CHARS) toolKeyOf(name) else ""
+
+internal fun genericToolLabel(name: String): ToolLabel =
+    genericToolLabel(name, displayKey(name), isSummaryEnvelope(name))
+
+private fun genericToolLabel(name: String, key: String, envelope: Boolean): ToolLabel {
+    // Namespace precedes leaf tool name for display so mcp__x__read or dynamic:read
+    // never masquerade as local file/command/search tools.
+    if (envelope) {
+        val lower = name.trim().lowercase()
+        return when {
+            key == "ghostcall" || key == "calltool" || key == "cindymcpcalltool" ->
+                ToolLabel(ToolKind.PLUGIN, tr(R.string.tool_plugin))
+            lower.startsWith("mcp:") || lower.startsWith("mcp__") ->
+                ToolLabel(ToolKind.PLUGIN, tr(R.string.tool_external))
+            lower.startsWith("collab:") -> when (key) {
+                "waitagent", "wait" -> ToolLabel(ToolKind.WAIT, tr(R.string.tool_result))
+                else -> ToolLabel(ToolKind.TEAM, tr(R.string.tool_collab))
+            }
+            else -> ToolLabel(ToolKind.PLUGIN, tr(R.string.tool_plugin))
+        }
+    }
+    return when (key) {
+        in commandKeys -> ToolLabel(ToolKind.COMMAND, tr(R.string.tool_command))
+        "writestdin", "commandstatus" -> ToolLabel(ToolKind.COMMAND, tr(R.string.tool_output))
+        "read", "readfile", "viewfile", "openfile", "notebookread", "读取文件" -> ToolLabel(ToolKind.READ, tr(R.string.tool_read))
+        "edit", "multiedit", "editfile", "notebookedit", "replace", "replacefilecontent",
+        "multireplacefilecontent", "applypatch", "编辑文件" -> ToolLabel(ToolKind.EDIT, tr(R.string.tool_edit))
+        in writeToolKeys -> ToolLabel(ToolKind.EDIT, tr(R.string.tool_write))
+        "createfile" -> ToolLabel(ToolKind.EDIT, tr(R.string.tool_create))
+        "deletefile" -> ToolLabel(ToolKind.EDIT, tr(R.string.tool_delete))
+        "filechange" -> ToolLabel(ToolKind.EDIT, tr(R.string.tool_edit))
+        "ls", "listdir", "listdirectory", "listfiles" -> ToolLabel(ToolKind.DIRECTORY, tr(R.string.tool_dir))
+        "glob", "find", "findfiles", "findbyname" -> ToolLabel(ToolKind.SEARCH, tr(R.string.tool_find))
+        "grep", "grepsearch", "searchfilecontent", "searchfiles", "codesearch" ->
+            ToolLabel(ToolKind.SEARCH, tr(R.string.tool_search))
+        "websearch", "searchweb", "googlesearch" -> ToolLabel(ToolKind.WEB, tr(R.string.tool_web_search))
+        "webfetch", "fetchurl", "readurlcontent", "openurl" -> ToolLabel(ToolKind.WEB, tr(R.string.tool_web_open))
+        "todowrite", "writetodos", "updateplan" -> ToolLabel(ToolKind.PLAN, tr(R.string.tool_plan))
+        "askuser", "askuserquestion", "requestuserinput" -> ToolLabel(ToolKind.TEAM, tr(R.string.tool_ask))
+        "task", "agent", "spawnagent", "createworker", "createworkers" -> ToolLabel(ToolKind.TEAM, tr(R.string.tool_delegate))
+        "sendmessage", "sendtoworker" -> ToolLabel(ToolKind.TEAM, tr(R.string.tool_send))
+        "waitagent", "wait" -> ToolLabel(ToolKind.WAIT, tr(R.string.tool_result))
+        "sleep" -> ToolLabel(ToolKind.WAIT, tr(R.string.tool_wait))
+        "skill" -> ToolLabel(ToolKind.PLUGIN, tr(R.string.tool_skill))
+        "listtools", "toolsearch" -> ToolLabel(ToolKind.SEARCH, tr(R.string.tool_lookup))
         else -> ToolLabel(ToolKind.OTHER, tr(R.string.tool_other))
     }
 }
 
 internal fun ToolCall.label(): ToolLabel {
-    val fallback = genericToolLabel(name)
-    if (inputPartial) return fallback
-    val key = toolKeyOf(name)
+    val key = displayKey(name)
+    val envelope = isSummaryEnvelope(name)
+    val fallback = genericToolLabel(name, key, envelope)
+    val summary = cleanToolSummary(toolSummary)
+    // Summary envelopes stay under their namespace/plugin kind and never fall into
+    // local file/command inference or re-parse input JSON during rendering.
+    if (envelope || inputPartial) {
+        return if (summary != null) ToolLabel(fallback.kind, summary) else fallback
+    }
     fun fields(): JSONObject? {
         val raw = input?.takeIf { it.length <= 4096 && it.trimStart().startsWith('{') } ?: return null
         return runCatching { JSONObject(raw) }.getOrNull()
@@ -161,7 +187,7 @@ internal fun ToolCall.label(): ToolLabel {
         val file = source.safeFile() ?: return fallback
         return ToolLabel(fallback.kind, capSummary(tr(named, file)))
     }
-    return when (key) {
+    val inferred = when (key) {
         in commandKeys -> commandSummary()?.let { ToolLabel(ToolKind.COMMAND, it) } ?: fallback
         "read", "readfile", "viewfile", "openfile", "notebookread", "读取文件" -> file(R.string.tool_read_name)
         "edit", "multiedit", "editfile", "notebookedit", "replace", "replacefilecontent",
@@ -198,4 +224,5 @@ internal fun ToolCall.label(): ToolLabel {
         }
         else -> fallback
     }
+    return if (inferred == fallback && summary != null) ToolLabel(fallback.kind, summary) else inferred
 }

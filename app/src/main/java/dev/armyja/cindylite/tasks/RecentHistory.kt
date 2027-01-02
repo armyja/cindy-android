@@ -55,7 +55,8 @@ internal class RecentHistory(private val budget: Int = 1_200_000) {
 }
 
 internal fun Message.retainedChars() = text.length + tool?.input.orEmpty().length + tool?.result?.text.orEmpty().length +
-    (work?.retainedChars ?: 0) + taskImages.sumOf { it.length } + imageIds.sumOf { it.length } +
+    tool?.toolSummary.orEmpty().length + (work?.retainedChars ?: 0) +
+    taskImages.sumOf { it.length } + imageIds.sumOf { it.length } +
     deliveredFiles.sumOf { it.url.length + it.name.length + it.title.orEmpty().length } +
     attachments.sumOf { it.name.length + it.mime.length + it.digest.orEmpty().length + it.ref.orEmpty().length }
 

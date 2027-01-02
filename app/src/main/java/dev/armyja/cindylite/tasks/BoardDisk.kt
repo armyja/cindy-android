@@ -176,7 +176,7 @@ internal object BoardArchive {
                 .put("dir", task.workingDir?.takeIf { it.length <= 1024 })
                 .put("agent", task.agent.take(64)).put("model", task.model.take(256))
                 .put("updated", task.updatedAt).put("running", task.running)
-                .put("preview", line(task.preview, 180))
+                .put("preview", if (task.transientToolPreview) "" else line(task.preview, 180))
                 .put("provider", task.providerId?.takeIf(::validId)).put("effort", task.effort?.take(64))
                 .put("input", task.needsInput).put("done", task.completed)
                 .put("buddy", task.buddyId?.takeIf(::validId)).put("name", task.buddyName?.let { line(it, 80) })
